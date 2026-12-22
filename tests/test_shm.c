@@ -366,6 +366,19 @@ static void test_lifecycle(void)
     /* unknown caller */
     as((ShM_PartitionIdType)9U);
     CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+
+    /* no valid initialisation epoch: replay protection impossible, no start */
+    as(SHM_PARTITION_SAFETY);
+    ShM_PortPosix_SetEpoch(0U);
+    CHECK_EQ(trusted_init(), SHM_E_FAULT);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    ShM_PortPosix_SetEpoch(SHM_EPOCH_MAX + 1U);
+    CHECK_EQ(trusted_init(), SHM_E_FAULT);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_INTERNAL_FAULT), 2U);
+    ShM_PortPosix_SetEpoch(SHM_EPOCH_MAX);
+    CHECK_EQ(trusted_init(), SHM_E_OK);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    ShM_PortPosix_SetEpoch(1U);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -954,6 +967,37 @@ static void test_replay_and_sequence(void)
     CHECK_EQ(write_as(SHM_PARTITION_CTRL, SHM_CH_TORQUE_REQUEST, data, sizeof(data)), SHM_E_OK);
     CHECK_EQ(read_as(SHM_PARTITION_SAFETY, SHM_CH_TORQUE_REQUEST, buffer, &length), SHM_E_OK);
 
+    /* replay across a reset: the attacker stores the newest authentic message
+     * (highest counter so far) and writes it back after the ECU restarted */
+    CHECK_EQ(write_as(SHM_PARTITION_CTRL, SHM_CH_TORQUE_REQUEST, data, sizeof(data)), SHM_E_OK);
+    for (i = 0U; i < area->words; i++)
+    {
+        snapshot[i] = area->base[i];
+    }
+    setup();                                            /* reset + new epoch */
+    CHECK_EQ(read_as(SHM_PARTITION_SAFETY, SHM_CH_TORQUE_REQUEST, buffer, &length),
+             SHM_E_NO_NEW_DATA);
+    for (i = 0U; i < area->words; i++)
+    {
+        area->base[i] = snapshot[i];
+    }
+    CHECK_EQ(read_as(SHM_PARTITION_SAFETY, SHM_CH_TORQUE_REQUEST, buffer, &length), SHM_E_SEQUENCE);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_REPLAY), 1U);
+    as(SHM_PARTITION_CTRL);
+    ShM_MainFunction();
+    CHECK_EQ(write_as(SHM_PARTITION_CTRL, SHM_CH_TORQUE_REQUEST, data, sizeof(data)), SHM_E_OK);
+    CHECK_EQ(read_as(SHM_PARTITION_SAFETY, SHM_CH_TORQUE_REQUEST, buffer, &length), SHM_E_OK);
+
+    /* a counter from a future epoch is no valid message either */
+    setup();
+    CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    active_slot(SHM_CH_VEHICLE_STATE)[SHM_SLOT_W_CTR_HI] += (1U << (SHM_EPOCH_SHIFT - 32U));
+    recompute_crc(SHM_CH_VEHICLE_STATE, active_slot(SHM_CH_VEHICLE_STATE));
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_SEQUENCE);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_REPLAY), 1U);
+    CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_OK);
+
     /* first reception after start-up has no reference: any counter is taken */
     setup();
     for (i = 0U; i < 9U; i++)
@@ -1391,12 +1435,12 @@ static void test_private_context_faults(void)
     ShM_Red32_Set(&wctx->index, 2U);
     CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_FAULT);
 
-    /* counter exhausted (2^64 - 1 messages) */
+    /* message numbers of the epoch exhausted (2^40 - 1 messages) */
     setup();
-    ShM_Red64_Set(&wctx->counter, UINT64_MAX);
+    ShM_Red64_Set(&wctx->counter, wctx->counter.v | SHM_COUNT_MASK);
     CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_FAULT);
     setup();
-    ShM_Red64_Set(&wctx->counter, UINT64_MAX - 1U);
+    ShM_Red64_Set(&wctx->counter, (wctx->counter.v | SHM_COUNT_MASK) - 1U);
     CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
     CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_OK);
 
@@ -1514,7 +1558,7 @@ static void test_guards_and_memprot(void)
     ShM_PortPosix_Reset();
     ShM_PortPosix_FailMemProtApply(true);
     CHECK_EQ(trusted_init(), SHM_E_FAULT);
-    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_MEMPROT), 1U);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_MEMPROT), SHM_NUM_CHANNELS);
     for (i = 0U; i < SHM_NUM_PARTITIONS; i++)
     {
         uint8_t data[4] = { 0 };
@@ -1532,24 +1576,24 @@ int main(void)
 {
     RUN("TC-01", "SSR-002", test_crc);
     RUN("TC-02", "SSR-012 CSR-011", test_code_distance);
-    RUN("TC-03", "CSR-003 (test port)", test_cmac_rfc4493);
-    RUN("TC-04", "SSR-014 SSR-017 CSR-008 CSR-010", test_lifecycle);
+    RUN("TC-03", "CSR-003", test_cmac_rfc4493);
+    RUN("TC-04", "SSR-001 SSR-014 SSR-017 CSR-004 CSR-008 CSR-010", test_lifecycle);
     RUN("TC-05", "SSR-010 SSR-011 CSR-013", test_config_validation);
-    RUN("TC-06", "FR-001 FR-005 SSR-007", test_state_roundtrip);
-    RUN("TC-07", "SSR-001 CSR-001 CSR-012", test_access_control);
+    RUN("TC-06", "FR-001 FR-005 SSR-007 SSR-017", test_state_roundtrip);
+    RUN("TC-07", "SSR-001 SSR-016 CSR-001 CSR-012", test_access_control);
     RUN("TC-08", "SSR-009 CSR-005", test_parameters);
-    RUN("TC-09", "SSR-002 SSR-007", test_single_bit_faults);
+    RUN("TC-09", "SSR-002 SSR-007 CSR-008", test_single_bit_faults);
     RUN("TC-10", "SSR-003 SSR-009 CSR-005", test_masquerade_and_length);
     RUN("TC-11", "SSR-008 SSR-009 SSR-013", test_state_index_and_lock);
     RUN("TC-12", "FR-004 SSR-006 SSR-008 CSR-006 CSR-007", test_state_interleaving);
     RUN("TC-13", "SSR-004 CSR-004", test_replay_and_sequence);
     RUN("TC-14", "SSR-005 SSR-016", test_timeout);
-    RUN("TC-15", "CSR-003 CSR-004 CSR-009", test_authentication);
-    RUN("TC-16", "CSR-003 SSR-007", test_crypto_failure);
+    RUN("TC-15", "CSR-003 CSR-004 CSR-009 CSR-012", test_authentication);
+    RUN("TC-16", "SSR-007 CSR-003", test_crypto_failure);
     RUN("TC-17", "FR-002 FR-005", test_queue_fifo);
     RUN("TC-18", "SSR-002 SSR-004 CSR-003", test_queue_corruption);
-    RUN("TC-19", "SSR-009 SSR-013 CSR-005 CSR-007", test_queue_index_attacks);
-    RUN("TC-20", "SSR-012 SSR-014 SSR-011", test_private_context_faults);
+    RUN("TC-19", "SSR-009 SSR-013 CSR-005 CSR-007 CSR-012", test_queue_index_attacks);
+    RUN("TC-20", "SSR-011 SSR-012 SSR-014", test_private_context_faults);
     RUN("TC-21", "SSR-001 SSR-013 CSR-002", test_guards_and_memprot);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);

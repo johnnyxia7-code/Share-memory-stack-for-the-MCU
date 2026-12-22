@@ -52,7 +52,8 @@ static void ShM_Prv_ResetArea(const ShM_ChannelCfgType *ch, const ShM_AreaType *
     ShM_Port_AtomicStore32(&area->base[SHM_AREA_W_INDEX], 0U);
 }
 
-static void ShM_Prv_ResetChannel(const ShM_ChannelCfgType *ch, uint32_t now, bool run)
+static void ShM_Prv_ResetChannel(const ShM_ChannelCfgType *ch, uint32_t now, uint64_t base,
+                                 bool run)
 {
     const ShM_ChannelStateType state = run ? SHM_CH_NO_DATA : 0U;
     uint32_t i;
@@ -64,18 +65,48 @@ static void ShM_Prv_ResetChannel(const ShM_ChannelCfgType *ch, uint32_t now, boo
         ShM_Prv_ResetArea(ch, &ch->readerArea, run);
     }
 
-    ShM_Red64_Set(&ch->writerCtx->counter, 0U);
+    ShM_Red64_Set(&ch->writerCtx->counter, base);
     ShM_Red32_Set(&ch->writerCtx->index, 0U);
 
     for (i = 0U; i < ch->numReaders; i++)
     {
         ShM_ReaderCtxType *ctx = ch->readers[i].ctx;
 
-        ShM_Red64_Set(&ctx->counter, 0U);
+        ShM_Red64_Set(&ctx->counter, base);
         ShM_Red32_Set(&ctx->index, 0U);
         ShM_Red32_Set(&ctx->lastRxTick, now);
         ShM_Red32_Set(&ctx->state, state);
     }
+}
+
+static ShM_ReturnType ShM_Prv_Grant(bool apply, ShM_PartitionIdType partition,
+                                    const ShM_AreaType *area, ShM_AccessType access)
+{
+    return apply ? ShM_Port_MemProtApply(partition, area->base, area->words, access)
+                 : ShM_Port_MemProtVerify(partition, area->base, area->words, access);
+}
+
+/* Grants of one endpoint. The owner of an area gets read/write access, its
+ * peer read-only access; every other partition gets no grant (SM-01). */
+static ShM_ReturnType ShM_Prv_MemProtEndpoint(const ShM_ChannelCfgType *ch,
+                                              ShM_PartitionIdType partition, bool isWriter,
+                                              bool apply)
+{
+    ShM_ReturnType ret = ShM_Prv_Grant(apply, partition, &ch->writerArea,
+                                       isWriter ? SHM_ACCESS_RW : SHM_ACCESS_RO);
+
+    if (ch->kind == SHM_KIND_QUEUE)
+    {
+        const ShM_ReturnType second = ShM_Prv_Grant(apply, partition, &ch->readerArea,
+                                                    isWriter ? SHM_ACCESS_RO : SHM_ACCESS_RW);
+
+        if (second != SHM_E_OK)
+        {
+            ret = second;
+        }
+    }
+
+    return (ret == SHM_E_OK) ? SHM_E_OK : SHM_E_FAULT;
 }
 
 /* Applies (apply == true) or verifies the memory protection grants of one
@@ -89,58 +120,17 @@ static ShM_ReturnType ShM_Prv_MemProt(const ShM_ChannelCfgType *ch, ShM_Partitio
 
     if ((only == SHM_PARTITION_INVALID) || (only == ch->writer))
     {
-        ShM_ReturnType step;
-
-        step = apply ? ShM_Port_MemProtApply(ch->writer, ch->writerArea.base,
-                                             ch->writerArea.words, SHM_ACCESS_RW)
-                     : ShM_Port_MemProtVerify(ch->writer, ch->writerArea.base,
-                                              ch->writerArea.words, SHM_ACCESS_RW);
-        if (step != SHM_E_OK)
-        {
-            ret = SHM_E_FAULT;
-        }
-
-        if (ch->kind == SHM_KIND_QUEUE)
-        {
-            step = apply ? ShM_Port_MemProtApply(ch->writer, ch->readerArea.base,
-                                                 ch->readerArea.words, SHM_ACCESS_RO)
-                         : ShM_Port_MemProtVerify(ch->writer, ch->readerArea.base,
-                                                  ch->readerArea.words, SHM_ACCESS_RO);
-            if (step != SHM_E_OK)
-            {
-                ret = SHM_E_FAULT;
-            }
-        }
+        ret = ShM_Prv_MemProtEndpoint(ch, ch->writer, true, apply);
     }
 
     for (i = 0U; i < ch->numReaders; i++)
     {
         const ShM_PartitionIdType reader = ch->readers[i].partition;
 
-        if ((only == SHM_PARTITION_INVALID) || (only == reader))
+        if (((only == SHM_PARTITION_INVALID) || (only == reader)) &&
+            (ShM_Prv_MemProtEndpoint(ch, reader, false, apply) != SHM_E_OK))
         {
-            ShM_ReturnType step;
-
-            step = apply ? ShM_Port_MemProtApply(reader, ch->writerArea.base,
-                                                 ch->writerArea.words, SHM_ACCESS_RO)
-                         : ShM_Port_MemProtVerify(reader, ch->writerArea.base,
-                                                  ch->writerArea.words, SHM_ACCESS_RO);
-            if (step != SHM_E_OK)
-            {
-                ret = SHM_E_FAULT;
-            }
-
-            if (ch->kind == SHM_KIND_QUEUE)
-            {
-                step = apply ? ShM_Port_MemProtApply(reader, ch->readerArea.base,
-                                                     ch->readerArea.words, SHM_ACCESS_RW)
-                             : ShM_Port_MemProtVerify(reader, ch->readerArea.base,
-                                                      ch->readerArea.words, SHM_ACCESS_RW);
-                if (step != SHM_E_OK)
-                {
-                    ret = SHM_E_FAULT;
-                }
-            }
+            ret = SHM_E_FAULT;
         }
     }
 
@@ -200,7 +190,8 @@ static bool ShM_Prv_WriterCtxOk(const ShM_ChannelCfgType *ch)
 
     if (ok)
     {
-        ok = (ctx->counter.v != UINT64_MAX);
+        /* message numbers of this epoch exhausted */
+        ok = ((ctx->counter.v & SHM_COUNT_MASK) != SHM_COUNT_MASK);
 
         if (ch->kind == SHM_KIND_STATE)
         {
@@ -286,9 +277,14 @@ static ShM_ReturnType ShM_Prv_CheckCounter(ShM_ChannelIdType channel,
 {
     ShM_ReturnType ret = SHM_E_OK;
     const uint64_t last = ctx->counter.v;
+    /* newer than the reference and from the current initialisation epoch */
+    const bool newer = ((counter > last) &&
+                        ((counter >> SHM_EPOCH_SHIFT) == (last >> SHM_EPOCH_SHIFT)));
 
-    if (counter <= last)
+    if (!newer)
     {
+        /* a repetition, or a replay of a recording (possibly made before
+         * the last reset) */
         ret = SHM_E_SEQUENCE;
         ShM_Port_ReportEvent(channel, SHM_EVT_REPLAY);
     }
@@ -304,7 +300,7 @@ static ShM_ReturnType ShM_Prv_CheckCounter(ShM_ChannelIdType channel,
         else
         {
             /* the first reception after start-up has no reference */
-            plausible = ((ch->maxDeltaCounter == 0U) || (last == 0U) ||
+            plausible = ((ch->maxDeltaCounter == 0U) || ((last & SHM_COUNT_MASK) == 0U) ||
                          (delta <= (uint64_t)ch->maxDeltaCounter));
         }
 
@@ -319,8 +315,9 @@ static ShM_ReturnType ShM_Prv_CheckCounter(ShM_ChannelIdType channel,
     {
         ShM_Red64_Set(&ctx->counter, last + 1U);
     }
-    else if (counter > last)
+    else if (newer)
     {
+        /* accepted, or implausible jump: re-synchronise on it */
         ShM_Red64_Set(&ctx->counter, counter);
     }
     else
@@ -418,18 +415,28 @@ ShM_ReturnType ShM_Init(void)
     {
         const uint32_t signature = ShM_CfgChk_Signature(&ShM_Config);
         const uint32_t now = ShM_Port_GetTick();
+        const uint32_t epoch = ShM_Port_GetEpoch();
+        const uint64_t base = ((uint64_t)epoch) << SHM_EPOCH_SHIFT;
 
         ret = SHM_E_OK;
+
+        /* without a valid epoch the replay protection cannot be guaranteed */
+        if ((epoch == 0U) || (epoch > SHM_EPOCH_MAX))
+        {
+            ret = SHM_E_FAULT;
+            ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_INTERNAL_FAULT);
+        }
 
         for (i = 0U; i < ShM_Config.numChannels; i++)
         {
             const ShM_ChannelCfgType *ch = &ShM_Config.channels[i];
 
-            ShM_Prv_ResetChannel(ch, now, true);
+            ShM_Prv_ResetChannel(ch, now, base, true);
 
             if (ShM_Prv_MemProt(ch, SHM_PARTITION_INVALID, true) != SHM_E_OK)
             {
                 ret = SHM_E_FAULT;
+                ShM_Port_ReportEvent((ShM_ChannelIdType)i, SHM_EVT_MEMPROT);
             }
         }
 
@@ -439,11 +446,6 @@ ShM_ReturnType ShM_Init(void)
 
             ShM_Red32_Set(&ps->cfgSignature, signature);
             ShM_Red32_Set(&ps->state, (ret == SHM_E_OK) ? SHM_STATE_RUN : SHM_STATE_FAULT);
-        }
-
-        if (ret != SHM_E_OK)
-        {
-            ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
         }
     }
 
@@ -477,7 +479,7 @@ ShM_ReturnType ShM_DeInit(void)
         /* no residual information in shared memory (CSR-008) */
         for (i = 0U; i < ShM_Config.numChannels; i++)
         {
-            ShM_Prv_ResetChannel(&ShM_Config.channels[i], 0U, false);
+            ShM_Prv_ResetChannel(&ShM_Config.channels[i], 0U, 0U, false);
         }
 
         ret = SHM_E_OK;

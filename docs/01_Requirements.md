@@ -1,0 +1,139 @@
+# ShM – Requirements Specification
+
+| | |
+|---|---|
+| Element | Shared Memory Manager (ShM) for multi-core automotive microcontrollers |
+| Development approach | Safety Element out of Context (ISO 26262-10:2018, clause 9) and component out of context (ISO/SAE 21434:2021, 6.4.5) |
+| Target integrity | ASIL D (ISO 26262), CAL 4 (ISO/SAE 21434 Annex E) |
+| Document status | Draft 0.1 – not yet reviewed, see [06_Verification_Report.md](06_Verification_Report.md) chapter 6 for open work |
+
+Clause and table numbers refer to ISO 26262:2018 and ISO/SAE 21434:2021. They were written from
+working knowledge of the standards and must be checked against the licensed text during the
+confirmation review.
+
+## 1 Purpose and scope
+
+ShM exchanges data between software partitions of **one** microcontroller through RAM that both
+sides can see. A partition is an OS-Application or a core with its own memory protection set.
+Typical users are a safety monitor, a control application and a connectivity stack that run on
+different cores with different ASILs and different trust levels.
+
+In scope:
+
+- management of statically configured shared memory areas and their access rights,
+- transport of data over these areas (state semantics and queue semantics),
+- detection of every communication fault of ISO 26262-6 Annex D,
+- protection against a compromised partition that tries to corrupt, forge or replay data or to
+  disturb other partitions through the shared memory.
+
+Out of scope (assumed from the environment, see [05_Safety_and_Security_Manual.md](05_Safety_and_Security_Manual.md)):
+
+- the MPU driver, the OS, the hardware security module and their qualification,
+- key provisioning, secure boot, debug port protection,
+- the reaction of the application to an invalid signal (substitute value, degradation, safe state),
+- encryption of the exchanged data (confidentiality is provided by read permissions only),
+- communication between different ECUs.
+
+## 2 Context
+
+```mermaid
+flowchart LR
+    subgraph MCU["Multi-core MCU (lockstep cores, ECC RAM, MPU, HSM)"]
+        subgraph P0["Partition SAFETY - core 0 - ASIL D"]
+            A0[Safety monitor] --> S0[ShM]
+        end
+        subgraph P1["Partition CTRL - core 1 - ASIL D"]
+            A1[Control application] --> S1[ShM]
+        end
+        subgraph P2["Partition COM - core 2 - QM, lower trust"]
+            A2[Connectivity / diagnostics] --> S2[ShM]
+        end
+        SHM[("Shared RAM areas<br/>one owner per area<br/>MPU enforced")]
+        S0 <--> SHM
+        S1 <--> SHM
+        S2 <--> SHM
+        HSM["HSM / HSE<br/>keys, AES-CMAC"]
+        S0 -. MAC .-> HSM
+        S1 -. MAC .-> HSM
+        S2 -. MAC .-> HSM
+    end
+    EXT["Vehicle network,<br/>backend, tester"] <--> A2
+```
+
+The external interface of the ECU is attached to the least trusted partition. This is the entry
+point of the attacker model in [04_Cybersecurity_Concept.md](04_Cybersecurity_Concept.md).
+
+## 3 Assumed top-level requirements
+
+Because ShM is developed out of context, the requirements of the item are assumed. The integrator
+has to confirm that they match the real technical safety concept and cybersecurity concept.
+
+| ID | Assumed requirement | Source |
+|---|---|---|
+| TSR-A1 | Data exchanged between partitions shall not be used by an ASIL D receiver if it is corrupted, outdated, repeated, lost, reordered, inserted or from the wrong sender. | ISO 26262-6 Annex D.2.4 |
+| TSR-A2 | A fault of one partition shall not corrupt memory of, or block the execution of, another partition. | ISO 26262-6 Annex D.2.2, D.2.3 |
+| TSR-A3 | Faults shall be detected and signalled within the fault tolerant time budget given to the communication path (assumed: 10 ms detection for a 1 ms channel). | assumed FTTI allocation |
+| CSG-A1 | The integrity and authenticity of safety relevant data crossing a trust boundary inside the ECU shall be protected. | assumed cybersecurity goal |
+| CSG-A2 | A compromised lower-trust partition shall not gain influence on higher-trust partitions beyond the content of the channels it legitimately writes. | assumed cybersecurity goal |
+| CSG-A3 | The availability of safety functions shall not be reduced by a compromised partition through the shared memory. | assumed cybersecurity goal |
+
+## 4 Functional requirements
+
+| ID | Requirement | Verification |
+|---|---|---|
+| FR-001 | ShM shall provide a **state channel**: one writer, up to 8 readers, each read returns the most recently published value ("last is best"). | TC-06, TC-23 |
+| FR-002 | ShM shall provide a **queue channel**: one writer, one reader, first-in first-out, a full queue refuses new messages instead of overwriting. | TC-17, TC-23 |
+| FR-003 | All memory shall be allocated statically by configuration. ShM shall not use dynamic memory. | inspection |
+| FR-004 | No ShM service shall block or wait for another partition. The execution time of every service shall have a static upper bound. | TC-12, TC-23, inspection |
+| FR-005 | A channel shall carry messages of variable length from 1 byte up to its configured capacity (maximum 4000 bytes). | TC-06, TC-17 |
+
+## 5 Software safety requirements (ASIL D)
+
+| ID | Requirement | Annex D fault | Mechanism | Verification |
+|---|---|---|---|---|
+| SSR-001 | Every shared area shall have exactly one partition with write access. ShM shall request write access for the owner, read access for its configured peers and no access for anybody else, and shall not start if this cannot be established. | memory: access to memory of another element | SM-01 | TC-04, TC-07, TC-21 |
+| SSR-002 | ShM shall detect corruption of a message with a Hamming distance of at least 6. | corruption | SM-03 | TC-01, TC-09, TC-18 |
+| SSR-003 | ShM shall detect a message that belongs to another channel. | masquerade, incorrect addressing, insertion | SM-04 | TC-10 |
+| SSR-004 | ShM shall detect repeated, lost and reordered messages. | repetition, loss, incorrect sequence | SM-05 | TC-13, TC-18 |
+| SSR-005 | ShM shall detect that no valid message was received within the configured timeout. | delay, loss, blocked channel | SM-07 | TC-14 |
+| SSR-006 | ShM shall never deliver a message that is a mixture of two writes. | memory: inconsistent data | SM-02 | TC-12, TC-23 |
+| SSR-007 | ShM shall deliver data to the application only together with the result "verified". In every other case the output buffer shall contain no message data and the result shall name the reason. | all | SM-14 | TC-06, TC-09, TC-16 |
+| SSR-008 | A partition that stops, restarts or runs wild shall not block, delay beyond a static bound, or crash a ShM service called by another partition. | timing: blocking, deadlock, livelock | SM-02, SM-13 | TC-11, TC-12, TC-23 |
+| SSR-009 | ShM shall treat every value read from shared memory and every caller argument as unchecked input and shall never use it to form an address or a length without a range check. | memory: corruption | SM-13 | TC-08, TC-10, TC-11, TC-19 |
+| SSR-010 | ShM shall check the complete configuration at start-up and shall refuse to start with an invalid configuration. | systematic configuration fault | SM-08 | TC-05, TC-22 |
+| SSR-011 | ShM shall detect a change of the configuration at run time. The configuration shall be constant data without any run-time pointer to it. | memory: corruption | SM-09 | TC-05, TC-20 |
+| SSR-012 | Safety relevant private variables shall be stored redundantly. State and result codes shall differ from each other in at least 12 bits. | memory: corruption | SM-12 | TC-02, TC-20 |
+| SSR-013 | ShM shall cyclically verify the effective memory protection, the guard words around each area and the published control words. | memory: access violation, corruption | SM-10, SM-11 | TC-11, TC-19, TC-21 |
+| SSR-014 | On an internal inconsistency ShM shall enter a latched FAULT state for the affected partition in which no data is delivered or published, and shall leave it only by a privileged re-initialisation. Other partitions shall not be affected. | – | SM-14 | TC-04, TC-20, TC-22 |
+| SSR-015 | The function that releases a message as "verified" shall check that all verification steps were executed. | control flow fault | SM-06 | analysis (see 06, chapter 4) |
+| SSR-016 | Every detected fault shall be reported to the diagnostic event handler with channel and fault class. | – | – | TC-07, TC-14 |
+| SSR-017 | After initialisation all shared areas and contexts shall be in a defined state; a reader shall get "no data" until the first message was written. | memory: uninitialised data | SM-08 | TC-04, TC-06 |
+
+## 6 Cybersecurity requirements
+
+| ID | Requirement | Control | Verification |
+|---|---|---|---|
+| CSR-001 | Only the configured writer shall be able to write a channel and only configured readers shall be able to read it. The identity of the caller shall be taken from the OS or hardware, never from an argument. | SC-01 | TC-07 |
+| CSR-002 | Access to shared memory shall follow least privilege and default deny, enforced by hardware. | SC-02 | TC-21, integration test on target |
+| CSR-003 | For channels marked as crossing a trust boundary ShM shall protect authenticity and integrity with AES-128 CMAC (128-bit tag) computed in the HSM. | SC-03 | TC-03, TC-15, TC-16, TC-18 |
+| CSR-004 | ShM shall reject replayed messages, including messages recorded before a reset or power cycle. The freshness value shall be a 64-bit counter covered by the tag, built from a monotonic initialisation epoch (24 bit) and a message number (40 bit), that never repeats during the life of the ECU. Without a valid epoch ShM shall not start. | SC-04 | TC-04, TC-13, TC-15 |
+| CSR-005 | Data from shared memory shall be fetched exactly once and validated before use (no double fetch). | SC-05 | TC-08, TC-10, TC-19, inspection |
+| CSR-006 | All verification shall be done on a private copy so that data cannot be changed between check and use. | SC-05 | TC-12, inspection |
+| CSR-007 | A compromised partition shall not be able to make a ShM service of another partition loop, block, overflow a buffer or access memory outside the configured areas. | SC-06 | TC-12, TC-19, sanitizer run |
+| CSR-008 | Shared areas shall be cleared at initialisation and de-initialisation. Rejected data shall be erased from the output buffer. | SC-07 | TC-04, TC-09 |
+| CSR-009 | Keys shall never be present in ShM, in shared memory or in application RAM. MAC generation for a channel shall be bound to its writer partition by the key usage policy of the HSM. | SC-11 | TC-15 (policy model), integration |
+| CSR-010 | Initialisation and de-initialisation shall only be possible from a privileged trusted context. | SC-09 | TC-04 |
+| CSR-011 | The verification path shall be hardened against single fault injection (instruction skip, data glitch): distance coded results, flow signature, constant time tag comparison. | SC-08 | TC-02, analysis |
+| CSR-012 | Access violations, authentication failures, replay and protocol violations shall be reported as security events. | SC-10 | TC-07, TC-15, TC-19 |
+| CSR-013 | The configuration (access matrix, addresses, key slots) shall be immutable at run time. | SC-12 | TC-05, inspection |
+
+## 7 Non-functional requirements
+
+| ID | Requirement | Verification |
+|---|---|---|
+| NFR-001 | C99/C11 subset, MISRA C:2012 with documented deviations only. | static analysis |
+| NFR-002 | No recursion, no function pointers, no dynamic memory, one exit point per function. | static analysis, inspection |
+| NFR-003 | Cyclomatic complexity per function not above 15. | metric (measured maximum: 15) |
+| NFR-004 | Statement and branch coverage 100 % by requirement based tests, MC/DC 100 % (ISO 26262-6 Table 9, ASIL D). Not covered code needs a written rationale. | coverage (see 06) |
+| NFR-005 | Hardware independent core. All hardware, OS and crypto dependencies behind `ShM_Port.h`. | inspection |
+| NFR-006 | Compatible with the AUTOSAR Classic layering as a complex driver (naming, main function, Dem / IdsM / Csm mapping). | inspection |

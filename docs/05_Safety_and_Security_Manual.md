@@ -1,0 +1,138 @@
+# ShM – Safety and Security Manual (Integration)
+
+This manual tells the integrator what must be true around ShM so that the claims in
+[03_Safety_Concept.md](03_Safety_Concept.md) and [04_Cybersecurity_Concept.md](04_Cybersecurity_Concept.md)
+hold. It corresponds to the safety manual of a Safety Element out of Context
+(ISO 26262-10:2018 clause 9) and to the cybersecurity assumptions and requirements on the
+environment of a component out of context (ISO/SAE 21434:2021, 6.4.5).
+
+Every assumption of use (AoU) has to be either fulfilled and evidenced in the item, or the item
+level safety and security analyses have to show why it is not needed.
+
+## 1 Assumptions of use
+
+### 1.1 Hardware and operating system
+
+| ID | Assumption | Needed for |
+|---|---|---|
+| AoU-01 | The MCU provides the hardware integrity required for ASIL D: lockstep or equivalent CPU monitoring, ECC on RAM and flash, clock and supply monitoring, and a memory protection unit per core that separates partitions. | SM-01, DFA |
+| AoU-02 | The OS (or hypervisor) is developed to ASIL D, runs partitions unprivileged, provides memory, stack and timing protection, and lets only privileged code change the MPU configuration. A memory protection trap of a partition does not stop other partitions. | SM-01, chapter 5 of the safety concept |
+| AoU-07 | `ShM_Port_GetTick` returns a monotonic counter of ASIL D quality whose failure (stop, wrong rate) is detected by an independent time base, for example the external watchdog. | SM-07 |
+| AoU-12 | Secure boot authenticates ShM code and configuration before execution. Debug and test interfaces are locked in the field. | SC-12, attacker model |
+| AoU-15 | The tasks that call ShM are supervised by a program flow and deadline monitoring (watchdog manager). Worst case execution time and stack usage of the ShM services are measured on the target and included in the schedule and stack budgets. | FMEA #16, FR-004 |
+
+### 1.2 Memory placement
+
+| ID | Assumption | Needed for |
+|---|---|---|
+| AoU-03 | Each writer area and each reader area is linked into its own MPU region, aligned and padded to the MPU granularity, with no other data in that region. Each context object (`ShM_WriterCtxType`, `ShM_ReaderCtxType`, `ShM_PartitionStateType`) is linked into the private RAM of the partition that owns it. Configuration tables and code are in ROM. Shared areas are in RAM that is not retained across resets or are cleared by `ShM_Init` before any partition runs (ShM does this). | SM-01, D1, D3 |
+| AoU-18 | The configuration is produced by a generator or review process with adequate tool confidence (ISO 26262-8 clause 11). Rules that `ShM_Init` cannot check – the placement of AoU-03, the correctness of partition ids, the choice of timeouts – are checked by that process. | SM-08 |
+
+### 1.3 Calling rules
+
+| ID | Assumption | Needed for |
+|---|---|---|
+| AoU-04 | For one endpoint (one partition on one channel) `ShM_Write`, `ShM_Read`, `ShM_GetChannelState` and `ShM_MainFunction` do not preempt each other. Map them to one task or protect them with an OS resource of that partition. Different channels and different partitions need no coordination. | SM-02, SM-12 |
+| AoU-05 | `ShM_Init` is called once from privileged start-up code before the partitions are started. If it does not return `SHM_E_OK` the ECU does not start the partitions that use ShM and goes to its safe state. `ShM_DeInit` is called only when all partitions have stopped using ShM. | SSR-010, SSR-014 |
+| AoU-06 | Every partition calls `ShM_MainFunction` cyclically. The period `T_main` is chosen so that the detection times in chapter 4 of the safety concept fit into the fault tolerant time; recommended: `T_main` ≤ half of the shortest timeout of the partition. | SM-07, SM-09 … SM-12 |
+| AoU-08 | The application evaluates the return value of every ShM service. Anything other than `SHM_E_OK` from `ShM_Read` means "no valid data": the application applies its own substitute value, degradation or safe state strategy and does not use the buffer. Data from a partition of lower ASIL or lower trust is range and plausibility checked by the receiving application before use; a verified transport does not raise its integrity. | SM-14, T04 |
+| AoU-13 | On a state channel the writer does not publish so often that a reader cannot complete a copy within `maxReadRetries` attempts. As a rule: writer period > 2 × worst case copy time of the slowest reader. A violation is detected (`SHM_E_BUSY`, then timeout) but makes the channel unavailable. | availability |
+| AoU-14 | A single partition is not restarted on its own while others keep using its channels. After a partition restart the ECU re-initialises ShM (`ShM_Init`) with all partitions stopped. Endpoint level re-synchronisation is not part of this version. | SM-05 |
+
+### 1.4 Port implementation
+
+| ID | Assumption | Needed for |
+|---|---|---|
+| AoU-09 | The crypto service computes AES-128 CMAC inside an HSM. Keys cannot be read by any host core. The key usage policy allows "generate" only to the writer partition of the channel and "verify" only to its readers. Tag comparison is constant time. Each authenticated channel has its own key. The execution time of the service is bounded and known. | SC-03, SC-11 |
+| AoU-10 | `ShM_Port_AtomicLoad32` / `ShM_Port_AtomicStore32` are single, non-interruptible, word aligned 32-bit accesses with a full memory barrier, so that all earlier stores of the calling core are visible to other cores before the stored value. The compiler does not reorder accesses to `volatile` objects. | SM-02 |
+| AoU-11 | `ShM_Port_ReportEvent` does not block, does not call back into ShM and can be called from every partition. | FFI |
+| AoU-17 | `ShM_Port_GetEpoch` returns a value in 1 … 2^24-1 that is strictly greater than at every earlier initialisation of this ECU and cannot be reset by unprivileged code or by removing power. | SC-04 |
+| – | `ShM_Port_GetCallerPartition` and `ShM_Port_IsTrustedContext` take their answer from the OS or hardware state and cannot be influenced by the calling application. | SC-01, SC-09 |
+| – | `ShM_Port_MemProtVerify` reads the effective MPU registers (not a software copy of the configuration). | SM-10 |
+
+### 1.5 Security configuration
+
+| ID | Assumption | Needed for |
+|---|---|---|
+| AoU-16 | The protection level of each channel is selected with the rules in chapter 4.1 of the cybersecurity concept. `SHM_SEC_CRC` is used only where both ends are on the same trust level or where the item TARA accepts the risk of T02. | T02 |
+
+## 2 Integration steps
+
+1. **Define partitions and channels.** For each signal group decide: state or queue, capacity,
+   writer, readers, timeout, protection level.
+2. **Generate the configuration** (`ShM_Lcfg.h/.c`, see `config/example/`). Use the size macros
+   `SHM_STATE_AREA_WORDS`, `SHM_QUEUE_WAREA_WORDS`, `SHM_QUEUE_RAREA_WORDS` for the areas.
+3. **Place the memory objects** with the memory mapping of the project (AoU-03) and add the MPU
+   regions to the OS configuration.
+4. **Implement the port** (`include/ShM_Port.h`) for the target. `port/posix/` is a simulation for
+   the host and is not suitable for a target.
+5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels.
+6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
+7. **Map the events** to Dem and IdsM (chapter 3).
+8. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
+   stack measurements, the complete test suite of `tests/` compiled for the target, and the
+   concurrency stress test on real cores.
+
+## 3 Event mapping
+
+| ShM event | Dem (safety) | IdsM (security) |
+|---|---|---|
+| `SHM_EVT_ACCESS_VIOLATION` | – | yes |
+| `SHM_EVT_INTEGRITY` | yes | yes (threshold) |
+| `SHM_EVT_AUTH_FAIL` | yes | yes |
+| `SHM_EVT_REPLAY` | yes | yes |
+| `SHM_EVT_SEQUENCE` | yes | yes (threshold) |
+| `SHM_EVT_TIMEOUT` | yes | optional |
+| `SHM_EVT_PROTOCOL` | yes | yes |
+| `SHM_EVT_GUARD` | yes | yes |
+| `SHM_EVT_CTRL_SCRUB` | yes | yes |
+| `SHM_EVT_MEMPROT` | yes | yes |
+| `SHM_EVT_CRYPTO` | yes | optional |
+| `SHM_EVT_INTERNAL_FAULT` | yes | yes |
+
+ShM reports every occurrence; de-bouncing and healing are done in Dem / IdsM. `SHM_EVT_TIMEOUT` is
+reported once per transition into the timeout state.
+
+## 4 Configuration rules checked by `ShM_Init`
+
+- 2 … 16 partitions, each with its own state object; 1 … 64 channels.
+- `dataId` non-zero and unique. `kind` and `sec` are valid codes. `maxLen` 1 … 4000.
+- Writer and readers are valid partition ids; a reader is not the writer; no partition reads a
+  channel twice; 1 … 8 readers on a state channel, exactly 1 on a queue.
+- State channel: `depth` = 2, `maxReadRetries` 1 … 16, no reader area.
+- Queue channel: `depth` 1 … 1024, reader area present.
+- Every area: non-NULL, word aligned, exactly the size required by the channel, address range does
+  not wrap.
+- No two areas overlap. No two endpoints share a context object.
+
+If a rule is violated `ShM_Init` returns `SHM_E_CONFIG`, touches no shared memory and leaves all
+partitions in `SHM_STATE_UNINIT`.
+
+## 5 Limitations of this version
+
+- Host verified only. No target port, no target measurements (chapter 6 of the verification report).
+- No restart of a single partition (AoU-14).
+- No encryption of payloads.
+- Readers of a state channel poll; there is no notification.
+- Fixed number of slots per state channel (2). Very fast writers with slow readers need a queue or
+  a lower write rate (AoU-13).
+- The partition count, channel count and reader count limits are compile time constants in
+  `ShM_CfgTypes.h`.
+
+## 6 Coding standard and deviations
+
+Language subset: C11 without extensions in the stack (`src/`, `include/`), MISRA C:2012. The build
+treats `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wcast-qual -Wcast-align
+-Wstrict-prototypes -Wmissing-prototypes -Wundef -Wswitch-default -Wformat=2 -Wnull-dereference`
+as errors with GCC and Clang.
+
+| ID | Rule | Where | Justification |
+|---|---|---|---|
+| DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 8 places | Address ranges of areas must be compared for overlap and included in the configuration signature. The integer is never converted back to a pointer. |
+| DEV-02 | 1.3: a data race is undefined behaviour in C11 | `ShM_Proto_LoadHeader`, `ShM_Proto_LoadPayload`, `ShM_Proto_StoreSlot` | A reader may copy a slot through `volatile` lvalues while the writer core modifies it. This is inherent to a sequence lock. The copy is discarded unless index and lock are unchanged afterwards and is additionally CRC checked; no decision is taken on the data before that. Requires AoU-10. |
+| DEV-03 | 11.8 as reported by cppcheck, 11 places | `ShM.c`, `ShM_Chan.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
+| DEV-04 | 2.5 (advisory): unused macro | `ShM.h` version macros, `SHM_EVT_COUNT` | Part of the public interface for users of the stack. |
+
+cppcheck 2.13 with its MISRA addon is used as a screening tool only. It is not a qualified checker
+and does not implement all rules. Compliance has to be shown with the qualified static analysis
+tool of the project (ISO 26262-8 clause 11).

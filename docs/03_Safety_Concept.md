@@ -1,0 +1,206 @@
+# ShM – Software Safety Concept (ASIL D)
+
+Covers the safety mechanisms, the freedom-from-interference argument, the safety analyses
+(ISO 26262-6:2018 clause 7.4.10 ff., ISO 26262-9:2018 clause 7 and 8) and the mapping to the method
+tables of ISO 26262-6 for the Shared Memory Manager.
+
+## 1 Safety scope
+
+ShM is a Safety Element out of Context. It carries data of any ASIL up to D between partitions and
+is itself developed to ASIL D, without ASIL decomposition.
+
+**What ShM guarantees.** A reader obtains a message only if it is exactly what the configured
+writer passed to `ShM_Write`, is newer than everything the reader accepted before, and (queue) is
+the next one in order. Otherwise the reader obtains an error code and no data, within a bounded
+time.
+
+**What ShM does not guarantee.**
+
+- It does not raise the integrity of the data. A value produced by a QM partition is still QM data
+  after a verified transport.
+- It does not guarantee availability. A faulty writer leads to a detected loss, not to a delivered
+  message.
+- It does not decide on the vehicle level reaction.
+
+**Safe state of the element:** no delivery and no publication of data, error code to the caller,
+event to the diagnostic handler. This state is reached per channel (rejected message, timeout) or
+per partition (latched `FAULT`).
+
+## 2 Fault model and coverage
+
+### 2.1 Exchange of information (ISO 26262-6 Annex D.2.4)
+
+| Fault | Mechanism | Result seen by the reader |
+|---|---|---|
+| Corruption of information | SM-03 CRC-32/P4 over header and payload | `SHM_E_INTEGRITY` |
+| Repetition of information | SM-05 counter not greater than last accepted | `SHM_E_NO_NEW_DATA` (same slot) or `SHM_E_SEQUENCE` |
+| Loss of information | SM-05 counter gap (queue: exactly +1, state: configurable gap), SM-07 timeout | `SHM_E_SEQUENCE`, `SHM_E_TIMEOUT` |
+| Delay of information | SM-07 reception timeout | `SHM_E_TIMEOUT` |
+| Insertion of information | SM-04 data id, SM-05 counter, SM-03 CRC | `SHM_E_INTEGRITY`, `SHM_E_SEQUENCE` |
+| Masquerade, incorrect addressing | SM-04 data id inside the CRC, SM-01 single writer per area | `SHM_E_INTEGRITY` |
+| Incorrect sequence | SM-05 counter | `SHM_E_SEQUENCE` |
+| Asymmetric information to multiple receivers | all readers read the same published slot and verify it independently; SM-02 gives each a consistent copy | identical data or individual error |
+| Information received by a subset of receivers | per-reader counter and timeout supervision | `SHM_E_TIMEOUT` at the reader concerned |
+| Blocking access to the communication channel | D2 no lock, SM-02 bounded retries, SM-07 timeout | `SHM_E_BUSY`, then `SHM_E_TIMEOUT` |
+
+### 2.2 Memory (Annex D.2.3)
+
+| Fault | Mechanism |
+|---|---|
+| Corruption of content | shared data: SM-03; private data: SM-12; configuration: SM-09 |
+| Inconsistent data (update during fetch) | SM-02 |
+| Stack overflow or underflow | no large locals, no recursion; stack monitoring by the OS (AoU-02) |
+| Read or write access to memory of another element | SM-01 MPU, SM-10 read-back, SM-11 guards, SM-13 range checks |
+
+### 2.3 Timing and execution (Annex D.2.2)
+
+| Fault | Mechanism |
+|---|---|
+| Blocking of execution, deadlock | no lock, no wait, no callback into another partition |
+| Livelock | every loop has a static bound from the validated configuration |
+| Incorrect allocation of execution time | O(length) services with documented bounds; timing protection by the OS (AoU-02) |
+| Incorrect synchronisation between elements | SM-02 protocol argument, deterministic interleaving test, stress test |
+
+## 3 Safety mechanisms
+
+| ID | Mechanism | Implementation | Detects / prevents | Reaction |
+|---|---|---|---|---|
+| SM-01 | Single-owner areas with MPU grants (writer R/W, readers R, others none) | `ShM_Prv_MemProt`, port | write access by a foreign partition (prevention) | start refused if not established |
+| SM-02 | Consistent snapshot: double buffer, per-slot sequence lock, re-check of published index and lock after the copy | `ShM_Chan_FetchState`, `ShM_Chan_Write` | torn data, values going backwards, reader starvation | bounded retry, `SHM_E_BUSY` |
+| SM-03 | CRC-32/P4, HD 6 up to 4 kByte, computed by the receiver on its private copy | `ShM_Proto`, `ShM_Crc` | corruption in shared RAM or during copy | reject, erase buffer, event |
+| SM-04 | Data id of the channel inside CRC (and MAC) | `ShM_Proto_Verify` | masquerade, wrong area, wrong configuration pointer | reject |
+| SM-05 | 64-bit sequence counter (24-bit epoch + 40-bit number), per reader reference | `ShM_Prv_CheckCounter` | repetition, loss, reordering, stale data from before a reset | reject, event |
+| SM-06 | Logical program-flow signature over the verification steps | `ShM_Proto_Verify` | skipped verification step | latched FAULT |
+| SM-07 | Reception timeout per reader endpoint, wrap-safe | `ShM_Prv_Supervise` | delay, loss, dead or blocked writer, persistent `BUSY` | state `TIMEOUT`, event |
+| SM-08 | Complete configuration rule check before first use; defined initial state of all memory | `ShM_CfgChk_Validate`, `ShM_Init` | systematic configuration faults, overlapping areas | start refused |
+| SM-09 | CRC signature over all configuration parameters, cyclic | `ShM_CfgChk_Signature`, `ShM_MainFunction` | corruption of configuration data | latched FAULT |
+| SM-10 | Cyclic read-back of the effective memory protection | `ShM_MainFunction`, port | MPU register upset, wrong OS configuration | event |
+| SM-11 | Guard words at both ends of every area; scrubbing of published indices from the private copy | `ShM_Prv_MainWriter`, `ShM_Prv_MainReader` | overflow from a neighbour, corruption of a control word | event, repair |
+| SM-12 | Redundant inverse storage of private variables; state and result codes with Hamming distance ≥ 12 | `ShM_Red32/64`, `ShM_Types.h` | bit flips in private RAM, register or flag upsets | latched FAULT |
+| SM-13 | Single fetch and range check of every shared control value; addresses derived from private data only | `ShM_Chan` | out-of-bounds access caused by shared memory content | `SHM_E_PROTOCOL`, event |
+| SM-14 | Fail-silent output: buffer erased and length 0 on every rejection; per-partition FAULT state | `ShM_Prv_Accept`, `ShM_Prv_EnterFault` | use of unverified data | no data |
+
+Diagnostic coverage claims for the individual mechanisms have to be made in the item level safety
+analysis. As orientation: CRC-32/P4 detects all errors of up to 5 bits in a protected block of up to
+4 kByte and has a residual probability of about 2^-32 for random patterns; test TC-09 confirms that
+every single bit flip in a slot is either detected or does not alter the delivered data.
+
+## 4 Fault detection and reaction times
+
+`T_rd` period of the reading task, `T_main` period of `ShM_MainFunction` in the partition concerned,
+`T_to` configured timeout.
+
+| Fault | Detection time | Reaction time after detection |
+|---|---|---|
+| Corrupted, foreign, replayed or reordered message | in the `ShM_Read` call that would have delivered it (never delivered) | 0 – same call |
+| Loss or delay of messages, dead writer | ≤ `T_to` + min(`T_rd`, `T_main`) | 0 – same call |
+| Inconsistent snapshot (interference by writer) | same call; persistent: as loss | 0 |
+| Private variable or state code corrupted | at next use, at the latest `T_main` | 0 – FAULT latched |
+| Configuration corrupted | ≤ `T_main` | 0 – FAULT latched |
+| MPU setting changed, guard word destroyed, published index corrupted | ≤ `T_main` | event; index repaired |
+
+Example for assumption TSR-A3 (1 ms channel, 10 ms detection): `T_to` = 5 ms, `T_rd` = 1 ms,
+`T_main` = 2 ms gives a worst case detection of 6 ms. The integrator must add the reaction time of
+the application and compare the sum with the FTTI.
+
+## 5 Freedom from interference
+
+The claim: a partition of lower ASIL (or a faulty partition of any ASIL) that uses ShM cannot
+violate a safety requirement of another partition through ShM.
+
+| Path | Argument |
+|---|---|
+| Lower-ASIL partition as **writer** to an ASIL D reader | It owns its writer area and can fill it with anything. The reader fetches once, bounds every length and index, copies into private memory and verifies there (SM-03, SM-04, SM-05, SM-13). The reader loop count is bounded (SM-02). Worst outcome: the reader gets an error for this channel. |
+| Lower-ASIL partition as **reader** of an ASIL D writer | It has read-only access to the writer area. For a queue it owns one word, the tail. The writer derives no address from it and never waits for it; an implausible value gives `SHM_E_PROTOCOL`, a stale value `SHM_E_FULL`. Worst outcome: the writer cannot send on this channel and is told so immediately. |
+| Partition with **no configured role** on a channel | No MPU grant (SM-01), so every access traps. The software access check in the API reports the attempt. |
+| Shared code | ShM code is read-only and reentrant; it has no static variables. Each partition works on its own contexts. |
+| Shared event sink | `ShM_Port_ReportEvent` must not block (AoU-11). |
+| Shared CPU time on one core | services are bounded; overruns are caught by the timing protection of the OS (AoU-02). |
+
+The spatial part of the argument depends on the MPU (hardware) and its configuration (OS). ShM
+contributes the layout that makes a correct MPU configuration possible (one owner per area, D1),
+requests the grants, and supervises them (SM-10). If the MPU fails silently, SM-03 to SM-05 still
+detect the resulting corruption of channel data, and SM-11 detects overflows into an area.
+
+## 6 Software safety analysis (FMEA extract)
+
+Effect is stated without the mechanism; "Residual" with it.
+
+| # | Element | Failure mode | Effect without measure | Detection / prevention | Residual |
+|---|---|---|---|---|---|
+| 1 | Slot payload / header | bit flips in shared RAM | wrong value used by ASIL D reader | SM-03 (plus ECC, AoU-01) | none for ≤ 5 bit; 2^-32 for random patterns |
+| 2 | Slot | overwritten by foreign partition | wrong value used | SM-01 prevents; SM-03/04/05 detect; SM-10/11 reveal the cause | as 1 |
+| 3 | Published index (state) | out of range | read outside the area | SM-13 → `SHM_E_PROTOCOL`; SM-11 repairs | none |
+| 4 | Published index (state) | flipped to the other slot | older value delivered | SM-05 → `SHM_E_SEQUENCE`; SM-11 repairs | none |
+| 5 | Head (queue) | too large | unwritten or old slots read | SM-13 if > depth; else SM-03 / SM-05 per slot | none |
+| 6 | Tail (queue) | implausible | writer overwrites unread slots | SM-13 → `SHM_E_PROTOCOL` / `SHM_E_FULL`; SM-11 repairs | messages not sent, signalled |
+| 7 | Sequence lock | stuck at odd | reader waits forever | bounded retry → `SHM_E_BUSY`; SM-07 | none |
+| 8 | Writer partition | stops or is terminated inside a write | half written value read | published slot untouched; SM-07 | none |
+| 9 | Writer partition | writes much too often | reader never gets a snapshot | bounded retry; SM-07; queue: `SHM_E_FULL` | channel unavailable, signalled |
+| 10 | Reader partition (queue) | stops | writer blocked | writer returns `SHM_E_FULL` at once | messages not sent, signalled |
+| 11 | Writer context | counter or index corrupted | counter jumps, wrong slot written | SM-12 → FAULT | none |
+| 12 | Reader context | counter, tick or state corrupted | replay accepted, timeout missed | SM-12 → FAULT | none |
+| 13 | Module state | corrupted to another value | service runs although not initialised | SM-12, 12 bit distance → FAULT | none |
+| 14 | Configuration | wrong (systematic) | overlapping areas, wrong sizes | SM-08 → no start; offline generator check | rules not covered by SM-08: reviewed generator |
+| 15 | Configuration | corrupted in ROM | wrong addresses used | SM-09 → FAULT (plus ECC, AoU-01) | none |
+| 16 | `ShM_Proto_Verify` | check skipped (control flow fault) | unverified data released | SM-06 → FAULT; external program flow monitoring (AoU-15) | fault inside the final comparison |
+| 17 | Caller identity (port) | wrong partition id | wrong context used | unknown id rejected; write with wrong identity traps in the MPU | depends on OS integrity (AoU-02) |
+| 18 | Tick source | stops | timeout never expires | AoU-07 (monitored ASIL D time base) | assumption |
+| 19 | Tick source | jumps forward | false timeout | safe direction | availability only |
+| 20 | CRC routine | systematic fault on both sides | corruption undetected | tested against an independent bit-wise implementation and the standard check value (TC-01); SM-04/05 are independent of the CRC | low |
+| 21 | MAC service (HSM) | reports "valid" wrongly | – | not credited for safety: CRC is computed by the reader itself (D5) | none for safety |
+| 22 | Shared RAM | data of the previous power cycle still present | old value taken as new | areas cleared at init (SM-08); epoch in the counter (SM-05) | none |
+| 23 | Atomic store / barrier (port, compiler) | stores become visible in wrong order | torn slot looks complete | SM-03 detects; correctness of the port is AoU-10 | 2^-32 per event |
+| 24 | Output buffer | holds rejected data after an error | application uses it by mistake | SM-14 erases buffer, length 0 | application ignores the return code (AoU-08) |
+
+## 7 Dependent failure analysis
+
+| Coupling factor | Affected elements | Type | Measure |
+|---|---|---|---|
+| Same ShM code protects and verifies | writer and reader side | common cause (systematic) | ASIL D development of the stack; protect and verify are separate functions; CRC cross-checked against an independent implementation; counter and data id checks do not depend on the CRC |
+| Same configuration tables | all partitions | common cause | SM-08, SM-09; generation tool confidence (ISO 26262-8 clause 11) |
+| Same time base | all timeout supervisions | common cause | AoU-07 |
+| Same HSM | all authenticated channels | common cause | affects security and availability only; safety integrity rests on the CRC (D5) |
+| Same RAM, clock, supply, core | all partitions | common cause (hardware) | lockstep, ECC, clock and voltage monitoring (AoU-01) |
+| Shared areas | writer → reader | cascading | reader validates every input (chapter 5) |
+| Reader-owned tail | reader → writer | cascading | writer validates, never waits (chapter 5) |
+| Event sink | all partitions | cascading (blocking) | non-blocking port (AoU-11) |
+| MPU configuration | all partitions | cascading | SM-10 read-back, SM-11 guards, end-to-end checks independent of the MPU |
+
+## 8 Mapping to ISO 26262-6
+
+### 8.1 Mechanisms for error detection and error handling (7.4.12, 7.4.13)
+
+| Standard mechanism | Used as |
+|---|---|
+| Range checks of input and output data | SM-13, parameter checks of the API |
+| Plausibility check | counter, index and state code plausibility (SM-05, SM-12, SM-13) |
+| Detection of data errors | CRC (SM-03), multiple storage (SM-12), signature (SM-09) |
+| External monitoring facility | assumed: watchdog / program flow monitoring of the calling tasks (AoU-15) |
+| Temporal monitoring | SM-07 |
+| Diverse redundancy in the design | CRC and MAC on authenticated channels; table CRC verified against bit-wise CRC in test |
+| Access violation control | SM-01, SM-10, API access check |
+| Deactivation to reach a safe state | SM-14 |
+| Static recovery | scrubbing of published indices (SM-11); re-synchronisation of the counter |
+| Graceful degradation | per channel and per partition containment; decision by the application |
+| Access permission management | SM-01 |
+
+### 8.2 Unit design principles (Table 6, ASIL D)
+
+| Principle | Status |
+|---|---|
+| One entry and one exit point in functions | fulfilled |
+| No dynamic objects or variables | fulfilled |
+| Initialisation of variables | fulfilled, all contexts set by `ShM_Init` |
+| No multiple use of variable names | fulfilled (`-Wshadow` is an error) |
+| Avoid global variables or justify their usage | no global variable in the stack; `ShM_Config` is a constant |
+| Restricted use of pointers | pointers only to configured objects and caller buffers; no pointer arithmetic except array indexing; no function pointers |
+| No implicit type conversions | fulfilled (`-Wconversion -Wsign-conversion` are errors) |
+| No hidden data flow or control flow | fulfilled; no macros with side effects, no `setjmp`, no callbacks |
+| No unconditional jumps | fulfilled |
+| No recursions | fulfilled |
+
+### 8.3 Verification methods
+
+See [06_Verification_Report.md](06_Verification_Report.md) for Tables 4, 7, 8 and 9 with the
+status of each method.

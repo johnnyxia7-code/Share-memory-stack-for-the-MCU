@@ -124,7 +124,9 @@ static ShM_ReturnType ShM_Chan_FetchState(const ShM_ChannelCfgType *ch,
                 uint32_t copyLen = 0U;
 
                 ShM_Proto_LoadHeader(slot, hdr);
-                isNew = (ShM_Prv_HdrCounter(hdr) != ctx->counter.v);
+                /* counter 0 marks a slot that was never written */
+                isNew = ((ShM_Prv_HdrCounter(hdr) != ctx->counter.v) &&
+                         (ShM_Prv_HdrCounter(hdr) != 0U));
 
                 /* The length is untrusted until verified: bound the copy. */
                 if (isNew && (hdr->length <= ch->maxLen))

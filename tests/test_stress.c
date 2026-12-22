@@ -234,7 +234,7 @@ static void *queue_reader(void *arg)
     return NULL;
 }
 
-int main(void)
+static void test_concurrency(void)
 {
     static const uint8_t key[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
     ReaderStatsType readerCtrl = { SHM_PARTITION_CTRL, 0U, 0U, 0U };
@@ -246,7 +246,6 @@ int main(void)
     pthread_t threads[7];
     uint32_t i;
 
-    g_testName = "stress";
     ShM_PortPosix_Reset();
     ShM_PortPosix_SetKey(SHM_KEY_COM_COMMAND, key, SHM_PARTITION_COM);
     ShM_PortPosix_SetTrusted(true);
@@ -279,7 +278,11 @@ int main(void)
     CHECK(readerCom.ok > 0U);
     /* no safety or security event may be raised by plain concurrency */
     CHECK_EQ(ShM_PortPosix_EventTotal(), 0U);
+}
 
+int main(void)
+{
+    RUN("TC-23", "FR-001 FR-002 FR-004 SSR-006 SSR-008", test_concurrency);
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 
     return (g_failures == 0U) ? 0 : 1;

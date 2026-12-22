@@ -29,6 +29,7 @@ static _Thread_local ShM_PartitionIdType ShM_PortPosix_Caller = SHM_PARTITION_IN
 static _Thread_local bool ShM_PortPosix_Trusted = false;
 
 static volatile uint32_t ShM_PortPosix_Tick;
+static uint32_t ShM_PortPosix_Epoch = 1U;
 static ShM_PortPosix_KeyType ShM_PortPosix_Keys[SHM_PORTPOSIX_MAX_KEYS];
 static ShM_PortPosix_GrantType ShM_PortPosix_Grants[SHM_PORTPOSIX_MAX_GRANTS];
 static uint32_t ShM_PortPosix_NumGrants;
@@ -80,6 +81,11 @@ void ShM_PortPosix_SetCaller(ShM_PartitionIdType partition)
 void ShM_PortPosix_SetTrusted(bool trusted)
 {
     ShM_PortPosix_Trusted = trusted;
+}
+
+void ShM_PortPosix_SetEpoch(uint32_t epoch)
+{
+    ShM_PortPosix_Epoch = epoch;
 }
 
 void ShM_PortPosix_SetTick(uint32_t tick)
@@ -189,6 +195,20 @@ bool ShM_Port_IsTrustedContext(void)
 uint32_t ShM_Port_GetTick(void)
 {
     return __atomic_load_n(&ShM_PortPosix_Tick, __ATOMIC_SEQ_CST);
+}
+
+/* Models a monotonic counter that survives resets: it is deliberately not
+ * touched by ShM_PortPosix_Reset(). */
+uint32_t ShM_Port_GetEpoch(void)
+{
+    const uint32_t epoch = ShM_PortPosix_Epoch;
+
+    if (epoch != 0U)
+    {
+        ShM_PortPosix_Epoch++;
+    }
+
+    return epoch;
 }
 
 uint32_t ShM_Port_AtomicLoad32(const volatile uint32_t *address)

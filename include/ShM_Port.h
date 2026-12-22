@@ -10,6 +10,7 @@
  *   ShM_Port_GetCallerPartition  -> GetApplicationID()
  *   ShM_Port_IsTrustedContext    -> start-up phase / trusted OS-Application
  *   ShM_Port_GetTick             -> GetCounterValue() of an ASIL D counter
+ *   ShM_Port_GetEpoch            -> monotonic counter of the HSM / secured NVM
  *   ShM_Port_AtomicLoad32/Store32-> compiler intrinsic + DSYNC / DMB barrier
  *   ShM_Port_MacGenerate/Verify  -> Csm_MacGenerate / Csm_MacVerify (HSM)
  *   ShM_Port_MemProt*            -> OS / MPU driver, MPU register read-back
@@ -39,6 +40,17 @@ bool ShM_Port_IsTrustedContext(void);
  * @brief  Free running, monotonic tick counter (wraps at 2^32). [ASIL D]
  */
 uint32_t ShM_Port_GetTick(void);
+
+/**
+ * @brief  Initialisation epoch: a number in 1 .. 0xFFFFFF that is strictly
+ *         greater than the value returned for every earlier initialisation
+ *         of this ECU, across resets and power cycles (e.g. monotonic counter
+ *         of the HSM or a tamper protected boot counter in NVM). It forms the
+ *         upper 24 bits of every sequence counter, so that messages recorded
+ *         before a reset can never be replayed after it (CSR-004).
+ *         Called from ShM_Init only. [security relevant]
+ */
+uint32_t ShM_Port_GetEpoch(void);
 
 /**
  * @brief  Atomic 32-bit load with acquire semantics (full barrier). [ASIL D]

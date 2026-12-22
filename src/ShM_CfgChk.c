@@ -79,38 +79,38 @@ static bool ShM_CfgChk_ReadersOk(const ShM_ConfigType *cfg, const ShM_ChannelCfg
     return ok;
 }
 
+static bool ShM_CfgChk_CommonOk(const ShM_ConfigType *cfg, const ShM_ChannelCfgType *ch)
+{
+    return ((ch->dataId != 0U) &&
+            ((ch->kind == SHM_KIND_STATE) || (ch->kind == SHM_KIND_QUEUE)) &&
+            ((ch->sec == SHM_SEC_CRC) || (ch->sec == SHM_SEC_MAC)) &&
+            (ch->maxLen >= 1U) && (ch->maxLen <= SHM_MAX_PAYLOAD_LEN) &&
+            ((uint32_t)ch->writer < cfg->numPartitions) && (ch->writerCtx != NULL));
+}
+
+static bool ShM_CfgChk_StateOk(const ShM_ChannelCfgType *ch)
+{
+    return ((ch->depth == SHM_STATE_SLOTS) &&
+            (ch->maxReadRetries >= 1U) && (ch->maxReadRetries <= SHM_MAX_READ_RETRIES) &&
+            ShM_CfgChk_AreaOk(&ch->writerArea, SHM_STATE_AREA_WORDS(ch->maxLen)) &&
+            (ch->readerArea.base == NULL) && (ch->readerArea.words == 0U));
+}
+
+static bool ShM_CfgChk_QueueOk(const ShM_ChannelCfgType *ch)
+{
+    return ((ch->depth >= 1U) && (ch->depth <= SHM_MAX_QUEUE_DEPTH) &&
+            ShM_CfgChk_AreaOk(&ch->writerArea, SHM_QUEUE_WAREA_WORDS(ch->maxLen, ch->depth)) &&
+            ShM_CfgChk_AreaOk(&ch->readerArea, SHM_QUEUE_RAREA_WORDS) &&
+            ShM_CfgChk_Disjoint(&ch->writerArea, &ch->readerArea));
+}
+
 static bool ShM_CfgChk_ChannelOk(const ShM_ConfigType *cfg, const ShM_ChannelCfgType *ch)
 {
-    bool ok;
-
-    ok = ((ch->dataId != 0U) &&
-          ((ch->kind == SHM_KIND_STATE) || (ch->kind == SHM_KIND_QUEUE)) &&
-          ((ch->sec == SHM_SEC_CRC) || (ch->sec == SHM_SEC_MAC)) &&
-          (ch->maxLen >= 1U) && (ch->maxLen <= SHM_MAX_PAYLOAD_LEN) &&
-          ((uint32_t)ch->writer < cfg->numPartitions) && (ch->writerCtx != NULL));
+    bool ok = (ShM_CfgChk_CommonOk(cfg, ch) && ShM_CfgChk_ReadersOk(cfg, ch));
 
     if (ok)
     {
-        ok = ShM_CfgChk_ReadersOk(cfg, ch);
-    }
-
-    if (ok)
-    {
-        if (ch->kind == SHM_KIND_STATE)
-        {
-            ok = ((ch->depth == SHM_STATE_SLOTS) &&
-                  (ch->maxReadRetries >= 1U) && (ch->maxReadRetries <= SHM_MAX_READ_RETRIES) &&
-                  ShM_CfgChk_AreaOk(&ch->writerArea, SHM_STATE_AREA_WORDS(ch->maxLen)) &&
-                  (ch->readerArea.base == NULL) && (ch->readerArea.words == 0U));
-        }
-        else
-        {
-            ok = ((ch->depth >= 1U) && (ch->depth <= SHM_MAX_QUEUE_DEPTH) &&
-                  ShM_CfgChk_AreaOk(&ch->writerArea,
-                                    SHM_QUEUE_WAREA_WORDS(ch->maxLen, ch->depth)) &&
-                  ShM_CfgChk_AreaOk(&ch->readerArea, SHM_QUEUE_RAREA_WORDS) &&
-                  ShM_CfgChk_Disjoint(&ch->writerArea, &ch->readerArea));
-        }
+        ok = (ch->kind == SHM_KIND_STATE) ? ShM_CfgChk_StateOk(ch) : ShM_CfgChk_QueueOk(ch);
     }
 
     return ok;
@@ -142,15 +142,12 @@ static bool ShM_CfgChk_PairOk(const ShM_ChannelCfgType *first, const ShM_Channel
     return ok;
 }
 
-ShM_ReturnType ShM_CfgChk_Validate(const ShM_ConfigType *cfg)
+static bool ShM_CfgChk_PartitionsOk(const ShM_ConfigType *cfg)
 {
-    bool ok;
+    bool ok = ((cfg->partitions != NULL) && (cfg->numPartitions >= 2U) &&
+               (cfg->numPartitions <= SHM_MAX_PARTITIONS));
     uint32_t i;
     uint32_t k;
-
-    ok = ((cfg != NULL) && (cfg->channels != NULL) && (cfg->partitions != NULL) &&
-          (cfg->numChannels >= 1U) && (cfg->numChannels <= SHM_MAX_CHANNELS) &&
-          (cfg->numPartitions >= 2U) && (cfg->numPartitions <= SHM_MAX_PARTITIONS));
 
     for (i = 0U; ok && (i < cfg->numPartitions); i++)
     {
@@ -160,6 +157,21 @@ ShM_ReturnType ShM_CfgChk_Validate(const ShM_ConfigType *cfg)
         {
             ok = (cfg->partitions[k].state != cfg->partitions[i].state);
         }
+    }
+
+    return ok;
+}
+
+ShM_ReturnType ShM_CfgChk_Validate(const ShM_ConfigType *cfg)
+{
+    bool ok = (cfg != NULL);
+    uint32_t i;
+    uint32_t k;
+
+    if (ok)
+    {
+        ok = (ShM_CfgChk_PartitionsOk(cfg) && (cfg->channels != NULL) &&
+              (cfg->numChannels >= 1U) && (cfg->numChannels <= SHM_MAX_CHANNELS));
     }
 
     for (i = 0U; ok && (i < cfg->numChannels); i++)

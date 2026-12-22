@@ -2,7 +2,7 @@
  * @file    ShM_Prv.h
  * @brief   Internal interfaces of the Shared Memory Manager.
  *
- * Software units (docs/02_Architecture.md, chapter 3):
+ * Software units (docs/02_Architecture.md, chapter 2.1):
  *   ShM        API, access control, module state, supervision
  *   ShM_Chan   wait-free state channel and lock-free queue channel protocol
  *   ShM_Proto  slot format, end-to-end protection, authentication
@@ -41,6 +41,13 @@
 #define SHM_SLOT_MAGIC          (0x53484D01U)
 /** Guard pattern, XOR-ed with the data id of the channel. */
 #define SHM_GUARD_PATTERN       (0x6B5A3C96U)
+
+/* 64-bit sequence counter = 24-bit initialisation epoch | 40-bit message
+ * number. The message number starts at 1 after every initialisation; 2^40
+ * messages last 34 years at one message per millisecond. */
+#define SHM_EPOCH_SHIFT         (40U)
+#define SHM_EPOCH_MAX           (0x00FFFFFFU)
+#define SHM_COUNT_MASK          (0x000000FFFFFFFFFFULL)
 
 /** Serialised protected header: magic, dataId, length, ctrLo, ctrHi. */
 #define SHM_PROT_HDR_LEN        (20U)

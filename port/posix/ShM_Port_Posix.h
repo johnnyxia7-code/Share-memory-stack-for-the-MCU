@@ -25,6 +25,9 @@ void ShM_PortPosix_SetCaller(ShM_PartitionIdType partition);
 /** Trusted (privileged) flag of the calling thread (thread local). */
 void ShM_PortPosix_SetTrusted(bool trusted);
 
+/** Value returned by the next ShM_Port_GetEpoch(); it then counts up by itself. */
+void ShM_PortPosix_SetEpoch(uint32_t epoch);
+
 void ShM_PortPosix_SetTick(uint32_t tick);
 void ShM_PortPosix_AdvanceTick(uint32_t ticks);
 
