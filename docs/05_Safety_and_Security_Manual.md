@@ -48,7 +48,7 @@ level safety and security analyses have to show why it is not needed.
 | AoU-11 | `ShM_Port_ReportEvent` does not block, does not call back into ShM and can be called from every partition. | FFI |
 | AoU-17 | `ShM_Port_GetEpoch` returns a value in 1 … 2^24-1 that is strictly greater than at every earlier initialisation of this ECU and cannot be reset by unprivileged code or by removing power. | SC-04 |
 | – | `ShM_Port_GetCallerPartition` and `ShM_Port_IsTrustedContext` take their answer from the OS or hardware state and cannot be influenced by the calling application. | SC-01, SC-09 |
-| – | `ShM_Port_MemProtVerify` reads the effective MPU registers (not a software copy of the configuration). | SM-10 |
+| – | `ShM_Port_MemProtVerify` reads the effective MPU registers (not a software copy of the configuration). The port for AURIX TC3xx asks the OS instead and reads back only the bus level protection registers; see [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), chapters 3.3 and 10. | SM-10 |
 
 ### 1.5 Security configuration
 
@@ -65,7 +65,10 @@ level safety and security analyses have to show why it is not needed.
 3. **Place the memory objects** with the memory mapping of the project (AoU-03) and add the MPU
    regions to the OS configuration.
 4. **Implement the port** (`include/ShM_Port.h`) for the target. `port/posix/` is a simulation for
-   the host and is not suitable for a target.
+   the host and is not suitable for a target. For AURIX TC3xx with AUTOSAR Classic use
+   `port/tc3xx/` and `bsw/` and follow
+   [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), which adds the assumptions
+   AoU-T01 … AoU-T12.
 5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels.
 6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
 7. **Map the events** to Dem and IdsM (chapter 3).
@@ -110,7 +113,9 @@ partitions in `SHM_STATE_UNINIT`.
 
 ## 5 Limitations of this version
 
-- Host verified only. No target port, no target measurements (chapter 6 of the verification report).
+- Host verified only. The port for AURIX TC3xx is written and tested against mocks on a PC; it was
+  not compiled for TriCore and not run on a target. No target measurements (chapter 6 of the
+  verification report).
 - No restart of a single partition (AoU-14).
 - No encryption of payloads.
 - Readers of a state channel poll; there is no notification.
@@ -121,17 +126,21 @@ partitions in `SHM_STATE_UNINIT`.
 
 ## 6 Coding standard and deviations
 
-Language subset: C11 without extensions in the stack (`src/`, `include/`), MISRA C:2012. The build
+Language subset: C11 without extensions in the stack (`src/`, `include/`), in the port and in the
+adapters (`port/tc3xx/`, `bsw/`) except DEV-07, MISRA C:2012. The build
 treats `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wcast-qual -Wcast-align
 -Wstrict-prototypes -Wmissing-prototypes -Wundef -Wswitch-default -Wformat=2 -Wnull-dereference`
 as errors with GCC and Clang.
 
 | ID | Rule | Where | Justification |
 |---|---|---|---|
-| DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 8 places | Address ranges of areas must be compared for overlap and included in the configuration signature. The integer is never converted back to a pointer. |
+| DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 8 places; `ShM_Port_Tc3xx.c`, 2 places (alignment and address segment of an area, address argument of the OS service) | Address ranges of areas must be compared for overlap and included in the configuration signature. The integer is never converted back to a pointer. |
 | DEV-02 | 1.3: a data race is undefined behaviour in C11 | `ShM_Proto_LoadHeader`, `ShM_Proto_LoadPayload`, `ShM_Proto_StoreSlot` | A reader may copy a slot through `volatile` lvalues while the writer core modifies it. This is inherent to a sequence lock. The copy is discarded unless index and lock are unchanged afterwards and is additionally CRC checked; no decision is taken on the data before that. Requires AoU-10. |
-| DEV-03 | 11.8 as reported by cppcheck, 11 places | `ShM.c`, `ShM_Chan.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
-| DEV-04 | 2.5 (advisory): unused macro | `ShM.h` version macros, `SHM_EVT_COUNT` | Part of the public interface for users of the stack. |
+| DEV-03 | 11.8 as reported by cppcheck, 16 places | `ShM.c`, `ShM_Chan.c`, `ShM_Port_Tc3xx.c`, `ShM_PduR.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
+| DEV-04 | 2.5 (advisory): unused macro, 19 places | `ShM.h` version macros, `SHM_EVT_COUNT`, symbolic names of PDUs, memory mapping keywords | Part of the public interface for users of the stack, or consumed by `ShM_MemMap.h`. |
+| DEV-05 | 20.1 (advisory), 20.5 (advisory): `#include` after code, `#undef` | every use of `ShM_MemMap.h` in `bsw/` and `config/example_tc3xx/` | AUTOSAR memory mapping mechanism. The header contains only section pragmas. |
+| DEV-06 | 8.7 (advisory): external linkage, used in one translation unit | `ShM_Tc3xx_TakeEvent` | Service for the integrator. |
+| DEV-07 | 1.2 (advisory): language extensions; Dir 4.3: assembly language | `ShM_Tc3xx_Hw.h`: read of the processor status word (MFCR), DSYNC | Not expressible in C. Encapsulated in two macros, one variant per compiler. Not seen by cppcheck, which analyses the host variant. |
 
 cppcheck 2.13 with its MISRA addon is used as a screening tool only. It is not a qualified checker
 and does not implement all rules. Compliance has to be shown with the qualified static analysis

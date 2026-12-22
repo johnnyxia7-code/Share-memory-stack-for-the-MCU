@@ -61,10 +61,16 @@ ISO/SAE 21434 Annex G in four classes. "Before" is the feasibility with only the
 | T14 | R | Attack attempts stay unnoticed | all | major | high | SC-10 | low | depends on IdsM integration and monitoring process |
 | T15 | T | Counter is driven to its end to force a wrap and re-use of counter values | AT1 | major | very low | SC-04 (2^40 messages per epoch, stop at exhaustion; 2^24 epochs) | very low | none |
 | T16 | I | Timing of the tag comparison leaks the correct tag byte by byte | AT1 | major | low | SC-08 (constant time comparison in the crypto service) | very low | port requirement (AoU-09) |
+| T17 | T | Trip counter in data flash is set back, then messages of an earlier trip are replayed | AT3 who can also write the data flash: programming or debug interface, or code execution in the partition that runs Fee and the flash driver | severe (S) | low | records with CRC detect accidental change only; debug and flash access locked (AoU-12, AoU-T08); MAC key still needed to forge new content | low | accepted for the Fee based storage, see below. Removed by keeping the counter in the HSM |
+| T18 | E | A partition uses the MAC job of another partition to generate tags | AT1 | severe (S) | medium | job bound to key, partition and direction in the port (IR-005); key slot policy of the HSM (AoU-T06) | very low | depends on the access restriction of the crypto stack |
+| T19 | T | Data is changed in the PduR or its users after ShM verified it | AT1 in the PduR partition | per channel | medium | none in ShM: outside its protection boundary | medium | ASIL or security relevant data is read with `ShM_Read` directly or is end-to-end protected above the PduR (AoU-T11) |
+| T20 | D | Provisioning routine is called in the field to disturb the counter | AT2 | moderate | low | provisioning refuses if a valid record exists (IR-014); access restricted (AoU-T08) | very low | none |
 
 With the controls in place no scenario remains with both severe impact and medium or higher
 feasibility, except T04, which no transport mechanism can solve and which is handed over as an
-explicit requirement to the receiving application.
+explicit requirement to the receiving application, and T19 for data that is routed through the
+PduR, which is handed over in the same way (AoU-T11). T17 … T20 belong to the integration for AURIX
+TC3xx and AUTOSAR ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md)).
 
 ## 4 Cybersecurity controls
 
@@ -114,8 +120,12 @@ explicit requirement to the receiving application.
 - Keys are ECU individual, provisioned in the secured production environment and replaceable through
   the key management of the vehicle manufacturer. ShM needs no change for key updates.
 - The initialisation epoch comes from a monotonic counter that an attacker of class AT1–AT3 cannot
-  reset (HSM counter or authenticated NVM). 2^24 initialisations are available; at exhaustion ShM
-  refuses to start, which must be handled as an end-of-life condition of the counter.
+  reset (HSM counter or authenticated NVM). The integration for AURIX TC3xx stores it as a trip
+  counter in data flash through Fee, in the structure of the AUTOSAR SecOC freshness counters. The
+  records are not authenticated: an attacker with write access to the data flash (T17) can set
+  the counter back. This is acceptable only together with locked debug and programming access
+  and a memory stack that level 3 partitions cannot use for these blocks (AoU-T08).
+  2^24 initialisations are available; at exhaustion ShM refuses to start, which must be handled as an end-of-life condition of the counter.
 - NIST SP 800-38B recommends not to process more than 2^48 message blocks with one AES key. A
   1 kHz channel with 64-byte messages uses about 2^38 blocks in 8000 operating hours; the
   integrator checks this budget for its rates and sizes and plans a key update if it can be

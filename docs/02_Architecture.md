@@ -59,10 +59,17 @@ flowchart TB
 | ShM_Crc | `src/ShM_Crc.c` | CRC-32/P4 table implementation | D | 65 | 2 |
 | ShM_Port | `include/ShM_Port.h` | abstraction of OS, MPU, HSM, time, atomics, event sink | D (interface), implementation by integrator | – | – |
 | ShM_Lcfg | `config/example/` | configuration tables and memory objects | D (data) | – | – |
+| ShM_Port_Tc3xx | `port/tc3xx/ShM_Port_Tc3xx.c`, `ShM_Tc3xx_Hw.h` | port for AURIX TC3xx with AUTOSAR OS and Csm (HSM); isolation check; event latch | D | 363 | 7 |
+| ShM_FvM | `bsw/ShM_FvM.c` | trip counter (epoch) in data flash through Fee | security relevant, fails closed | 222 | 7 |
+| ShM_PduR | `bsw/ShM_PduR.c` | lower layer communication interface for the AUTOSAR PduR | as the calling partition | 70 | 6 |
 
 Totals: 59 functions, about 1200 non-comment lines, average cyclomatic complexity 4.7, about 12 kB
 code on x86-64 at `-O2` (indicative only), no static RAM in the stack itself – all RAM is defined
 by the configuration.
+
+The last three units are the integration for one concrete platform. They are described in
+[07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md) and add 44 functions and about
+660 non-comment lines. The units above them do not depend on any platform.
 
 ### 2.2 Deployment and memory map
 
@@ -276,6 +283,11 @@ Return codes are listed in `include/ShM_Types.h`; the behaviour of the output bu
 is specified at `ShM_Read`.
 
 ### 4.2 Port interface (`include/ShM_Port.h`)
+
+The column "AUTOSAR mapping" is the general idea. The realisation for AURIX TC3xx differs in three
+places for the reasons given in [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md),
+chapter 2: trusted context from the processor status word, tick from the system timer register,
+and events latched instead of a direct call into Dem and IdsM.
 
 | Function | Typical AUTOSAR mapping | Required integrity |
 |---|---|---|

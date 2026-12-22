@@ -34,8 +34,40 @@ add_library(shm_cfg_example STATIC config/example/ShM_Lcfg.c)
 target_include_directories(shm_cfg_example PUBLIC include config/example)
 target_compile_options(shm_cfg_example PRIVATE ${SHM_WARNINGS})
 
+# --- AURIX TC3xx / AUTOSAR Classic port and adapters -------------------------
+# Built for the host against stub headers of Os, Csm, Fee and PduR and a
+# simulation of the hardware accesses (tests/autosar_stubs).
+set(SHM_AUTOSAR_INCLUDES
+    include src port/tc3xx bsw config/example config/example_tc3xx
+    tests/autosar_stubs port/posix)
+
+add_library(shm_autosar OBJECT
+    port/tc3xx/ShM_Port_Tc3xx.c
+    bsw/ShM_FvM.c
+    bsw/ShM_PduR.c)
+target_include_directories(shm_autosar PRIVATE ${SHM_AUTOSAR_INCLUDES})
+target_compile_definitions(shm_autosar PRIVATE SHM_TC3XX_HOST_TEST)
+target_compile_options(shm_autosar PRIVATE ${SHM_WARNINGS})
+
+add_library(shm_cfg_tc3xx OBJECT
+    config/example_tc3xx/ShM_Lcfg.c
+    config/example_tc3xx/ShM_Tc3xx_Cbk.c
+    config/example_tc3xx/ShM_PduR_Lcfg.c
+    config/example_tc3xx/ShM_Integration.c)
+target_include_directories(shm_cfg_tc3xx PRIVATE ${SHM_AUTOSAR_INCLUDES})
+target_compile_definitions(shm_cfg_tc3xx PRIVATE SHM_TC3XX_HOST_TEST)
+target_compile_options(shm_cfg_tc3xx PRIVATE ${SHM_WARNINGS})
+
+add_library(autosar_stubs OBJECT
+    tests/autosar_stubs/Stubs.c
+    port/posix/ShM_Cmac.c)
+target_include_directories(autosar_stubs PRIVATE ${SHM_AUTOSAR_INCLUDES})
+target_compile_definitions(autosar_stubs PRIVATE SHM_TC3XX_HOST_TEST)
+target_compile_options(autosar_stubs PRIVATE ${SHM_WARNINGS})
+
 if(SHM_COVERAGE)
     target_compile_options(shm PRIVATE --coverage -O0 -g)
+    target_compile_options(shm_autosar PRIVATE --coverage -O0 -g)
     add_link_options(--coverage)
 endif()
 
@@ -63,3 +95,28 @@ add_executable(test_badcfg tests/test_badcfg.c)
 target_include_directories(test_badcfg PRIVATE src tests)
 target_link_libraries(test_badcfg PRIVATE shm shm_port_posix)
 add_test(NAME invalid_configuration COMMAND test_badcfg)
+
+# TC3xx port, freshness value manager and PduR adapter against the mocks
+add_executable(test_tc3xx tests/test_tc3xx.c
+    config/example_tc3xx/ShM_Tc3xx_Lcfg.c
+    $<TARGET_OBJECTS:shm_autosar>
+    $<TARGET_OBJECTS:shm_cfg_tc3xx>
+    $<TARGET_OBJECTS:autosar_stubs>)
+target_include_directories(test_tc3xx PRIVATE ${SHM_AUTOSAR_INCLUDES} tests)
+target_compile_definitions(test_tc3xx PRIVATE SHM_TC3XX_HOST_TEST)
+target_link_libraries(test_tc3xx PRIVATE shm)
+add_test(NAME tc3xx_autosar_port COMMAND test_tc3xx)
+
+# the port with other configurations: no read isolation, optional items
+# absent (variant 1), a partition that cannot be verified (variant 2)
+foreach(variant IN ITEMS 1 2)
+    add_executable(test_tc3xx_altcfg${variant} tests/test_tc3xx_altcfg.c
+        $<TARGET_OBJECTS:shm_autosar>
+        $<TARGET_OBJECTS:shm_cfg_tc3xx>
+        $<TARGET_OBJECTS:autosar_stubs>)
+    target_include_directories(test_tc3xx_altcfg${variant} PRIVATE ${SHM_AUTOSAR_INCLUDES} tests)
+    target_compile_definitions(test_tc3xx_altcfg${variant} PRIVATE SHM_TC3XX_HOST_TEST)
+    target_link_libraries(test_tc3xx_altcfg${variant} PRIVATE shm)
+    add_test(NAME tc3xx_alternative_configuration_${variant} COMMAND test_tc3xx_altcfg${variant})
+endforeach()
+target_compile_definitions(test_tc3xx_altcfg2 PRIVATE ALTCFG_UNVERIFIABLE)

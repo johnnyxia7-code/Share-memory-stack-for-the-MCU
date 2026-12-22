@@ -1,0 +1,104 @@
+/**
+ * @file    Stubs.h
+ * @brief   Control interface of the AUTOSAR and hardware mocks used by
+ *          tests/test_tc3xx.c.
+ */
+#ifndef STUBS_H
+#define STUBS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "Std_Types.h"
+#include "Os.h"
+#include "Csm.h"
+#include "Fee.h"
+#include "ComStack_Types.h"
+#include "Dem.h"
+#include "IdsM.h"
+
+void Stub_Reset(void);
+
+/* --- OS and CPU ----------------------------------------------------------- */
+/** Running context: OS-Application of the task / ISR and privilege level. */
+void Stub_Os_SetContext(ApplicationType application, bool supervisor);
+void Stub_Os_SetTaskApplication(TaskType task, ApplicationType application);
+void Stub_Os_SetIsrApplication(ISRType isr, ApplicationType application);
+/** MPU configuration of the OS: rights of an OS-Application on a range. */
+void Stub_Os_Grant(ApplicationType application, const volatile void *base, uint32_t size,
+                   AccessType rights);
+void Stub_Os_ClearGrants(void);
+/** Fault injection: the given task / ISR gets these rights on everything. */
+void Stub_Os_OverrideTask(TaskType task, bool enable, AccessType rights);
+void Stub_Os_OverrideIsr(ISRType isr, bool enable, AccessType rights);
+uint32_t Stub_Os_MemoryCheckCount(void);
+
+void Stub_Hw_SetPswRaw(bool enable, uint32_t psw);
+void Stub_Hw_SetSegment(uint32_t segment);
+void Stub_Hw_SetSegmentOf(const volatile void *pointer, uint32_t segment);
+volatile uint32_t *Stub_Hw_Sfr(uint32_t address);
+uint32_t Stub_Hw_DsyncCount(void);
+
+/* --- Csm ------------------------------------------------------------------ */
+void Stub_Csm_SetJobKey(uint32 jobId, const uint8_t *key);
+/** The n-th call from now on fails with @p result (0: no failure). */
+void Stub_Csm_FailCall(uint32_t nth, Std_ReturnType result);
+void Stub_Csm_SetMacLength(uint32 length);
+uint32_t Stub_Csm_CallCount(void);
+uint32 Stub_Csm_LastJob(void);
+uint32 Stub_Csm_LastVerifyBits(void);
+
+/* --- Fee ------------------------------------------------------------------ */
+#define STUB_FEE_BLOCKS     (2U)
+#define STUB_FEE_BLOCK_LEN  (16U)
+
+typedef enum
+{
+    STUB_FEE_OP_NONE = 0,
+    STUB_FEE_OP_READ,
+    STUB_FEE_OP_WRITE
+} Stub_Fee_OpType;
+
+void Stub_Fee_SetBlock(uint32_t index, const uint8_t *data, MemIf_JobResultType readResult);
+const uint8_t *Stub_Fee_Block(uint32_t index);
+MemIf_JobResultType Stub_Fee_BlockState(uint32_t index);
+/** Number of main function calls a job needs. */
+void Stub_Fee_SetJobCycles(uint32_t cycles);
+/** The n-th accepted request of kind @p op from now on ends with @p result. */
+void Stub_Fee_FailJob(Stub_Fee_OpType op, uint32_t nth, MemIf_JobResultType result);
+/** The n-th request of kind @p op from now on is rejected with E_NOT_OK. */
+void Stub_Fee_RejectRequest(Stub_Fee_OpType op, uint32_t nth);
+/** The n-th write reports success but stores data with one bit flipped. */
+void Stub_Fee_CorruptWrite(uint32_t nth);
+/** The n-th write reports success but leaves the block as it was. */
+void Stub_Fee_LoseWrite(uint32_t nth);
+uint32_t Stub_Fee_WriteCount(void);
+uint32_t Stub_Fee_CancelCount(void);
+uint32_t Stub_Fee_FlsMainCount(void);
+
+/* --- PduR ----------------------------------------------------------------- */
+#define STUB_PDUR_LOG       (16U)
+#define STUB_PDUR_DATA      (128U)
+
+typedef struct
+{
+    PduIdType id;
+    uint32_t  length;
+    uint8_t   data[STUB_PDUR_DATA];
+    bool      hasMetaData;
+} Stub_PduR_RxType;
+
+uint32_t Stub_PduR_RxCount(void);
+const Stub_PduR_RxType *Stub_PduR_Rx(uint32_t index);
+uint32_t Stub_PduR_TxConfCount(void);
+PduIdType Stub_PduR_LastTxConfId(void);
+Std_ReturnType Stub_PduR_LastTxConfResult(void);
+void Stub_PduR_Clear(void);
+
+/* --- Dem / IdsM ----------------------------------------------------------- */
+uint32_t Stub_Dem_Count(Dem_EventIdType event);
+uint32_t Stub_Dem_Total(void);
+uint32_t Stub_IdsM_Count(IdsM_SecurityEventIdType event);
+uint32_t Stub_IdsM_Total(void);
+const uint8_t *Stub_IdsM_LastContext(void);
+
+#endif /* STUBS_H */

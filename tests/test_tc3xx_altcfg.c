@@ -1,0 +1,193 @@
+/**
+ * @file    test_tc3xx_altcfg.c
+ * @brief   The AURIX TC3xx / AUTOSAR port with other port configurations.
+ *
+ * Variant 1 (default): read isolation switched off, no protection register,
+ *   no Csm job, one partition without event latch, one served by an ISR only.
+ * Variant 2 (ALTCFG_UNVERIFIABLE): as variant 1, but for partition CTRL no
+ *   task and no ISR is configured.
+ */
+#include <string.h>
+#include "ShM.h"
+#include "ShM_Port.h"
+#include "ShM_Lcfg.h"
+#include "ShM_Tc3xx.h"
+#include "ShM_Tc3xx_Hw.h"
+#include "ShM_FvM.h"
+#include "Stubs.h"
+#include "test_util.h"
+
+#define ACCESS_R    ((AccessType)0x01U)
+#define ACCESS_RW   ((AccessType)0x03U)
+#define ACCESS_W    ((AccessType)0x02U)
+
+static ShM_Tc3xx_EventLatchType Latch_Safety;
+static ShM_Tc3xx_EventLatchType Latch_Com;
+static ShM_Tc3xx_EventLatchType Latch_Privileged;
+
+static const TaskType Tasks_Safety[] = { Task_Safety_10ms };
+static const ISRType Isrs_Com[] = { Isr_Com_Gateway };
+
+#if defined(ALTCFG_UNVERIFIABLE)
+#define CTRL_TASKS      NULL
+#define CTRL_NUM_TASKS  (0U)
+#else
+static const TaskType Tasks_Ctrl[] = { Task_Ctrl_1ms };
+#define CTRL_TASKS      Tasks_Ctrl
+#define CTRL_NUM_TASKS  (1U)
+#endif
+
+static const ShM_Tc3xx_PartitionCfgType Partitions[SHM_NUM_PARTITIONS] =
+{
+    { OsApp_Safety, Tasks_Safety, 1U, NULL, 0U, &Latch_Safety },
+    /* no event latch */
+    { OsApp_Ctrl, CTRL_TASKS, CTRL_NUM_TASKS, NULL, 0U, NULL },
+    /* served by an ISR only */
+    { OsApp_Com, NULL, 0U, Isrs_Com, 1U, &Latch_Com }
+};
+
+const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
+{
+    .partitions = Partitions,
+    .numPartitions = SHM_NUM_PARTITIONS,
+    .jobs = NULL,
+    .numJobs = 0U,
+    .regChecks = NULL,
+    .numRegChecks = 0U,
+    .tickRegister = SHM_TC3XX_SFR(0xF0001020U),
+    .segmentMask = SHM_TC3XX_SEGMENTS_DEFAULT,
+    .readIsolation = false,
+    .privilegedLatch = &Latch_Privileged
+};
+
+static const ApplicationType APP_OF[SHM_NUM_PARTITIONS] = { OsApp_Safety, OsApp_Ctrl, OsApp_Com };
+
+static const ShM_AreaType *warea(ShM_ChannelIdType channel)
+{
+    return &ShM_Config.channels[channel].writerArea;
+}
+
+static void os_config(void)
+{
+    uint32_t i;
+    uint32_t r;
+
+    Stub_Os_SetTaskApplication(Task_Safety_10ms, OsApp_Safety);
+    Stub_Os_SetTaskApplication(Task_Ctrl_1ms, OsApp_Ctrl);
+    Stub_Os_SetIsrApplication(Isr_Com_Gateway, OsApp_Com);
+    Stub_Os_ClearGrants();
+
+    for (i = 0U; i < ShM_Config.numChannels; i++)
+    {
+        const ShM_ChannelCfgType *ch = &ShM_Config.channels[i];
+
+        Stub_Os_Grant(APP_OF[ch->writer], ch->writerArea.base, ch->writerArea.words * 4U,
+                      ACCESS_RW);
+
+        for (r = 0U; r < ch->numReaders; r++)
+        {
+            const ApplicationType reader = APP_OF[ch->readers[r].partition];
+
+            Stub_Os_Grant(reader, ch->writerArea.base, ch->writerArea.words * 4U, ACCESS_R);
+
+            if (ch->kind == SHM_KIND_QUEUE)
+            {
+                Stub_Os_Grant(reader, ch->readerArea.base, ch->readerArea.words * 4U, ACCESS_RW);
+                Stub_Os_Grant(APP_OF[ch->writer], ch->readerArea.base,
+                              ch->readerArea.words * 4U, ACCESS_R);
+            }
+        }
+    }
+}
+
+#if !defined(ALTCFG_UNVERIFIABLE)
+static void test_alternative_configuration(void)
+{
+    static const uint8_t header[20] = { 0U };
+    const ShM_AreaType *diag = warea(SHM_CH_DIAG_EVENT);
+    uint8_t data[SHM_LEN_TORQUE_REQUEST] = { 0U };
+    uint8_t mac[SHM_MAC_LEN];
+    ShM_ChannelIdType channel = 0U;
+
+    Stub_Reset();
+    os_config();
+    Stub_Os_SetContext(OsApp_Safety, false);
+
+    /* correct OS configuration, no protection register to compare */
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_OK);
+    CHECK_EQ(ShM_Port_MemProtApply(SHM_PARTITION_SAFETY, diag->base, diag->words,
+                                   SHM_ACCESS_RW), SHM_E_OK);
+
+    /* read isolation off: a partition without relation to a channel may read
+     * its area ... */
+    Stub_Os_Grant(OsApp_Ctrl, diag->base, diag->words * 4U, ACCESS_R);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_OK);
+    CHECK(!ShM_Tc3xx_TakeEvent(&Latch_Safety, SHM_EVT_MEMPROT, &channel));
+
+    /* ... but never write it */
+    Stub_Os_Grant(OsApp_Ctrl, diag->base, diag->words * 4U, ACCESS_W);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_FAULT);
+    CHECK(ShM_Tc3xx_TakeEvent(&Latch_Safety, SHM_EVT_MEMPROT, &channel));
+    CHECK_EQ(channel, SHM_CH_DIAG_EVENT);
+
+    /* a partition that is served by an ISR only */
+    os_config();
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_COM, diag->base, diag->words,
+                                    SHM_ACCESS_RO), SHM_E_OK);
+    Stub_Os_OverrideIsr(Isr_Com_Gateway, true, ACCESS_RW);
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_COM, diag->base, diag->words,
+                                    SHM_ACCESS_RO), SHM_E_FAULT);
+    Stub_Os_OverrideIsr(Isr_Com_Gateway, false, 0U);
+
+    /* no job configured: no MAC, the crypto service is not called */
+    Stub_Os_SetContext(OsApp_Ctrl, false);
+    CHECK_EQ(ShM_Port_MacGenerate(SHM_KEY_TORQUE_REQUEST, header, sizeof(header), data,
+                                  sizeof(data), mac), SHM_E_CRYPTO);
+    CHECK_EQ(ShM_Port_MacVerify(SHM_KEY_TORQUE_REQUEST, header, sizeof(header), data,
+                                sizeof(data), mac), SHM_E_CRYPTO);
+    CHECK_EQ(Stub_Csm_CallCount(), 0U);
+
+    /* a partition without latch: the event is dropped, nothing is written */
+    ShM_Port_ReportEvent(SHM_CH_TORQUE_REQUEST, SHM_EVT_CRYPTO);
+    ShM_Tc3xx_DispatchEvents();
+    CHECK_EQ(Stub_Dem_Total() + Stub_IdsM_Total(), 0U);
+
+    /* no trip counter without ShM_FvM_Init(): no epoch, ShM does not start */
+    CHECK_EQ(ShM_FvM_GetStatus(), SHM_FVM_UNINIT);
+    CHECK_EQ(ShM_Port_GetEpoch(), 0U);
+    Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    CHECK_EQ(ShM_Init(), SHM_E_FAULT);
+}
+#else
+static void test_unverifiable_partition(void)
+{
+    const ShM_AreaType *state = warea(SHM_CH_VEHICLE_STATE);
+    ShM_ChannelIdType channel = 0U;
+
+    Stub_Reset();
+    os_config();
+    Stub_Os_SetContext(OsApp_Safety, false);
+
+    /* A partition for which no task and no ISR is configured cannot be
+     * verified. That is a fault, not a pass. */
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_SAFETY, state->base, state->words,
+                                    SHM_ACCESS_RW), SHM_E_OK);
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_CTRL, state->base, state->words,
+                                    SHM_ACCESS_RO), SHM_E_FAULT);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_FAULT);
+    CHECK(ShM_Tc3xx_TakeEvent(&Latch_Safety, SHM_EVT_MEMPROT, &channel));
+}
+#endif
+
+int main(void)
+{
+#if !defined(ALTCFG_UNVERIFIABLE)
+    RUN("TC-35", "IR-005 IR-008 IR-009", test_alternative_configuration);
+#else
+    RUN("TC-36", "IR-007 IR-008", test_unverifiable_partition);
+#endif
+
+    printf("\n%u checks, %u failures\n", g_checks, g_failures);
+
+    return (g_failures == 0U) ? 0 : 1;
+}

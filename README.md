@@ -6,7 +6,8 @@ partitions (cores / OS-Applications) of one microcontroller. It is designed for 
 as a Safety Element out of Context.
 
 > **Status: reference design, verified on a host PC only.** The repository contains the technical
-> design, the code and host test evidence. It is not a certified product. Target verification,
+> design, the code and host test evidence. The port for AURIX TC3xx is tested against mocks of the
+> AUTOSAR modules; it has not been compiled for TriCore or run on a TC3xx. It is not a certified product. Target verification,
 > qualified tools, independent reviews and the safety / cybersecurity process evidence are still
 > required – see [docs/06_Verification_Report.md](docs/06_Verification_Report.md), chapter 6.
 
@@ -21,6 +22,7 @@ as a Safety Element out of Context.
 | **Authentication** | Optional AES-128 CMAC per channel, computed in the HSM, with replay protection that also holds across resets (monotonic epoch in the counter). |
 | **Robust against a compromised peer** | Shared memory content is untrusted input: fetched once, bounded, copied, then verified. No lock that a peer could hold. All loops statically bounded. |
 | **Fail-silent** | Data is delivered only as "verified"; otherwise an error code and an erased buffer. Internal inconsistencies latch a per-partition FAULT state. |
+| **AURIX TC3xx / AUTOSAR Classic** | Port for the AUTOSAR OS (caller identity, access right checks), the HSM through Csm, and the TC3xx timer and memory map. Freshness trip counter in data flash through Fee, built like the SecOC freshness counters. Lower layer interface for the PduR. Events to Dem and IdsM. |
 | **Self-supervision** | Configuration rule check at start-up, configuration signature, redundant private state, guard words, MPU read-back, logical flow signature. |
 
 ## Documents
@@ -33,6 +35,7 @@ as a Safety Element out of Context.
 | [04 Cybersecurity concept](docs/04_Cybersecurity_Concept.md) | assets, attacker model, threat scenarios and risk treatment, controls, key management |
 | [05 Safety and security manual](docs/05_Safety_and_Security_Manual.md) | assumptions of use, integration steps, port requirements, configuration rules, MISRA deviations |
 | [06 Verification report](docs/06_Verification_Report.md) | test results, fault injection, traceability matrix, coverage, static analysis, open work |
+| [07 TC3xx and AUTOSAR integration](docs/07_TC3xx_AUTOSAR_Integration.md) | port functions, memory map and MPU strategy, trip counter in Fee, HSM jobs, PduR, start-up, assumptions, open items on target |
 
 ## Repository layout
 
@@ -40,8 +43,13 @@ as a Safety Element out of Context.
 include/          public API, types, configuration model, port interface
 src/              the stack (target independent, C11, MISRA C:2012 oriented)
 port/posix/       host simulation port (threads as partitions, software AES-CMAC) - not for targets
+port/tc3xx/       port for AURIX TC3xx, AUTOSAR Classic OS and Csm (HSM)
+bsw/              ShM_FvM (trip counter in Fee), ShM_PduR (PDU Router adapter)
 config/example/   example configuration: 3 partitions, 4 channels
+config/example_tc3xx/  the same channels for TC3xx: memory sections, OS and Csm tables, PduR routing,
+                  Dem / IdsM callout, start-up sequence, linker fragment
 tests/            requirement based tests, fault injection, concurrency stress test
+tests/autosar_stubs/   AUTOSAR headers and mocks for the host tests of the TC3xx integration
 tools/            coverage gate, MISRA screening gate, traceability check
 docs/             design documentation
 ```
@@ -63,9 +71,11 @@ ctest --test-dir build --output-on-failure
 Options: `-DSHM_SANITIZE=ON` (ASan + UBSan), `-DSHM_COVERAGE=ON` (gcov, then
 `python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src`).
 
-Current results: 23 test cases, about 4750 checks, 99.7 % statement and 99.6 % branch coverage of
-the stack (the rest is one defensive check with a written rationale), no compiler, sanitizer or
-clang-tidy finding.
+Current results: 36 test cases, about 5250 checks, 99.7 % statement and 99.6 % branch coverage of
+the stack (the rest is one defensive check with a written rationale), 100 % statement and branch
+coverage of the TC3xx port and the adapters in their host variant, no compiler, sanitizer or
+clang-tidy finding. A 32-bit build (`-DCMAKE_C_FLAGS=-m32`, needs `gcc-multilib`) passes the same
+tests.
 
 ## Using it
 
@@ -95,12 +105,14 @@ ShM_MainFunction();
 ```
 
 To bring it to a target, implement `include/ShM_Port.h` for your MCU, OS and HSM and follow
-[docs/05_Safety_and_Security_Manual.md](docs/05_Safety_and_Security_Manual.md).
+[docs/05_Safety_and_Security_Manual.md](docs/05_Safety_and_Security_Manual.md). For AURIX TC3xx with
+AUTOSAR Classic the port exists: see
+[docs/07_TC3xx_AUTOSAR_Integration.md](docs/07_TC3xx_AUTOSAR_Integration.md).
 
 ## Assumptions made for this design
 
-The request did not name a microcontroller, an operating system or an item. The design therefore
-assumes: a multi-core MCU with lockstep cores, ECC memory, an MPU per core and an HSM (for example
+The stack itself is independent of the platform and assumes: a multi-core MCU with lockstep cores, ECC memory, an MPU per core and an HSM (for example
 AURIX TC3xx/TC4x, S32K3/S32Z, RH850/U2x, Stellar); an ASIL D OS with memory protection in the style
 of AUTOSAR Classic; data exchange inside one MCU only. All of this is isolated behind the port
-layer and listed as assumptions of use.
+layer and listed as assumptions of use. The first concrete platform is AURIX TC3xx with an AUTOSAR
+Classic OS and the HSM.

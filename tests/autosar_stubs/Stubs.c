@@ -1,0 +1,829 @@
+/**
+ * @file    Stubs.c
+ * @brief   Mocks of the AUTOSAR modules and of the TC3xx hardware used by the
+ *          host tests of the TC3xx port, the freshness value manager and the
+ *          PduR adapter. Test code, not part of the product.
+ */
+#include <string.h>
+#include "Stubs.h"
+#include "PduR_ShM.h"
+#include "Fls_17_Dmu.h"
+#include "ShM_Tc3xx_HwSim.h"
+#include "ShM_Cmac.h"
+
+/* ========================================================================= */
+/* OS and CPU                                                                */
+/* ========================================================================= */
+#define STUB_MAX_OBJECTS    (16U)
+#define STUB_MAX_GRANTS     (64U)
+#define STUB_MAX_SEGMENTS   (8U)
+
+typedef struct
+{
+    ApplicationType application;
+    uintptr_t       base;
+    uint32_t        size;
+    AccessType      rights;
+} Stub_GrantType;
+
+typedef struct
+{
+    bool       enable;
+    AccessType rights;
+} Stub_OverrideType;
+
+static ApplicationType Stub_Application;
+static bool Stub_Supervisor;
+static bool Stub_PswRawEnable;
+static uint32_t Stub_PswRaw;
+static ApplicationType Stub_TaskApp[STUB_MAX_OBJECTS];
+static ApplicationType Stub_IsrApp[STUB_MAX_OBJECTS];
+static Stub_OverrideType Stub_TaskOverride[STUB_MAX_OBJECTS];
+static Stub_OverrideType Stub_IsrOverride[STUB_MAX_OBJECTS];
+static Stub_GrantType Stub_Grants[STUB_MAX_GRANTS];
+static uint32_t Stub_NumGrants;
+static uint32_t Stub_MemoryChecks;
+
+static uint32_t Stub_Segment;
+static const volatile void *Stub_SegmentPtr[STUB_MAX_SEGMENTS];
+static uint32_t Stub_SegmentVal[STUB_MAX_SEGMENTS];
+static uint32_t Stub_NumSegments;
+static uint32_t Stub_Dsyncs;
+
+volatile uint32_t ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_WORDS];
+
+void Stub_Os_SetContext(ApplicationType application, bool supervisor)
+{
+    Stub_Application = application;
+    Stub_Supervisor = supervisor;
+}
+
+void Stub_Os_SetTaskApplication(TaskType task, ApplicationType application)
+{
+    Stub_TaskApp[task] = application;
+}
+
+void Stub_Os_SetIsrApplication(ISRType isr, ApplicationType application)
+{
+    Stub_IsrApp[isr] = application;
+}
+
+void Stub_Os_Grant(ApplicationType application, const volatile void *base, uint32_t size,
+                   AccessType rights)
+{
+    Stub_GrantType *grant = &Stub_Grants[Stub_NumGrants];
+
+    grant->application = application;
+    grant->base = (uintptr_t)base;
+    grant->size = size;
+    grant->rights = rights;
+    Stub_NumGrants++;
+}
+
+void Stub_Os_ClearGrants(void)
+{
+    Stub_NumGrants = 0U;
+}
+
+void Stub_Os_OverrideTask(TaskType task, bool enable, AccessType rights)
+{
+    Stub_TaskOverride[task].enable = enable;
+    Stub_TaskOverride[task].rights = rights;
+}
+
+void Stub_Os_OverrideIsr(ISRType isr, bool enable, AccessType rights)
+{
+    Stub_IsrOverride[isr].enable = enable;
+    Stub_IsrOverride[isr].rights = rights;
+}
+
+uint32_t Stub_Os_MemoryCheckCount(void)
+{
+    return Stub_MemoryChecks;
+}
+
+ApplicationType GetApplicationID(void)
+{
+    return Stub_Application;
+}
+
+/* [SWS_Os_00314]: a right that does not hold for the whole area is not
+ * reported. A trusted OS-Application may access everything. */
+static AccessType Stub_Rights(ApplicationType application, MemoryStartAddressType address,
+                              MemorySizeType size)
+{
+    const uintptr_t first = (uintptr_t)address;
+    AccessType rights = 0U;
+    uint32_t i;
+
+    if (application == OsApp_Bsw)
+    {
+        rights = 0x03U;
+    }
+
+    for (i = 0U; i < Stub_NumGrants; i++)
+    {
+        const Stub_GrantType *grant = &Stub_Grants[i];
+
+        if ((grant->application == application) && (first >= grant->base) &&
+            ((first + size) <= (grant->base + grant->size)))
+        {
+            rights |= grant->rights;
+        }
+    }
+
+    return rights;
+}
+
+AccessType CheckTaskMemoryAccess(TaskType TaskID, MemoryStartAddressType Address,
+                                 MemorySizeType Size)
+{
+    AccessType rights = 0U;
+
+    Stub_MemoryChecks++;
+
+    if (TaskID < STUB_MAX_OBJECTS)
+    {
+        rights = Stub_TaskOverride[TaskID].enable
+                     ? Stub_TaskOverride[TaskID].rights
+                     : Stub_Rights(Stub_TaskApp[TaskID], Address, Size);
+    }
+
+    return rights;
+}
+
+AccessType CheckISRMemoryAccess(ISRType ISRID, MemoryStartAddressType Address,
+                                MemorySizeType Size)
+{
+    AccessType rights = 0U;
+
+    Stub_MemoryChecks++;
+
+    if (ISRID < STUB_MAX_OBJECTS)
+    {
+        rights = Stub_IsrOverride[ISRID].enable
+                     ? Stub_IsrOverride[ISRID].rights
+                     : Stub_Rights(Stub_IsrApp[ISRID], Address, Size);
+    }
+
+    return rights;
+}
+
+void Stub_Hw_SetPswRaw(bool enable, uint32_t psw)
+{
+    Stub_PswRawEnable = enable;
+    Stub_PswRaw = psw;
+}
+
+void Stub_Hw_SetSegment(uint32_t segment)
+{
+    Stub_Segment = segment;
+}
+
+void Stub_Hw_SetSegmentOf(const volatile void *pointer, uint32_t segment)
+{
+    Stub_SegmentPtr[Stub_NumSegments] = pointer;
+    Stub_SegmentVal[Stub_NumSegments] = segment;
+    Stub_NumSegments++;
+}
+
+volatile uint32_t *Stub_Hw_Sfr(uint32_t address)
+{
+    return &ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_INDEX(address)];
+}
+
+uint32_t Stub_Hw_DsyncCount(void)
+{
+    return Stub_Dsyncs;
+}
+
+uint32_t ShM_HwSim_ReadPsw(void)
+{
+    /* PSW.IO = 2 (supervisor) or 0 (user-0), some other bits set */
+    const uint32_t psw = Stub_Supervisor ? 0x00000981U : 0x00000181U;
+
+    return Stub_PswRawEnable ? Stub_PswRaw : psw;
+}
+
+void ShM_HwSim_Dsync(void)
+{
+    Stub_Dsyncs++;
+}
+
+uint32_t ShM_HwSim_Segment(const volatile void *pointer)
+{
+    uint32_t segment = Stub_Segment;
+    uint32_t i;
+
+    for (i = 0U; i < Stub_NumSegments; i++)
+    {
+        if (Stub_SegmentPtr[i] == pointer)
+        {
+            segment = Stub_SegmentVal[i];
+        }
+    }
+
+    return segment;
+}
+
+/* ========================================================================= */
+/* Csm: AES-128 CMAC, streaming, synchronous                                 */
+/* ========================================================================= */
+#define STUB_CSM_JOBS       (16U)
+
+typedef struct
+{
+    bool            hasKey;
+    bool            active;
+    uint8_t         key[16];
+    ShM_CmacCtxType ctx;
+} Stub_CsmJobType;
+
+static Stub_CsmJobType Stub_CsmJobs[STUB_CSM_JOBS];
+static uint32_t Stub_CsmCalls;
+static uint32_t Stub_CsmFailNth;
+static Std_ReturnType Stub_CsmFailResult;
+static uint32 Stub_CsmMacLength;
+static uint32 Stub_CsmLastJob;
+static uint32 Stub_CsmLastVerifyBits;
+
+void Stub_Csm_SetJobKey(uint32 jobId, const uint8_t *key)
+{
+    Stub_CsmJobs[jobId].hasKey = true;
+    (void)memcpy(Stub_CsmJobs[jobId].key, key, 16U);
+}
+
+void Stub_Csm_FailCall(uint32_t nth, Std_ReturnType result)
+{
+    Stub_CsmFailNth = nth;
+    Stub_CsmFailResult = result;
+}
+
+void Stub_Csm_SetMacLength(uint32 length)
+{
+    Stub_CsmMacLength = length;
+}
+
+uint32_t Stub_Csm_CallCount(void)
+{
+    return Stub_CsmCalls;
+}
+
+uint32 Stub_Csm_LastJob(void)
+{
+    return Stub_CsmLastJob;
+}
+
+uint32 Stub_Csm_LastVerifyBits(void)
+{
+    return Stub_CsmLastVerifyBits;
+}
+
+/* Common part of generate and verify. Returns E_OK and the tag at FINISH. */
+static Std_ReturnType Stub_Csm_Process(uint32 jobId, Crypto_OperationModeType mode,
+                                       const uint8 *dataPtr, uint32 dataLength, uint8_t *tag)
+{
+    Std_ReturnType ret = E_NOT_OK;
+
+    Stub_CsmCalls++;
+    Stub_CsmLastJob = jobId;
+
+    if (Stub_CsmFailNth != 0U)
+    {
+        Stub_CsmFailNth--;
+
+        if (Stub_CsmFailNth == 0U)
+        {
+            return Stub_CsmFailResult;
+        }
+    }
+
+    if ((jobId < STUB_CSM_JOBS) && Stub_CsmJobs[jobId].hasKey)
+    {
+        Stub_CsmJobType *job = &Stub_CsmJobs[jobId];
+
+        ret = E_OK;
+
+        if ((mode & CRYPTO_OPERATIONMODE_START) != 0U)
+        {
+            ShM_Cmac_Start(&job->ctx, job->key);
+            job->active = true;
+        }
+
+        if (!job->active)
+        {
+            ret = E_NOT_OK;
+        }
+        else
+        {
+            if ((mode & CRYPTO_OPERATIONMODE_UPDATE) != 0U)
+            {
+                ShM_Cmac_Update(&job->ctx, dataPtr, (uint32_t)dataLength);
+            }
+
+            if ((mode & CRYPTO_OPERATIONMODE_FINISH) != 0U)
+            {
+                ShM_Cmac_Finish(&job->ctx, tag);
+                job->active = false;
+            }
+        }
+    }
+
+    return ret;
+}
+
+Std_ReturnType Csm_MacGenerate(uint32 jobId, Crypto_OperationModeType mode,
+                               const uint8 *dataPtr, uint32 dataLength,
+                               uint8 *macPtr, uint32 *macLengthPtr)
+{
+    uint8_t tag[16];
+    const Std_ReturnType ret = Stub_Csm_Process(jobId, mode, dataPtr, dataLength, tag);
+
+    if ((ret == E_OK) && ((mode & CRYPTO_OPERATIONMODE_FINISH) != 0U))
+    {
+        const uint32 length = (Stub_CsmMacLength < *macLengthPtr) ? Stub_CsmMacLength
+                                                                  : *macLengthPtr;
+
+        (void)memcpy(macPtr, tag, (size_t)length);
+        *macLengthPtr = length;
+    }
+
+    return ret;
+}
+
+Std_ReturnType Csm_MacVerify(uint32 jobId, Crypto_OperationModeType mode,
+                             const uint8 *dataPtr, uint32 dataLength,
+                             const uint8 *macPtr, const uint32 macLength,
+                             Crypto_VerifyResultType *verifyPtr)
+{
+    uint8_t tag[16];
+    const Std_ReturnType ret = Stub_Csm_Process(jobId, mode, dataPtr, dataLength, tag);
+
+    if ((ret == E_OK) && ((mode & CRYPTO_OPERATIONMODE_FINISH) != 0U))
+    {
+        Stub_CsmLastVerifyBits = macLength;
+        *verifyPtr = ((macLength == 128U) && (memcmp(tag, macPtr, 16U) == 0))
+                         ? CRYPTO_E_VER_OK : CRYPTO_E_VER_NOT_OK;
+    }
+
+    return ret;
+}
+
+/* ========================================================================= */
+/* Fee: two blocks, asynchronous jobs                                        */
+/* ========================================================================= */
+static uint8_t Stub_FeeData[STUB_FEE_BLOCKS][STUB_FEE_BLOCK_LEN];
+static MemIf_JobResultType Stub_FeeState[STUB_FEE_BLOCKS];
+static MemIf_StatusType Stub_FeeStatus;
+static MemIf_JobResultType Stub_FeeResult;
+static Stub_Fee_OpType Stub_FeeOp;
+static uint32_t Stub_FeeBlockIndex;
+static uint8 *Stub_FeeReadPtr;
+static uint16 Stub_FeeReadLen;
+static uint8_t Stub_FeeWriteData[STUB_FEE_BLOCK_LEN];
+static uint32_t Stub_FeeRemaining;
+static uint32_t Stub_FeeJobCycles;
+static uint32_t Stub_FeeFailNth[3];
+static MemIf_JobResultType Stub_FeeFailResult[3];
+static uint32_t Stub_FeeRejectNth[3];
+static uint32_t Stub_FeeCorruptNth;
+static uint32_t Stub_FeeLoseNth;
+static uint32_t Stub_FeeWrites;
+static uint32_t Stub_FeeCancels;
+static uint32_t Stub_FlsMains;
+static MemIf_JobResultType Stub_FeeForced;
+static bool Stub_FeeForce;
+
+void Stub_Fee_SetBlock(uint32_t index, const uint8_t *data, MemIf_JobResultType readResult)
+{
+    if (data != NULL)
+    {
+        (void)memcpy(Stub_FeeData[index], data, STUB_FEE_BLOCK_LEN);
+    }
+
+    Stub_FeeState[index] = readResult;
+}
+
+const uint8_t *Stub_Fee_Block(uint32_t index)
+{
+    return Stub_FeeData[index];
+}
+
+MemIf_JobResultType Stub_Fee_BlockState(uint32_t index)
+{
+    return Stub_FeeState[index];
+}
+
+void Stub_Fee_SetJobCycles(uint32_t cycles)
+{
+    Stub_FeeJobCycles = cycles;
+}
+
+void Stub_Fee_FailJob(Stub_Fee_OpType op, uint32_t nth, MemIf_JobResultType result)
+{
+    Stub_FeeFailNth[op] = nth;
+    Stub_FeeFailResult[op] = result;
+}
+
+void Stub_Fee_RejectRequest(Stub_Fee_OpType op, uint32_t nth)
+{
+    Stub_FeeRejectNth[op] = nth;
+}
+
+void Stub_Fee_CorruptWrite(uint32_t nth)
+{
+    Stub_FeeCorruptNth = nth;
+}
+
+void Stub_Fee_LoseWrite(uint32_t nth)
+{
+    Stub_FeeLoseNth = nth;
+}
+
+uint32_t Stub_Fee_WriteCount(void)
+{
+    return Stub_FeeWrites;
+}
+
+uint32_t Stub_Fee_CancelCount(void)
+{
+    return Stub_FeeCancels;
+}
+
+uint32_t Stub_Fee_FlsMainCount(void)
+{
+    return Stub_FlsMains;
+}
+
+static bool Stub_Fee_BlockIndex(uint16 blockNumber, uint32_t *index)
+{
+    bool known = true;
+
+    if (blockNumber == FeeConf_FeeBlockConfiguration_ShM_FvM_A)
+    {
+        *index = 0U;
+    }
+    else if (blockNumber == FeeConf_FeeBlockConfiguration_ShM_FvM_B)
+    {
+        *index = 1U;
+    }
+    else
+    {
+        known = false;
+    }
+
+    return known;
+}
+
+/* true if the request is accepted [SWS_Fee_00022, SWS_Fee_00172] */
+static bool Stub_Fee_Accept(Stub_Fee_OpType op, uint16 blockNumber)
+{
+    bool accept = ((Stub_FeeStatus == MEMIF_IDLE) &&
+                   Stub_Fee_BlockIndex(blockNumber, &Stub_FeeBlockIndex));
+
+    if (Stub_FeeRejectNth[op] != 0U)
+    {
+        Stub_FeeRejectNth[op]--;
+
+        if (Stub_FeeRejectNth[op] == 0U)
+        {
+            accept = false;
+        }
+    }
+
+    if (accept)
+    {
+        Stub_FeeOp = op;
+        Stub_FeeStatus = MEMIF_BUSY;
+        Stub_FeeResult = MEMIF_JOB_PENDING;
+        Stub_FeeRemaining = Stub_FeeJobCycles;
+        Stub_FeeForce = false;
+
+        if (Stub_FeeFailNth[op] != 0U)
+        {
+            Stub_FeeFailNth[op]--;
+
+            if (Stub_FeeFailNth[op] == 0U)
+            {
+                Stub_FeeForce = true;
+                Stub_FeeForced = Stub_FeeFailResult[op];
+            }
+        }
+    }
+
+    return accept;
+}
+
+Std_ReturnType Fee_Read(uint16 BlockNumber, uint16 BlockOffset, uint8 *DataBufferPtr,
+                        uint16 Length)
+{
+    Std_ReturnType ret = E_NOT_OK;
+
+    if ((BlockOffset == 0U) && (Length == STUB_FEE_BLOCK_LEN) &&
+        Stub_Fee_Accept(STUB_FEE_OP_READ, BlockNumber))
+    {
+        Stub_FeeReadPtr = DataBufferPtr;
+        Stub_FeeReadLen = Length;
+        ret = E_OK;
+    }
+
+    return ret;
+}
+
+Std_ReturnType Fee_Write(uint16 BlockNumber, const uint8 *DataBufferPtr)
+{
+    Std_ReturnType ret = E_NOT_OK;
+
+    if (Stub_Fee_Accept(STUB_FEE_OP_WRITE, BlockNumber))
+    {
+        (void)memcpy(Stub_FeeWriteData, DataBufferPtr, STUB_FEE_BLOCK_LEN);
+        ret = E_OK;
+    }
+
+    return ret;
+}
+
+void Fee_Cancel(void)
+{
+    Stub_FeeCancels++;
+
+    if (Stub_FeeStatus == MEMIF_BUSY)
+    {
+        Stub_FeeStatus = MEMIF_IDLE;
+        Stub_FeeResult = MEMIF_JOB_CANCELED;
+        Stub_FeeOp = STUB_FEE_OP_NONE;
+    }
+}
+
+MemIf_StatusType Fee_GetStatus(void)
+{
+    return Stub_FeeStatus;
+}
+
+MemIf_JobResultType Fee_GetJobResult(void)
+{
+    return Stub_FeeResult;
+}
+
+static void Stub_Fee_Finish(void)
+{
+    const uint32_t index = Stub_FeeBlockIndex;
+
+    if (Stub_FeeForce)
+    {
+        Stub_FeeResult = Stub_FeeForced;
+
+        if (Stub_FeeOp == STUB_FEE_OP_WRITE)
+        {
+            /* interrupted write: the old instance of the block is lost */
+            Stub_FeeState[index] = MEMIF_BLOCK_INCONSISTENT;
+        }
+    }
+    else if (Stub_FeeOp == STUB_FEE_OP_READ)
+    {
+        Stub_FeeResult = Stub_FeeState[index];
+
+        if (Stub_FeeResult == MEMIF_JOB_OK)
+        {
+            (void)memcpy(Stub_FeeReadPtr, Stub_FeeData[index], (size_t)Stub_FeeReadLen);
+        }
+    }
+    else
+    {
+        bool lost = false;
+
+        if (Stub_FeeLoseNth != 0U)
+        {
+            Stub_FeeLoseNth--;
+            lost = (Stub_FeeLoseNth == 0U);
+        }
+
+        if (!lost)
+        {
+            (void)memcpy(Stub_FeeData[index], Stub_FeeWriteData, STUB_FEE_BLOCK_LEN);
+            Stub_FeeState[index] = MEMIF_JOB_OK;
+        }
+
+        Stub_FeeResult = MEMIF_JOB_OK;
+        Stub_FeeWrites++;
+
+        if (Stub_FeeCorruptNth != 0U)
+        {
+            Stub_FeeCorruptNth--;
+
+            if (Stub_FeeCorruptNth == 0U)
+            {
+                Stub_FeeData[index][5] ^= 0x10U;
+            }
+        }
+    }
+
+    Stub_FeeStatus = MEMIF_IDLE;
+    Stub_FeeOp = STUB_FEE_OP_NONE;
+}
+
+void Fee_MainFunction(void)
+{
+    if (Stub_FeeStatus == MEMIF_BUSY)
+    {
+        if (Stub_FeeRemaining > 1U)
+        {
+            Stub_FeeRemaining--;
+        }
+        else
+        {
+            Stub_Fee_Finish();
+        }
+    }
+}
+
+void Fls_17_Dmu_MainFunction(void)
+{
+    Stub_FlsMains++;
+}
+
+/* ========================================================================= */
+/* PduR                                                                      */
+/* ========================================================================= */
+static Stub_PduR_RxType Stub_PduRRx[STUB_PDUR_LOG];
+static uint32_t Stub_PduRRxCount;
+static uint32_t Stub_PduRTxConfCount;
+static PduIdType Stub_PduRTxConfId;
+static Std_ReturnType Stub_PduRTxConfResult;
+
+void PduR_ShMRxIndication(PduIdType RxPduId, const PduInfoType *PduInfoPtr)
+{
+    if (Stub_PduRRxCount < STUB_PDUR_LOG)
+    {
+        Stub_PduR_RxType *entry = &Stub_PduRRx[Stub_PduRRxCount];
+
+        entry->id = RxPduId;
+        entry->length = PduInfoPtr->SduLength;
+        entry->hasMetaData = (PduInfoPtr->MetaDataPtr != NULL);
+        (void)memcpy(entry->data, PduInfoPtr->SduDataPtr,
+                     (PduInfoPtr->SduLength < STUB_PDUR_DATA) ? PduInfoPtr->SduLength
+                                                              : STUB_PDUR_DATA);
+    }
+
+    Stub_PduRRxCount++;
+}
+
+void PduR_ShMTxConfirmation(PduIdType TxPduId, Std_ReturnType result)
+{
+    Stub_PduRTxConfCount++;
+    Stub_PduRTxConfId = TxPduId;
+    Stub_PduRTxConfResult = result;
+}
+
+uint32_t Stub_PduR_RxCount(void)
+{
+    return Stub_PduRRxCount;
+}
+
+const Stub_PduR_RxType *Stub_PduR_Rx(uint32_t index)
+{
+    return &Stub_PduRRx[index];
+}
+
+uint32_t Stub_PduR_TxConfCount(void)
+{
+    return Stub_PduRTxConfCount;
+}
+
+PduIdType Stub_PduR_LastTxConfId(void)
+{
+    return Stub_PduRTxConfId;
+}
+
+Std_ReturnType Stub_PduR_LastTxConfResult(void)
+{
+    return Stub_PduRTxConfResult;
+}
+
+void Stub_PduR_Clear(void)
+{
+    (void)memset(Stub_PduRRx, 0, sizeof(Stub_PduRRx));
+    Stub_PduRRxCount = 0U;
+    Stub_PduRTxConfCount = 0U;
+    Stub_PduRTxConfId = 0xFFFFU;
+    Stub_PduRTxConfResult = E_NOT_OK;
+}
+
+/* ========================================================================= */
+/* Dem / IdsM                                                                */
+/* ========================================================================= */
+#define STUB_DIAG_IDS       (8U)
+
+static uint32_t Stub_DemCount[STUB_DIAG_IDS];
+static uint32_t Stub_DemTotal;
+static uint32_t Stub_IdsMCount[STUB_DIAG_IDS];
+static uint32_t Stub_IdsMTotal;
+static uint8_t Stub_IdsMContext[4];
+
+Std_ReturnType Dem_SetEventStatus(Dem_EventIdType EventId, Dem_EventStatusType EventStatus)
+{
+    if (EventStatus == DEM_EVENT_STATUS_FAILED)
+    {
+        Stub_DemCount[EventId & 0x7U]++;
+        Stub_DemTotal++;
+    }
+
+    return E_OK;
+}
+
+void IdsM_SetSecurityEventWithContextData(IdsM_SecurityEventIdType securityEventId,
+                                          const uint8 *contextData, uint16 contextDataSize)
+{
+    Stub_IdsMCount[securityEventId & 0x7U]++;
+    Stub_IdsMTotal++;
+
+    if (contextDataSize == sizeof(Stub_IdsMContext))
+    {
+        (void)memcpy(Stub_IdsMContext, contextData, sizeof(Stub_IdsMContext));
+    }
+}
+
+uint32_t Stub_Dem_Count(Dem_EventIdType event)
+{
+    return Stub_DemCount[event & 0x7U];
+}
+
+uint32_t Stub_Dem_Total(void)
+{
+    return Stub_DemTotal;
+}
+
+uint32_t Stub_IdsM_Count(IdsM_SecurityEventIdType event)
+{
+    return Stub_IdsMCount[event & 0x7U];
+}
+
+uint32_t Stub_IdsM_Total(void)
+{
+    return Stub_IdsMTotal;
+}
+
+const uint8_t *Stub_IdsM_LastContext(void)
+{
+    return Stub_IdsMContext;
+}
+
+/* ========================================================================= */
+void Stub_Reset(void)
+{
+    uint32_t i;
+
+    Stub_Application = INVALID_OSAPPLICATION;
+    Stub_Supervisor = true;
+    Stub_PswRawEnable = false;
+    Stub_NumGrants = 0U;
+    Stub_MemoryChecks = 0U;
+    Stub_Segment = 0xBU;
+    Stub_NumSegments = 0U;
+    Stub_Dsyncs = 0U;
+    (void)memset(Stub_TaskOverride, 0, sizeof(Stub_TaskOverride));
+    (void)memset(Stub_IsrOverride, 0, sizeof(Stub_IsrOverride));
+
+    for (i = 0U; i < STUB_MAX_OBJECTS; i++)
+    {
+        Stub_TaskApp[i] = INVALID_OSAPPLICATION;
+        Stub_IsrApp[i] = INVALID_OSAPPLICATION;
+    }
+
+    for (i = 0U; i < SHM_HWSIM_SFR_WORDS; i++)
+    {
+        ShM_HwSim_SfrSpace[i] = 0U;
+    }
+
+    (void)memset(Stub_CsmJobs, 0, sizeof(Stub_CsmJobs));
+    Stub_CsmCalls = 0U;
+    Stub_CsmFailNth = 0U;
+    Stub_CsmFailResult = E_NOT_OK;
+    Stub_CsmMacLength = 16U;
+    Stub_CsmLastJob = 0xFFFFFFFFU;
+    Stub_CsmLastVerifyBits = 0U;
+
+    (void)memset(Stub_FeeData, 0xFF, sizeof(Stub_FeeData));
+    Stub_FeeState[0] = MEMIF_BLOCK_INVALID;
+    Stub_FeeState[1] = MEMIF_BLOCK_INVALID;
+    Stub_FeeStatus = MEMIF_IDLE;
+    Stub_FeeResult = MEMIF_JOB_OK;
+    Stub_FeeOp = STUB_FEE_OP_NONE;
+    Stub_FeeJobCycles = 3U;
+    (void)memset(Stub_FeeFailNth, 0, sizeof(Stub_FeeFailNth));
+    (void)memset(Stub_FeeRejectNth, 0, sizeof(Stub_FeeRejectNth));
+    Stub_FeeCorruptNth = 0U;
+    Stub_FeeLoseNth = 0U;
+    Stub_FeeWrites = 0U;
+    Stub_FeeCancels = 0U;
+    Stub_FlsMains = 0U;
+    Stub_FeeForce = false;
+
+    Stub_PduR_Clear();
+
+    (void)memset(Stub_DemCount, 0, sizeof(Stub_DemCount));
+    Stub_DemTotal = 0U;
+    (void)memset(Stub_IdsMCount, 0, sizeof(Stub_IdsMCount));
+    Stub_IdsMTotal = 0U;
+    (void)memset(Stub_IdsMContext, 0, sizeof(Stub_IdsMContext));
+}

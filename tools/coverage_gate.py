@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Structural coverage gate for the ShM stack (ISO 26262-6 Table 9).
 
-Runs gcov on the object directory of the `shm` library and fails unless every
+Runs gcov on one object directory (the stack, the TC3xx port or the adapters;
+see .github/workflows/ci.yml) and fails unless every
 line and every branch is covered, except the documented defensive code listed
 in ALLOWED (docs/06_Verification_Report.md, chapter 4).
 

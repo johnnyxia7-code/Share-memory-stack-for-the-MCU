@@ -152,6 +152,19 @@ Effect is stated without the mechanism; "Residual" with it.
 | 22 | Shared RAM | data of the previous power cycle still present | old value taken as new | areas cleared at init (SM-08); epoch in the counter (SM-05) | none |
 | 23 | Atomic store / barrier (port, compiler) | stores become visible in wrong order | torn slot looks complete | SM-03 detects; correctness of the port is AoU-10 | 2^-32 per event |
 | 24 | Output buffer | holds rejected data after an error | application uses it by mistake | SM-14 erases buffer, length 0 | application ignores the return code (AoU-08) |
+| 25 | Port: caller identity (`GetApplicationID` mapping) | wrong partition returned | access check against the wrong role | constant mapping table; OS ASIL D (AoU-T02); the MPU still blocks a write to an area the task does not own | assumption on the OS |
+| 26 | Port: tick register | wrong register configured, timer stopped | timeout never or always expires | AoU-T05; review of the configuration (AoU-T12) | assumption |
+| 27 | Port: area placed in a cached or core local segment | reader sees stale or different memory | IR-006: refused at `ShM_Init` | none for the configured segment list |
+| 28 | OS memory protection configuration | a partition can write an area it does not own | undetected corruption path | IR-007 every cycle for the own channels, IR-008 for the complete matrix; end-to-end checks independent of the MPU | faults between two checks: covered by CRC, counter, guards |
+| 29 | Event latch | event overwritten before it is dispatched | diagnosis incomplete | saturating counter per event type; the return code to the application does not depend on the latch | diagnostic information only |
+| 30 | Trip counter (Fee, data flash) | lost, corrupted, write interrupted | epoch repeats or is missing | two records with inverse and CRC, write and read back before use, fail closed (IR-010 … IR-012) | availability: no start without counter. No safety effect: CRC, data id, counter and timeout do not depend on the epoch |
+| 31 | Trip counter RAM copy | bit flip after start-up | – | stored with inverse; used only inside `ShM_Init` | none |
+| 32 | Fee / flash driver | job never ends | start-up blocked | bounded polling, cancel, memory error (IR-013) | start-up time budget on target |
+| 33 | PduR adapter | wrong PDU id mapping (configuration) | data on the wrong channel | data id and length are checked by ShM on the channel; routing configuration is reviewed (AoU-18) | assumption; ASIL data does not rely on the PduR (AoU-T11) |
+| 34 | PduR adapter | receive loop does not end with a fast writer | task overrun | at most `maxPerCycle` PDUs per channel and call (IR-016) | none |
+
+Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
+([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md)).
 
 ## 7 Dependent failure analysis
 
@@ -166,6 +179,8 @@ Effect is stated without the mechanism; "Residual" with it.
 | Reader-owned tail | reader → writer | cascading | writer validates, never waits (chapter 5) |
 | Event sink | all partitions | cascading (blocking) | non-blocking port (AoU-11) |
 | MPU configuration | all partitions | cascading | SM-10 read-back, SM-11 guards, end-to-end checks independent of the MPU |
+| Same OS answers the identity and the access right queries | access control and its supervision | common cause | OS developed to ASIL D (AoU-T02); bus level protection registers read back independently of the OS; end-to-end checks |
+| Same data flash for both trip counter records | epoch | common cause | fail closed; availability only |
 
 ## 8 Mapping to ISO 26262-6
 

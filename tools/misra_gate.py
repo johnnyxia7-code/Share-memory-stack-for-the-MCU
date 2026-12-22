@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MISRA C:2012 screening of the ShM stack with cppcheck.
+"""MISRA C:2012 screening of the ShM product code with cppcheck.
 
 cppcheck is NOT a qualified MISRA checker; this gate is a development aid that
 keeps the code base at the documented deviation baseline. The qualified tool
@@ -14,22 +14,39 @@ import sys
 
 # rule -> (max findings, justification)
 BASELINE = {
-    "misra-c2012-11.4": (8, "DEV-01 pointer to uintptr_t in ShM_CfgChk.c"),
-    "misra-c2012-11.8": (11, "DEV-03 false positive: no cast, non-const member "
+    "misra-c2012-11.4": (10, "DEV-01 pointer to uintptr_t in ShM_CfgChk.c (8) and "
+                             "ShM_Port_Tc3xx.c (2)"),
+    "misra-c2012-11.8": (16, "DEV-03 false positive: no cast, non-const member "
                              "of a const structure"),
-    "misra-c2012-2.5": (5, "DEV-04 public API macros unused inside the stack"),
+    "misra-c2012-2.5": (19, "DEV-04 macros of the public interface and of the "
+                            "memory mapping, unused inside the analysed files"),
+    "misra-c2012-20.1": (22, "DEV-05 AUTOSAR memory mapping: #include of "
+                             "ShM_MemMap.h between declarations"),
+    "misra-c2012-20.5": (11, "DEV-05 AUTOSAR memory mapping: #undef of the "
+                             "section keyword in ShM_MemMap.h"),
+    "misra-c2012-8.7": (1, "DEV-06 ShM_Tc3xx_TakeEvent is a service for the "
+                           "integrator"),
 }
+
+# product code: the stack, the TC3xx / AUTOSAR port and adapters and the
+# example configuration (analysed against the stub headers of the tests)
+SOURCES = ["src", "port/tc3xx", "bsw", "config/example_tc3xx"]
+INCLUDES = ["include", "src", "port/tc3xx", "bsw", "config/example",
+            "config/example_tc3xx", "tests/autosar_stubs"]
 
 
 def main() -> int:
-    result = subprocess.run(
-        ["cppcheck", "--enable=all", "--inconclusive", "--std=c11", "--addon=misra",
-         "-I", "include", "-I", "src", "--suppress=missingIncludeSystem",
-         "--suppress=unusedFunction", "--quiet",
-         "--template={file}:{line}: {id}: {message}", "src/"],
-        capture_output=True, text=True, check=False)
+    command = ["cppcheck", "--enable=all", "--inconclusive", "--std=c11", "--addon=misra",
+               "-DSHM_TC3XX_HOST_TEST", "--suppress=missingIncludeSystem",
+               "--suppress=unusedFunction", "--quiet",
+               "--template={file}:{line}: {id}: {message}"]
+    for include in INCLUDES:
+        command += ["-I", include]
+    result = subprocess.run(command + SOURCES, capture_output=True, text=True, check=False)
+    # the stub headers of the tests are not product code
     findings = [row for row in result.stderr.splitlines()
-                if row.strip() and "checkersReport" not in row and ": " in row]
+                if row.strip() and "checkersReport" not in row and ": " in row
+                and not row.startswith("tests/")]
     counts = collections.Counter(row.split(": ")[1] for row in findings)
 
     failed = False

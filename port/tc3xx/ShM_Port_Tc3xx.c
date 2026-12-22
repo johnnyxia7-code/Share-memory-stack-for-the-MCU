@@ -1,0 +1,497 @@
+/**
+ * @file    ShM_Port_Tc3xx.c
+ * @brief   Implementation of ShM_Port.h for AURIX TC3xx, AUTOSAR Classic OS
+ *          and the HSM behind the AUTOSAR crypto stack.
+ *
+ * The file has no data of its own. Everything it writes is either a shared
+ * area (through the atomic store), a private event latch or a local variable.
+ */
+#include "ShM_Tc3xx.h"
+#include "ShM_Tc3xx_Hw.h"
+#include "ShM_Port.h"
+#include "ShM_CfgTypes.h"
+#include "ShM_FvM.h"
+#include "Csm.h"
+
+/** MAC length in bits as expected by Csm_MacVerify. */
+#define SHM_TC3XX_MAC_BITS      (SHM_MAC_LEN * 8U)
+/** Bytes per word of a shared area. */
+#define SHM_TC3XX_WORD_BYTES    (4U)
+
+/* ------------------------------------------------------------------------- */
+/* Local helpers                                                             */
+/* ------------------------------------------------------------------------- */
+
+static bool ShM_Tc3xx_IsSupervisor(void)
+{
+    return ((SHM_TC3XX_READ_PSW() & SHM_TC3XX_PSW_IO_MASK) == SHM_TC3XX_PSW_IO_SUPERVISOR);
+}
+
+/* Partition of the OS-Application the running task / ISR is configured for.
+ * GetApplicationID() does not change inside a trusted function, so a
+ * partition cannot borrow the identity of another one [SWS_Os_00261]. */
+static ShM_PartitionIdType ShM_Tc3xx_CallerPartition(void)
+{
+    const ShM_Tc3xx_ConfigType *cfg = &ShM_Tc3xx_Config;
+    const ApplicationType application = GetApplicationID();
+    ShM_PartitionIdType partition = SHM_PARTITION_INVALID;
+
+    if (application != INVALID_OSAPPLICATION)
+    {
+        uint32_t i;
+
+        for (i = 0U; i < cfg->numPartitions; i++)
+        {
+            if (cfg->partitions[i].application == application)
+            {
+                partition = (ShM_PartitionIdType)i;
+            }
+        }
+    }
+
+    return partition;
+}
+
+static void ShM_Tc3xx_Latch(ShM_Tc3xx_EventLatchType *latch, ShM_ChannelIdType channel,
+                            ShM_EventType event)
+{
+    if ((latch != NULL) && ((uint32_t)event < SHM_EVT_COUNT))
+    {
+        /* single word stores: an interruption between them cannot produce an
+         * inconsistent latch, at worst a statistics count is lost */
+        if (latch->count[event] < 0xFFFFFFFFU)
+        {
+            latch->count[event]++;
+        }
+
+        latch->pending[event] = SHM_TC3XX_EVT_PENDING | (uint32_t)channel;
+    }
+}
+
+static void ShM_Tc3xx_Dispatch(ShM_Tc3xx_EventLatchType *latch, ShM_PartitionIdType partition)
+{
+    uint32_t event;
+
+    for (event = 1U; event < SHM_EVT_COUNT; event++)
+    {
+        ShM_ChannelIdType channel = SHM_CHANNEL_NONE;
+
+        if (ShM_Tc3xx_TakeEvent(latch, (ShM_EventType)event, &channel))
+        {
+            ShM_Tc3xx_Cbk_Event(partition, channel, (ShM_EventType)event);
+        }
+    }
+}
+
+/* Csm job of the calling partition for the given key and usage. */
+static bool ShM_Tc3xx_FindJob(uint32_t keyId, uint8_t usage, uint32 *jobId)
+{
+    const ShM_Tc3xx_ConfigType *cfg = &ShM_Tc3xx_Config;
+    const ShM_PartitionIdType caller = ShM_Tc3xx_CallerPartition();
+    bool found = false;
+    uint32_t i;
+
+    for (i = 0U; i < cfg->numJobs; i++)
+    {
+        const ShM_Tc3xx_JobCfgType *job = &cfg->jobs[i];
+
+        if ((caller != SHM_PARTITION_INVALID) && (job->keyId == keyId) &&
+            (job->partition == caller) && (job->usage == usage))
+        {
+            *jobId = job->csmJobId;
+            found = true;
+        }
+    }
+
+    return found;
+}
+
+/* Starts a streaming MAC job and feeds header and data into it. All pointer
+ * arguments are valid in every call, although the service uses @p mac only
+ * when the stream is finished. */
+static bool ShM_Tc3xx_MacGenerateUpdate(uint32 jobId,
+                                        const uint8_t *header, uint32_t headerLen,
+                                        const uint8_t *data, uint32_t dataLen, uint8_t *mac)
+{
+    uint32 macLength = SHM_MAC_LEN;
+    Std_ReturnType result = Csm_MacGenerate(jobId, CRYPTO_OPERATIONMODE_STREAMSTART, header,
+                                            (uint32)headerLen, mac, &macLength);
+
+    if (result == E_OK)
+    {
+        result = Csm_MacGenerate(jobId, CRYPTO_OPERATIONMODE_UPDATE, data, (uint32)dataLen,
+                                 mac, &macLength);
+    }
+
+    return (result == E_OK);
+}
+
+static bool ShM_Tc3xx_MacVerifyUpdate(uint32 jobId,
+                                      const uint8_t *header, uint32_t headerLen,
+                                      const uint8_t *data, uint32_t dataLen, const uint8_t *mac)
+{
+    Crypto_VerifyResultType unused = CRYPTO_E_VER_NOT_OK;
+    Std_ReturnType result = Csm_MacVerify(jobId, CRYPTO_OPERATIONMODE_STREAMSTART, header,
+                                          (uint32)headerLen, mac, SHM_TC3XX_MAC_BITS, &unused);
+
+    if (result == E_OK)
+    {
+        result = Csm_MacVerify(jobId, CRYPTO_OPERATIONMODE_UPDATE, data, (uint32)dataLen, mac,
+                               SHM_TC3XX_MAC_BITS, &unused);
+    }
+
+    return (result == E_OK);
+}
+
+/* true if @p ptr may hold a shared area: word aligned and located in a
+ * segment every core sees at the same address without a data cache. */
+static bool ShM_Tc3xx_AddressOk(const volatile uint32_t *base)
+{
+    const uint32_t segment = SHM_TC3XX_SEGMENT(base);
+
+    return ((base != NULL) && (((uintptr_t)base % SHM_TC3XX_WORD_BYTES) == 0U) &&
+            (segment < 16U) && (((ShM_Tc3xx_Config.segmentMask >> segment) & 1U) == 1U));
+}
+
+static bool ShM_Tc3xx_RegistersOk(void)
+{
+    const ShM_Tc3xx_ConfigType *cfg = &ShM_Tc3xx_Config;
+    bool ok = true;
+    uint32_t i;
+
+    for (i = 0U; i < cfg->numRegChecks; i++)
+    {
+        const ShM_Tc3xx_RegCheckType *check = &cfg->regChecks[i];
+
+        if ((*check->reg & check->mask) != (check->expected & check->mask))
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+#define SHM_TC3XX_ACCESS_NONE   ((ShM_AccessType)0x00U)
+
+/* Compares the rights the OS grants to one task / ISR with the expectation. */
+static bool ShM_Tc3xx_RightsOk(AccessType rights, ShM_AccessType expected)
+{
+    const bool readable = (OSMEMORY_IS_READABLE(rights) != 0U);
+    const bool writeable = (OSMEMORY_IS_WRITEABLE(rights) != 0U);
+    bool ok;
+
+    if (expected == SHM_ACCESS_RW)
+    {
+        ok = readable && writeable;
+    }
+    else if (expected == SHM_ACCESS_RO)
+    {
+        ok = readable && (!writeable);
+    }
+    else
+    {
+        ok = (!writeable) && ((!readable) || (!ShM_Tc3xx_Config.readIsolation));
+    }
+
+    return ok;
+}
+
+/* All tasks and ISRs of @p partition must have exactly @p expected access. */
+static bool ShM_Tc3xx_PartitionAccessOk(ShM_PartitionIdType partition,
+                                        const volatile uint32_t *base, uint32_t words,
+                                        ShM_AccessType expected)
+{
+    const ShM_Tc3xx_PartitionCfgType *pc = &ShM_Tc3xx_Config.partitions[partition];
+    /* cast: the OS interface takes an unqualified address, nothing is accessed */
+    MemoryStartAddressType address = (MemoryStartAddressType)(uintptr_t)base;
+    const MemorySizeType size = (MemorySizeType)(words * SHM_TC3XX_WORD_BYTES);
+    bool ok = ((pc->numTasks + pc->numIsrs) > 0U);
+    uint32_t i;
+
+    for (i = 0U; i < pc->numTasks; i++)
+    {
+        if (!ShM_Tc3xx_RightsOk(CheckTaskMemoryAccess(pc->tasks[i], address, size), expected))
+        {
+            ok = false;
+        }
+    }
+
+    for (i = 0U; i < pc->numIsrs; i++)
+    {
+        if (!ShM_Tc3xx_RightsOk(CheckISRMemoryAccess(pc->isrs[i], address, size), expected))
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+/* Access to @p area the configuration foresees for @p partition. */
+static ShM_AccessType ShM_Tc3xx_ExpectedAccess(const ShM_ChannelCfgType *ch, bool writerArea,
+                                               ShM_PartitionIdType partition)
+{
+    ShM_AccessType access = SHM_TC3XX_ACCESS_NONE;
+    bool isReader = false;
+    uint32_t i;
+
+    for (i = 0U; i < ch->numReaders; i++)
+    {
+        if (ch->readers[i].partition == partition)
+        {
+            isReader = true;
+        }
+    }
+
+    if (ch->writer == partition)
+    {
+        access = writerArea ? SHM_ACCESS_RW : SHM_ACCESS_RO;
+    }
+    else if (isReader)
+    {
+        access = writerArea ? SHM_ACCESS_RO : SHM_ACCESS_RW;
+    }
+    else
+    {
+        /* no relation to the channel: no access */
+    }
+
+    return access;
+}
+
+static bool ShM_Tc3xx_AreaIsolated(const ShM_ChannelCfgType *ch, bool writerArea)
+{
+    const ShM_AreaType *area = writerArea ? &ch->writerArea : &ch->readerArea;
+    bool ok = ShM_Tc3xx_AddressOk(area->base);
+    uint32_t p;
+
+    for (p = 0U; p < ShM_Tc3xx_Config.numPartitions; p++)
+    {
+        const ShM_PartitionIdType partition = (ShM_PartitionIdType)p;
+
+        if (!ShM_Tc3xx_PartitionAccessOk(partition, area->base, area->words,
+                                         ShM_Tc3xx_ExpectedAccess(ch, writerArea, partition)))
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+/* ------------------------------------------------------------------------- */
+/* ShM_Port.h                                                                */
+/* ------------------------------------------------------------------------- */
+
+ShM_PartitionIdType ShM_Port_GetCallerPartition(void)
+{
+    return ShM_Tc3xx_CallerPartition();
+}
+
+bool ShM_Port_IsTrustedContext(void)
+{
+    return ShM_Tc3xx_IsSupervisor();
+}
+
+uint32_t ShM_Port_GetTick(void)
+{
+    /* one register read: coherent without the capture mechanism of the STM */
+    return *ShM_Tc3xx_Config.tickRegister;
+}
+
+uint32_t ShM_Port_GetEpoch(void)
+{
+    uint32 trip = 0U;
+    uint32_t epoch = 0U;
+
+    if (ShM_FvM_GetTripCounter(&trip) == E_OK)
+    {
+        epoch = (uint32_t)trip;
+    }
+
+    return epoch;
+}
+
+uint32_t ShM_Port_AtomicLoad32(const volatile uint32_t *address)
+{
+    /* stores of this core issued before the load have left the store buffer */
+    SHM_TC3XX_DSYNC();
+
+    return *address;
+}
+
+void ShM_Port_AtomicStore32(volatile uint32_t *address, uint32_t value)
+{
+    *address = value;
+    /* the value and all earlier stores are in memory before the next access */
+    SHM_TC3XX_DSYNC();
+}
+
+ShM_ReturnType ShM_Port_MacGenerate(uint32_t keyId,
+                                    const uint8_t *header, uint32_t headerLen,
+                                    const uint8_t *data, uint32_t dataLen,
+                                    uint8_t *mac)
+{
+    ShM_ReturnType ret = SHM_E_CRYPTO;
+    uint32 jobId = 0U;
+
+    /* The job must be processed synchronously. With an asynchronous job the
+     * tag would not be valid on return; the receiver then rejects the message. */
+    if (ShM_Tc3xx_FindJob(keyId, SHM_TC3XX_JOB_GENERATE, &jobId) &&
+        ShM_Tc3xx_MacGenerateUpdate(jobId, header, headerLen, data, dataLen, mac))
+    {
+        uint32 macLength = SHM_MAC_LEN;
+
+        if ((Csm_MacGenerate(jobId, CRYPTO_OPERATIONMODE_FINISH, data, 0U, mac,
+                             &macLength) == E_OK) &&
+            (macLength == SHM_MAC_LEN))
+        {
+            ret = SHM_E_OK;
+        }
+    }
+
+    return ret;
+}
+
+ShM_ReturnType ShM_Port_MacVerify(uint32_t keyId,
+                                  const uint8_t *header, uint32_t headerLen,
+                                  const uint8_t *data, uint32_t dataLen,
+                                  const uint8_t *mac)
+{
+    ShM_ReturnType ret = SHM_E_CRYPTO;
+    uint32 jobId = 0U;
+
+    if (ShM_Tc3xx_FindJob(keyId, SHM_TC3XX_JOB_VERIFY, &jobId) &&
+        ShM_Tc3xx_MacVerifyUpdate(jobId, header, headerLen, data, dataLen, mac))
+    {
+        /* stays "not ok" unless the service positively confirms the tag */
+        Crypto_VerifyResultType verify = CRYPTO_E_VER_NOT_OK;
+
+        /* the comparison runs inside the HSM, in constant time (AoU-T06) */
+        if (Csm_MacVerify(jobId, CRYPTO_OPERATIONMODE_FINISH, data, 0U, mac,
+                          SHM_TC3XX_MAC_BITS, &verify) == E_OK)
+        {
+            ret = (verify == CRYPTO_E_VER_OK) ? SHM_E_OK : SHM_E_AUTH;
+        }
+    }
+
+    return ret;
+}
+
+/* The MPU belongs to the OS and is configured statically, so there is nothing
+ * to program. At initialisation the OS may not run yet: only what can be
+ * checked without OS services is checked here, the access rights themselves
+ * by ShM_Port_MemProtVerify() and ShM_Tc3xx_CheckIsolation(). */
+ShM_ReturnType ShM_Port_MemProtApply(ShM_PartitionIdType partition,
+                                     const volatile uint32_t *base, uint32_t words,
+                                     ShM_AccessType access)
+{
+    const bool ok = (((uint32_t)partition < ShM_Tc3xx_Config.numPartitions) &&
+                     ((access == SHM_ACCESS_RO) || (access == SHM_ACCESS_RW)) &&
+                     (words > 0U) && ShM_Tc3xx_AddressOk(base) && ShM_Tc3xx_RegistersOk());
+
+    return ok ? SHM_E_OK : SHM_E_FAULT;
+}
+
+ShM_ReturnType ShM_Port_MemProtVerify(ShM_PartitionIdType partition,
+                                      const volatile uint32_t *base, uint32_t words,
+                                      ShM_AccessType access)
+{
+    const bool ok = (((uint32_t)partition < ShM_Tc3xx_Config.numPartitions) &&
+                     ((access == SHM_ACCESS_RO) || (access == SHM_ACCESS_RW)) &&
+                     ShM_Tc3xx_AddressOk(base) && ShM_Tc3xx_RegistersOk() &&
+                     ShM_Tc3xx_PartitionAccessOk(partition, base, words, access));
+
+    return ok ? SHM_E_OK : SHM_E_FAULT;
+}
+
+void ShM_Port_ReportEvent(ShM_ChannelIdType channel, ShM_EventType event)
+{
+    /* Latched only: no call into Dem / IdsM from a safety function. In
+     * supervisor mode no OS service is used, because ShM_Init may run before
+     * StartOS. */
+    if (ShM_Tc3xx_IsSupervisor())
+    {
+        ShM_Tc3xx_Latch(ShM_Tc3xx_Config.privilegedLatch, channel, event);
+    }
+    else
+    {
+        const ShM_PartitionIdType partition = ShM_Tc3xx_CallerPartition();
+
+        if (partition != SHM_PARTITION_INVALID)
+        {
+            ShM_Tc3xx_Latch(ShM_Tc3xx_Config.partitions[partition].latch, channel, event);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* ShM_Tc3xx.h                                                               */
+/* ------------------------------------------------------------------------- */
+
+ShM_ReturnType ShM_Tc3xx_CheckIsolation(void)
+{
+    bool ok = true;
+    uint32_t i;
+
+    if (!ShM_Tc3xx_RegistersOk())
+    {
+        ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+        ok = false;
+    }
+
+    for (i = 0U; i < ShM_Config.numChannels; i++)
+    {
+        const ShM_ChannelCfgType *ch = &ShM_Config.channels[i];
+        bool channelOk = ShM_Tc3xx_AreaIsolated(ch, true);
+
+        if ((ch->kind == SHM_KIND_QUEUE) && (!ShM_Tc3xx_AreaIsolated(ch, false)))
+        {
+            channelOk = false;
+        }
+
+        if (!channelOk)
+        {
+            ShM_Port_ReportEvent((ShM_ChannelIdType)i, SHM_EVT_MEMPROT);
+            ok = false;
+        }
+    }
+
+    return ok ? SHM_E_OK : SHM_E_FAULT;
+}
+
+bool ShM_Tc3xx_TakeEvent(ShM_Tc3xx_EventLatchType *latch, ShM_EventType event,
+                         ShM_ChannelIdType *channel)
+{
+    bool occurred = false;
+
+    if ((latch != NULL) && (channel != NULL) && ((uint32_t)event < SHM_EVT_COUNT))
+    {
+        const uint32_t pending = latch->pending[event];
+
+        if ((pending & SHM_TC3XX_EVT_PENDING) != 0U)
+        {
+            latch->pending[event] = 0U;
+            *channel = (ShM_ChannelIdType)(pending & 0xFFFFU);
+            occurred = true;
+        }
+    }
+
+    return occurred;
+}
+
+void ShM_Tc3xx_DispatchEvents(void)
+{
+    const ShM_PartitionIdType partition = ShM_Tc3xx_CallerPartition();
+
+    if (partition != SHM_PARTITION_INVALID)
+    {
+        ShM_Tc3xx_Dispatch(ShM_Tc3xx_Config.partitions[partition].latch, partition);
+    }
+
+    if (ShM_Tc3xx_IsSupervisor())
+    {
+        ShM_Tc3xx_Dispatch(ShM_Tc3xx_Config.privilegedLatch, SHM_PARTITION_INVALID);
+    }
+}

@@ -1,0 +1,111 @@
+/**
+ * @file    ShM_Tc3xx_Lcfg.c
+ * @brief   Example configuration of the AURIX TC3xx / AUTOSAR port.
+ *
+ * Register addresses are those of the TC39x (Infineon register definition
+ * files IfxStm_reg.h and IfxCpu_reg.h); check them for the derivative in use.
+ */
+#include "ShM_Tc3xx.h"
+#include "ShM_Tc3xx_Hw.h"
+#include "ShM_Lcfg.h"
+#include "Csm.h"
+
+/* ------------------------------------------------------------------------- */
+/* Event latches (private RAM of the owner)                                  */
+/* ------------------------------------------------------------------------- */
+#define SHM_START_SEC_PRIVATE_SAFETY
+#include "ShM_MemMap.h"
+static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Safety;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+#define SHM_START_SEC_PRIVATE_CTRL
+#include "ShM_MemMap.h"
+static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Ctrl;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+#define SHM_START_SEC_PRIVATE_COM
+#include "ShM_MemMap.h"
+static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Com;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+#define SHM_START_SEC_PRIVILEGED
+#include "ShM_MemMap.h"
+static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Privileged;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+/* ------------------------------------------------------------------------- */
+/* Partitions: OS-Application and every task / ISR that calls ShM            */
+/* ------------------------------------------------------------------------- */
+static const TaskType ShM_Tc3xx_Tasks_Safety[] = { Task_Safety_1ms, Task_Safety_10ms };
+static const TaskType ShM_Tc3xx_Tasks_Ctrl[] = { Task_Ctrl_1ms };
+static const TaskType ShM_Tc3xx_Tasks_Com[] = { Task_Com_5ms, Task_Com_Background };
+static const ISRType ShM_Tc3xx_Isrs_Com[] = { Isr_Com_Gateway };
+
+static const ShM_Tc3xx_PartitionCfgType ShM_Tc3xx_Partitions[SHM_NUM_PARTITIONS] =
+{
+    /* SHM_PARTITION_SAFETY */
+    { OsApp_Safety, ShM_Tc3xx_Tasks_Safety, 2U, NULL, 0U, &ShM_Tc3xx_Latch_Safety },
+    /* SHM_PARTITION_CTRL */
+    { OsApp_Ctrl, ShM_Tc3xx_Tasks_Ctrl, 1U, NULL, 0U, &ShM_Tc3xx_Latch_Ctrl },
+    /* SHM_PARTITION_COM */
+    { OsApp_Com, ShM_Tc3xx_Tasks_Com, 2U, ShM_Tc3xx_Isrs_Com, 1U, &ShM_Tc3xx_Latch_Com }
+};
+
+/* ------------------------------------------------------------------------- */
+/* Csm jobs: one job per key, partition and usage. The jobs of one key refer */
+/* to two HSM key slots with the same key value: "generate" allowed only for */
+/* the slot of the writer, "verify only" for the slot of the reader.         */
+/* ------------------------------------------------------------------------- */
+static const ShM_Tc3xx_JobCfgType ShM_Tc3xx_Jobs[] =
+{
+    { SHM_KEY_TORQUE_REQUEST, SHM_PARTITION_CTRL, SHM_TC3XX_JOB_GENERATE,
+      CsmConf_CsmJob_ShM_TorqueRequest_Generate },
+    { SHM_KEY_TORQUE_REQUEST, SHM_PARTITION_SAFETY, SHM_TC3XX_JOB_VERIFY,
+      CsmConf_CsmJob_ShM_TorqueRequest_Verify },
+    { SHM_KEY_COM_COMMAND, SHM_PARTITION_COM, SHM_TC3XX_JOB_GENERATE,
+      CsmConf_CsmJob_ShM_ComCommand_Generate },
+    { SHM_KEY_COM_COMMAND, SHM_PARTITION_SAFETY, SHM_TC3XX_JOB_VERIFY,
+      CsmConf_CsmJob_ShM_ComCommand_Verify }
+};
+
+/* ------------------------------------------------------------------------- */
+/* Static protection registers that are read back                            */
+/* ------------------------------------------------------------------------- */
+/* Bus level write protection of the DLMU of CPU0, region 0, where the shared
+ * areas are linked (write access enable per master tag). The register is set
+ * by the start-up code under Safety ENDINIT protection. The expected value
+ * below is a placeholder: derive it from the master tag identifiers in the
+ * user manual of the derivative. */
+#define SHM_TC3XX_CPU0_DLMU_SPROT_RGNACCENA0_W  (0xF880E208U)
+#define SHM_TC3XX_EXPECTED_ACCEN                (0x0000003FU)
+
+static const ShM_Tc3xx_RegCheckType ShM_Tc3xx_RegChecks[] =
+{
+    { SHM_TC3XX_SFR(SHM_TC3XX_CPU0_DLMU_SPROT_RGNACCENA0_W), 0xFFFFFFFFU,
+      SHM_TC3XX_EXPECTED_ACCEN }
+};
+
+/* ------------------------------------------------------------------------- */
+/* Port configuration                                                        */
+/* ------------------------------------------------------------------------- */
+/* STM0_TIM4: bits 47..16 of the 64-bit system timer of CPU0. One read gives a
+ * coherent 32-bit value; resolution 2^16 / fSTM, wrap after 2^48 / fSTM. */
+#define SHM_TC3XX_STM0_TIM4     (0xF0001020U)
+
+const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
+{
+    .partitions = ShM_Tc3xx_Partitions,
+    .numPartitions = SHM_NUM_PARTITIONS,
+    .jobs = ShM_Tc3xx_Jobs,
+    .numJobs = 4U,
+    .regChecks = ShM_Tc3xx_RegChecks,
+    .numRegChecks = 1U,
+    .tickRegister = SHM_TC3XX_SFR(SHM_TC3XX_STM0_TIM4),
+    .segmentMask = SHM_TC3XX_SEGMENTS_DEFAULT,
+    .readIsolation = true,
+    .privilegedLatch = &ShM_Tc3xx_Latch_Privileged
+};

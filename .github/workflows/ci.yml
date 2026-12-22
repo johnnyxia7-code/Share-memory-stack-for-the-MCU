@@ -17,8 +17,13 @@ jobs:
           - { name: gcc-release,   cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Release" }
           - { name: clang-release, cc: clang, flags: "-DCMAKE_BUILD_TYPE=Release" }
           - { name: gcc-sanitize,  cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Debug -DSHM_SANITIZE=ON" }
+          # 32-bit data model: uint32 and uint32_t are different types, as on TriCore
+          - { name: gcc-32bit,     cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-m32", multilib: true }
     steps:
       - uses: actions/checkout@v4
+      - name: Install 32-bit libraries
+        if: ${{ matrix.multilib }}
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - name: Configure
         run: CC=${{ matrix.cc }} cmake -S . -B build ${{ matrix.flags }}
       - name: Build (warnings are errors)
@@ -38,8 +43,15 @@ jobs:
         run: |
           ./build/test_shm
           ./build/test_badcfg
-      - name: Coverage gate
+          ./build/test_tc3xx
+          ./build/test_tc3xx_altcfg1
+          ./build/test_tc3xx_altcfg2
+      - name: Coverage gate (stack)
         run: python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src
+      - name: Coverage gate (TC3xx port)
+        run: python3 tools/coverage_gate.py build/CMakeFiles/shm_autosar.dir/port/tc3xx
+      - name: Coverage gate (ShM_FvM, ShM_PduR)
+        run: python3 tools/coverage_gate.py build/CMakeFiles/shm_autosar.dir/bsw
 
   static-analysis:
     runs-on: ubuntu-24.04

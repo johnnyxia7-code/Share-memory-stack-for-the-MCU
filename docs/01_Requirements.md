@@ -137,3 +137,32 @@ has to confirm that they match the real technical safety concept and cybersecuri
 | NFR-004 | Statement and branch coverage 100 % by requirement based tests, MC/DC 100 % (ISO 26262-6 Table 9, ASIL D). Not covered code needs a written rationale. | coverage (see 06) |
 | NFR-005 | Hardware independent core. All hardware, OS and crypto dependencies behind `ShM_Port.h`. | inspection |
 | NFR-006 | Compatible with the AUTOSAR Classic layering as a complex driver (naming, main function, Dem / IdsM / Csm mapping). | inspection |
+
+## 8 Integration requirements: AURIX TC3xx, AUTOSAR Classic OS, HSM, Fee, PduR
+
+These requirements apply to the target port in `port/tc3xx/`, to the freshness value manager and
+the PduR adapter in `bsw/`. The design is in
+[07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md). The test cases named here run
+on a PC against mocks of the AUTOSAR modules; verification on the target is open for every one of
+them.
+
+| ID | Requirement | Refines | Verification |
+|---|---|---|---|
+| IR-001 | The port shall take the identity of the caller from the OS (`GetApplicationID`) and map it to a partition through constant configuration. An OS-Application that is not configured, or no OS-Application, shall give "invalid partition". | CSR-001 | TC-24 |
+| IR-002 | The port shall report a trusted context only while the CPU is in supervisor mode, read from the processor status word. | CSR-010 | TC-24 |
+| IR-003 | The tick shall be one read of a free running 32-bit window of the system timer. | SSR-005 | TC-25 |
+| IR-004 | The atomic load and store of the port shall be one aligned 32-bit access each, with a synchronisation of the data accesses of the core (DSYNC) before a load and after a store. | SSR-006 | TC-25 |
+| IR-005 | The MAC shall be computed and verified by the crypto service manager with a job that is configured for exactly this key, this calling partition and this direction. Without such a job, on any error of the service and on a tag of another length than 128 bit the port shall report a crypto failure. A tag shall count as verified only if the service positively confirms it. | CSR-003, CSR-009 | TC-26, TC-35 |
+| IR-006 | The port shall refuse a shared area that is not word aligned, that lies in a cached or core local address segment or whose configured protection registers do not hold the expected value. | SSR-001, SSR-013 | TC-27 |
+| IR-007 | The port shall verify with the OS that every configured task and ISR of a partition has exactly the access its role requires on an area: read and write for the owner, read only for a peer. A partition without a configured task or ISR shall count as not verified. | SSR-001, SSR-013 | TC-27, TC-36 |
+| IR-008 | The port shall provide a check of the complete access matrix: for every area and every partition the access is as configured, and a partition without relation to the channel has no write access and, if read isolation is configured, no read access. | SSR-001, CSR-002 | TC-28, TC-35, TC-36 |
+| IR-009 | Reporting an event shall only store it in private memory of the caller and shall not call a diagnostic module. A separate, non safety function shall forward stored events with partition and channel to Dem and IdsM. An event of a partition without storage shall be dropped without any other effect. | SSR-016, CSR-012, SSR-008 | TC-29, TC-35 |
+| IR-010 | The trip counter shall be read from non-volatile memory at start-up, incremented, stored and read back before it is used. It shall be strictly greater than at every earlier start. | CSR-004 | TC-30, TC-34 |
+| IR-011 | The trip counter shall be kept in two records with a check value so that the loss or corruption of one record, including an interrupted write, does not lower or lose the counter. | CSR-004 | TC-30 |
+| IR-012 | Without a trip counter that was stored and read back successfully the port shall return no epoch, so that ShM does not start (fail closed). This includes: no valid record, memory error, exhausted counter, corrupted RAM copy. | CSR-004, SSR-014 | TC-31, TC-34 |
+| IR-013 | Waiting for the non-volatile memory shall be bounded. A job that does not end in time shall be cancelled and treated as a memory error. | FR-004 | TC-31 |
+| IR-014 | Provisioning shall write the first records only if no valid record exists. | CSR-004 | TC-31 |
+| IR-015 | `ShM_Transmit` shall write the PDU to the channel configured for its id and shall return `E_NOT_OK` without any other effect for an unknown id, a missing pointer, and every result of `ShM_Write` other than success. | NFR-006 | TC-32 |
+| IR-016 | The PduR adapter shall indicate a received PDU to the PduR only after ShM verified it, only for PDUs of the calling partition and for at most the configured number of PDUs per channel and call. | SSR-007, FR-004 | TC-33 |
+| IR-017 | A transmit confirmation shall be given once per accepted PDU, from the main function of the same partition, and only where configured. | NFR-006 | TC-32 |
+| IR-018 | With the port, the freshness value manager and the stack together, a message recorded before a restart shall be rejected after the restart, and a start-up without a usable trip counter shall leave every partition without data exchange. | CSR-004 | TC-34 |

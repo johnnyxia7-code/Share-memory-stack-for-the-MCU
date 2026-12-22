@@ -23,7 +23,7 @@ NON_TEST = {
 
 def main() -> int:
     spec = open("docs/01_Requirements.md", encoding="utf-8").read()
-    rows = re.findall(r"^\| ((?:FR|SSR|CSR)-\d{3}) \|(.*)\|$", spec, re.M)
+    rows = re.findall(r"^\| ((?:FR|SSR|CSR|IR)-\d{3}) \|(.*)\|$", spec, re.M)
     spec_tests = {rid: set(re.findall(r"TC-\d{2}", row.split("|")[-1])) for rid, row in rows}
 
     tests = {}
