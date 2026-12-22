@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc-release,   cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Release" }
+          - { name: clang-release, cc: clang, flags: "-DCMAKE_BUILD_TYPE=Release" }
+          - { name: gcc-sanitize,  cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Debug -DSHM_SANITIZE=ON" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: CC=${{ matrix.cc }} cmake -S . -B build ${{ matrix.flags }}
+      - name: Build (warnings are errors)
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with coverage
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSHM_COVERAGE=ON
+          cmake --build build
+      - name: Run requirement based tests
+        run: |
+          ./build/test_shm
+          ./build/test_badcfg
+      - name: Coverage gate
+        run: python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src
+
+  static-analysis:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cppcheck
+        run: sudo apt-get update && sudo apt-get install -y cppcheck
+      - name: MISRA C:2012 screening
+        run: python3 tools/misra_gate.py

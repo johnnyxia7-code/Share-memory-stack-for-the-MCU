@@ -1,0 +1,243 @@
+/**
+ * @file    ShM_CfgChk.c
+ * @brief   Configuration validation and configuration signature.
+ *
+ * The configuration is safety and security relevant data: a wrong area size
+ * or two overlapping areas would defeat the freedom-from-interference
+ * argument. Every rule that the implementation relies on is therefore checked
+ * at start-up before the first byte of shared memory is touched (SM-08), and
+ * a CRC signature over all parameters is re-computed cyclically (SM-09).
+ *
+ * Deviation MISRA C:2012 Rule 11.4 (advisory): pointers are converted to
+ * uintptr_t for the address range comparison and for the signature. The
+ * integer values are never converted back to pointers.
+ */
+#include "ShM_Prv.h"
+#include "ShM_Crc.h"
+
+#define SHM_WORD_BYTES      (4U)
+
+static bool ShM_CfgChk_AreaOk(const ShM_AreaType *area, uint32_t expectedWords)
+{
+    bool ok = false;
+
+    if ((area->base != NULL) && (area->words == expectedWords))
+    {
+        const uintptr_t start = (uintptr_t)area->base;
+        const uintptr_t bytes = (uintptr_t)area->words * SHM_WORD_BYTES;
+
+        /* word aligned and no wrap-around of the address space */
+        ok = (((start % SHM_WORD_BYTES) == 0U) && ((start + bytes) > start));
+    }
+
+    return ok;
+}
+
+static bool ShM_CfgChk_Disjoint(const ShM_AreaType *first, const ShM_AreaType *second)
+{
+    bool disjoint = true;
+
+    if ((first->base != NULL) && (second->base != NULL))
+    {
+        const uintptr_t firstStart = (uintptr_t)first->base;
+        const uintptr_t firstEnd = firstStart + ((uintptr_t)first->words * SHM_WORD_BYTES);
+        const uintptr_t secondStart = (uintptr_t)second->base;
+        const uintptr_t secondEnd = secondStart + ((uintptr_t)second->words * SHM_WORD_BYTES);
+
+        disjoint = ((firstEnd <= secondStart) || (secondEnd <= firstStart));
+    }
+
+    return disjoint;
+}
+
+static bool ShM_CfgChk_ReadersOk(const ShM_ConfigType *cfg, const ShM_ChannelCfgType *ch)
+{
+    bool ok = ((ch->readers != NULL) && (ch->numReaders >= 1U) &&
+               (ch->numReaders <= SHM_MAX_READERS));
+    uint32_t i;
+    uint32_t k;
+
+    if (ok && (ch->kind == SHM_KIND_QUEUE))
+    {
+        ok = (ch->numReaders == 1U);
+    }
+
+    for (i = 0U; ok && (i < ch->numReaders); i++)
+    {
+        const ShM_ReaderCfgType *reader = &ch->readers[i];
+
+        ok = (((uint32_t)reader->partition < cfg->numPartitions) &&
+              (reader->partition != ch->writer) && (reader->ctx != NULL));
+
+        for (k = 0U; ok && (k < i); k++)
+        {
+            ok = ((ch->readers[k].partition != reader->partition) &&
+                  (ch->readers[k].ctx != reader->ctx));
+        }
+    }
+
+    return ok;
+}
+
+static bool ShM_CfgChk_ChannelOk(const ShM_ConfigType *cfg, const ShM_ChannelCfgType *ch)
+{
+    bool ok;
+
+    ok = ((ch->dataId != 0U) &&
+          ((ch->kind == SHM_KIND_STATE) || (ch->kind == SHM_KIND_QUEUE)) &&
+          ((ch->sec == SHM_SEC_CRC) || (ch->sec == SHM_SEC_MAC)) &&
+          (ch->maxLen >= 1U) && (ch->maxLen <= SHM_MAX_PAYLOAD_LEN) &&
+          ((uint32_t)ch->writer < cfg->numPartitions) && (ch->writerCtx != NULL));
+
+    if (ok)
+    {
+        ok = ShM_CfgChk_ReadersOk(cfg, ch);
+    }
+
+    if (ok)
+    {
+        if (ch->kind == SHM_KIND_STATE)
+        {
+            ok = ((ch->depth == SHM_STATE_SLOTS) &&
+                  (ch->maxReadRetries >= 1U) && (ch->maxReadRetries <= SHM_MAX_READ_RETRIES) &&
+                  ShM_CfgChk_AreaOk(&ch->writerArea, SHM_STATE_AREA_WORDS(ch->maxLen)) &&
+                  (ch->readerArea.base == NULL) && (ch->readerArea.words == 0U));
+        }
+        else
+        {
+            ok = ((ch->depth >= 1U) && (ch->depth <= SHM_MAX_QUEUE_DEPTH) &&
+                  ShM_CfgChk_AreaOk(&ch->writerArea,
+                                    SHM_QUEUE_WAREA_WORDS(ch->maxLen, ch->depth)) &&
+                  ShM_CfgChk_AreaOk(&ch->readerArea, SHM_QUEUE_RAREA_WORDS) &&
+                  ShM_CfgChk_Disjoint(&ch->writerArea, &ch->readerArea));
+        }
+    }
+
+    return ok;
+}
+
+/* Rules between two different channels: unique data id, disjoint shared
+ * areas, no shared private context. */
+static bool ShM_CfgChk_PairOk(const ShM_ChannelCfgType *first, const ShM_ChannelCfgType *second)
+{
+    bool ok;
+    uint32_t i;
+    uint32_t k;
+
+    ok = ((first->dataId != second->dataId) &&
+          (first->writerCtx != second->writerCtx) &&
+          ShM_CfgChk_Disjoint(&first->writerArea, &second->writerArea) &&
+          ShM_CfgChk_Disjoint(&first->writerArea, &second->readerArea) &&
+          ShM_CfgChk_Disjoint(&first->readerArea, &second->writerArea) &&
+          ShM_CfgChk_Disjoint(&first->readerArea, &second->readerArea));
+
+    for (i = 0U; ok && (i < first->numReaders); i++)
+    {
+        for (k = 0U; ok && (k < second->numReaders); k++)
+        {
+            ok = (first->readers[i].ctx != second->readers[k].ctx);
+        }
+    }
+
+    return ok;
+}
+
+ShM_ReturnType ShM_CfgChk_Validate(const ShM_ConfigType *cfg)
+{
+    bool ok;
+    uint32_t i;
+    uint32_t k;
+
+    ok = ((cfg != NULL) && (cfg->channels != NULL) && (cfg->partitions != NULL) &&
+          (cfg->numChannels >= 1U) && (cfg->numChannels <= SHM_MAX_CHANNELS) &&
+          (cfg->numPartitions >= 2U) && (cfg->numPartitions <= SHM_MAX_PARTITIONS));
+
+    for (i = 0U; ok && (i < cfg->numPartitions); i++)
+    {
+        ok = (cfg->partitions[i].state != NULL);
+
+        for (k = 0U; ok && (k < i); k++)
+        {
+            ok = (cfg->partitions[k].state != cfg->partitions[i].state);
+        }
+    }
+
+    for (i = 0U; ok && (i < cfg->numChannels); i++)
+    {
+        ok = ShM_CfgChk_ChannelOk(cfg, &cfg->channels[i]);
+
+        for (k = 0U; ok && (k < i); k++)
+        {
+            ok = ShM_CfgChk_PairOk(&cfg->channels[k], &cfg->channels[i]);
+        }
+    }
+
+    return ok ? SHM_E_OK : SHM_E_CONFIG;
+}
+
+static uint32_t ShM_CfgChk_AddU32(uint32_t crc, uint32_t value)
+{
+    uint8_t bytes[4];
+
+    bytes[0] = (uint8_t)(value & 0xFFU);
+    bytes[1] = (uint8_t)((value >> 8U) & 0xFFU);
+    bytes[2] = (uint8_t)((value >> 16U) & 0xFFU);
+    bytes[3] = (uint8_t)((value >> 24U) & 0xFFU);
+
+    return ShM_Crc_Update(crc, bytes, 4U);
+}
+
+static uint32_t ShM_CfgChk_AddAddr(uint32_t crc, uintptr_t address)
+{
+    const uint64_t wide = (uint64_t)address;
+    uint32_t value = ShM_CfgChk_AddU32(crc, (uint32_t)(wide & 0xFFFFFFFFULL));
+
+    value = ShM_CfgChk_AddU32(value, (uint32_t)(wide >> 32U));
+
+    return value;
+}
+
+uint32_t ShM_CfgChk_Signature(const ShM_ConfigType *cfg)
+{
+    uint32_t crc = ShM_Crc_Start();
+    uint32_t i;
+    uint32_t k;
+
+    crc = ShM_CfgChk_AddU32(crc, cfg->numChannels);
+    crc = ShM_CfgChk_AddU32(crc, cfg->numPartitions);
+
+    for (i = 0U; i < cfg->numPartitions; i++)
+    {
+        crc = ShM_CfgChk_AddAddr(crc, (uintptr_t)cfg->partitions[i].state);
+    }
+
+    for (i = 0U; i < cfg->numChannels; i++)
+    {
+        const ShM_ChannelCfgType *ch = &cfg->channels[i];
+
+        crc = ShM_CfgChk_AddU32(crc, ch->dataId);
+        crc = ShM_CfgChk_AddU32(crc, (uint32_t)ch->kind);
+        crc = ShM_CfgChk_AddU32(crc, (uint32_t)ch->sec);
+        crc = ShM_CfgChk_AddU32(crc, ch->maxLen);
+        crc = ShM_CfgChk_AddU32(crc, ch->depth);
+        crc = ShM_CfgChk_AddU32(crc, ch->timeoutTicks);
+        crc = ShM_CfgChk_AddU32(crc, ch->maxDeltaCounter);
+        crc = ShM_CfgChk_AddU32(crc, ch->maxReadRetries);
+        crc = ShM_CfgChk_AddU32(crc, ch->keyId);
+        crc = ShM_CfgChk_AddU32(crc, (uint32_t)ch->writer);
+        crc = ShM_CfgChk_AddAddr(crc, (uintptr_t)ch->writerCtx);
+        crc = ShM_CfgChk_AddU32(crc, ch->numReaders);
+        crc = ShM_CfgChk_AddAddr(crc, (uintptr_t)ch->writerArea.base);
+        crc = ShM_CfgChk_AddU32(crc, ch->writerArea.words);
+        crc = ShM_CfgChk_AddAddr(crc, (uintptr_t)ch->readerArea.base);
+        crc = ShM_CfgChk_AddU32(crc, ch->readerArea.words);
+
+        for (k = 0U; k < ch->numReaders; k++)
+        {
+            crc = ShM_CfgChk_AddU32(crc, (uint32_t)ch->readers[k].partition);
+            crc = ShM_CfgChk_AddAddr(crc, (uintptr_t)ch->readers[k].ctx);
+        }
+    }
+
+    return ShM_Crc_Finish(crc);
+}
