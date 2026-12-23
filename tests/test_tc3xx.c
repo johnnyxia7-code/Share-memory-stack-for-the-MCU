@@ -1474,6 +1474,10 @@ static void test_system_restart_replay(void)
     as(SHM_PARTITION_SAFETY);
     CHECK_EQ(ShM_Read(SHM_CH_TORQUE_REQUEST, buffer, BUF_SIZE, &length), SHM_E_FAULT);
     CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
 }
 
 int main(void)

@@ -35,6 +35,7 @@ as a Safety Element out of Context.
 | [04 Cybersecurity concept](docs/04_Cybersecurity_Concept.md) | assets, attacker model, threat scenarios and risk treatment, controls, key management |
 | [05 Safety and security manual](docs/05_Safety_and_Security_Manual.md) | assumptions of use, integration steps, port requirements, configuration rules, MISRA deviations |
 | [06 Verification report](docs/06_Verification_Report.md) | test results, fault injection, traceability matrix, coverage, static analysis, open work |
+| [Test case catalog](reports/ShM_Test_Case_Catalog.xlsx), [review](reports/ShM_Test_Case_Catalog_Review.xlsx) | all 37 test cases with precondition, inputs, expected result, requirements, level; review against 28 confirmation measures |
 | [07 TC3xx and AUTOSAR integration](docs/07_TC3xx_AUTOSAR_Integration.md) | port functions, memory map and MPU strategy, trip counter in Fee, HSM jobs, PduR, start-up, assumptions, open items on target |
 
 ## Repository layout
@@ -50,7 +51,8 @@ config/example_tc3xx/  the same channels for TC3xx: memory sections, OS and Csm 
                   Dem / IdsM callout, start-up sequence, linker fragment
 tests/            requirement based tests, fault injection, concurrency stress test
 tests/autosar_stubs/   AUTOSAR headers and mocks for the host tests of the TC3xx integration
-tools/            coverage gate, MISRA screening gate, traceability check
+tools/            coverage gate, MISRA screening gate, traceability check, test case catalog
+reports/          test case catalog and its review (xlsx)
 docs/             design documentation
 ```
 
@@ -71,7 +73,7 @@ ctest --test-dir build --output-on-failure
 Options: `-DSHM_SANITIZE=ON` (ASan + UBSan), `-DSHM_COVERAGE=ON` (gcov, then
 `python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src`).
 
-Current results: 36 test cases, about 5490 checks, 99.7 % statement and 99.6 % branch coverage of
+Current results: 37 test cases, about 10 000 checks, 99.7 % statement and 99.6 % branch coverage of
 the stack (the rest is one defensive check with a written rationale), 100 % statement and branch
 coverage of the TC3xx port and the adapters in their host variant, no compiler, sanitizer or
 clang-tidy finding. A 32-bit build (`-DCMAKE_C_FLAGS=-m32`, needs `gcc-multilib`) passes the same

@@ -669,6 +669,74 @@ static void test_access_control(void)
     ShM_MainFunction();
     CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_ACCESS_VIOLATION), 11U);
     CHECK_EQ(ShM_PortPosix_LastEventChannel(), SHM_CHANNEL_NONE);
+
+    /* The complete matrix: every partition calls every service on every
+     * channel. Exactly the configured writer writes, exactly the configured
+     * readers read; every other call is refused and reported. */
+    setup();
+    {
+        uint32_t refused = 0U;
+        uint32_t c;
+        uint32_t p;
+        uint32_t r;
+
+        for (c = 0U; c < SHM_NUM_CHANNELS; c++)
+        {
+            const ShM_ChannelCfgType *ch = cfg((ShM_ChannelIdType)c);
+
+            for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+            {
+                bool isReader = false;
+
+                for (r = 0U; r < ch->numReaders; r++)
+                {
+                    isReader = isReader || (ch->readers[r].partition == p);
+                }
+
+                as((ShM_PartitionIdType)p);
+                if (p == ch->writer)
+                {
+                    CHECK_EQ(ShM_Write((ShM_ChannelIdType)c, data, 1U), SHM_E_OK);
+                }
+                else
+                {
+                    CHECK_EQ(ShM_Write((ShM_ChannelIdType)c, data, 1U), SHM_E_ACCESS);
+                    refused++;
+                    CHECK_EQ(ShM_PortPosix_LastEventChannel(), c);
+                }
+
+                if (isReader)
+                {
+                    CHECK_EQ(ShM_GetChannelState((ShM_ChannelIdType)c, &chState), SHM_E_OK);
+                }
+                else
+                {
+                    length = 99U;
+                    CHECK_EQ(ShM_Read((ShM_ChannelIdType)c, buffer, BUF_SIZE, &length),
+                             SHM_E_ACCESS);
+                    CHECK_EQ(length, 0U);
+                    CHECK_EQ(ShM_GetChannelState((ShM_ChannelIdType)c, &chState), SHM_E_ACCESS);
+                    refused += 2U;
+                }
+            }
+        }
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_ACCESS_VIOLATION), refused);
+
+        /* every reader gets the one message of the writer of its channel */
+        for (c = 0U; c < SHM_NUM_CHANNELS; c++)
+        {
+            const ShM_ChannelCfgType *ch = cfg((ShM_ChannelIdType)c);
+
+            for (r = 0U; r < ch->numReaders; r++)
+            {
+                as(ch->readers[r].partition);
+                CHECK_EQ(ShM_Read((ShM_ChannelIdType)c, buffer, BUF_SIZE, &length), SHM_E_OK);
+                CHECK_EQ(length, 1U);
+                CHECK_EQ(buffer[0], data[0]);
+            }
+        }
+        CHECK_EQ(ShM_PortPosix_EventTotal(), refused);
+    }
 }
 
 static void test_parameters(void)
@@ -1776,6 +1844,37 @@ static void test_guards_and_memprot(void)
     as(SHM_PARTITION_CTRL);
     ShM_MainFunction();
     CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
+
+    /* every guard word of every area: found by the cyclic supervision, with
+     * the channel, and nothing else is reported */
+    {
+        uint32_t c;
+        uint32_t g;
+        uint32_t p;
+
+        for (c = 0U; c < SHM_NUM_CHANNELS; c++)
+        {
+            for (g = 0U; g < 4U; g++)
+            {
+                const ShM_ChannelCfgType *ch = cfg((ShM_ChannelIdType)c);
+                const ShM_AreaType *area = (g < 2U) ? &ch->writerArea : &ch->readerArea;
+
+                if (area->base != NULL)
+                {
+                    setup();
+                    area->base[((g % 2U) == 0U) ? 0U : (area->words - 1U)] ^= (1UL << (c + g));
+                    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+                    {
+                        as((ShM_PartitionIdType)p);
+                        ShM_MainFunction();
+                    }
+                    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_GUARD), 1U);
+                    CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
+                    CHECK_EQ(ShM_PortPosix_LastEventChannel(), c);
+                }
+            }
+        }
+    }
 
     /* every single MPU grant is supervised by the partition it belongs to */
     setup();

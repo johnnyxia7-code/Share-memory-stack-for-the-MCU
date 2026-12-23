@@ -81,8 +81,8 @@ has to confirm that they match the real technical safety concept and cybersecuri
 
 | ID | Requirement | Verification |
 |---|---|---|
-| FR-001 | ShM shall provide a **state channel**: one writer, up to 8 readers, each read returns the most recently published value ("last is best"). | TC-06, TC-23 |
-| FR-002 | ShM shall provide a **queue channel**: one writer, one reader, first-in first-out, a full queue refuses new messages instead of overwriting. Order and content shall be kept when the internal ring position wraps (after 2^32 messages); for this the depth of a queue is a power of two. | TC-17, TC-23 |
+| FR-001 | ShM shall provide a **state channel**: one writer, up to 8 readers, each read returns the most recently published value ("last is best"). | TC-06, TC-23, TC-37 |
+| FR-002 | ShM shall provide a **queue channel**: one writer, one reader, first-in first-out, a full queue refuses new messages instead of overwriting. Order and content shall be kept when the internal ring position wraps (after 2^32 messages); for this the depth of a queue is a power of two. | TC-17, TC-23, TC-37 |
 | FR-003 | All memory shall be allocated statically by configuration. ShM shall not use dynamic memory. | inspection |
 | FR-004 | No ShM service shall block or wait for another partition. The execution time of every service shall have a static upper bound. | TC-12, TC-23, inspection |
 | FR-005 | A channel shall carry messages of variable length from 1 byte up to its configured capacity (maximum 4000 bytes). | TC-06, TC-17 |
@@ -99,8 +99,8 @@ has to confirm that they match the real technical safety concept and cybersecuri
 | SSR-006 | ShM shall never deliver a message that is a mixture of two writes. | memory: inconsistent data | SM-02 | TC-12, TC-23 |
 | SSR-007 | ShM shall deliver data to the application only together with the result "verified". In every other case the output buffer shall contain no message data and the result shall name the reason. | all | SM-14 | TC-06, TC-09, TC-16 |
 | SSR-008 | A partition that stops, restarts or runs wild shall not block, delay beyond a static bound, or crash a ShM service called by another partition. | timing: blocking, deadlock, livelock | SM-02, SM-13 | TC-11, TC-12, TC-23 |
-| SSR-009 | ShM shall treat every value read from shared memory and every caller argument as unchecked input and shall never use it to form an address or a length without a range check. | memory: corruption | SM-13 | TC-08, TC-10, TC-11, TC-19 |
-| SSR-010 | ShM shall check the complete configuration at start-up and shall refuse to start with an invalid configuration. The check includes that no private object (module state, endpoint context) lies in a shared area. | systematic configuration fault | SM-08 | TC-05, TC-22 |
+| SSR-009 | ShM shall treat every value read from shared memory and every caller argument as unchecked input and shall never use it to form an address or a length without a range check. | memory: corruption | SM-13 | TC-08, TC-10, TC-11, TC-19, TC-37 |
+| SSR-010 | ShM shall check the complete configuration at start-up and shall refuse to start with an invalid configuration. The check includes that no private object (module state, endpoint context) lies in a shared area. | systematic configuration fault | SM-08 | TC-05, TC-22, TC-37 |
 | SSR-011 | ShM shall detect a change of the configuration at run time. The configuration shall be constant data without any run-time pointer to it. | memory: corruption | SM-09 | TC-05, TC-20 |
 | SSR-012 | Safety relevant private variables shall be stored redundantly. State and result codes shall differ from each other in at least 12 bits. | memory: corruption | SM-12 | TC-02, TC-20 |
 | SSR-013 | ShM shall cyclically verify the effective memory protection, the guard words around each area and the published control words. | memory: access violation, corruption | SM-10, SM-11 | TC-11, TC-19, TC-21 |

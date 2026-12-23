@@ -25,9 +25,10 @@ None of these tools is qualified according to ISO 26262-8 clause 11.
 
 | Suite | Content | Result |
 |---|---|---|
-| `test_shm` | TC-01 … TC-21: requirement based, interface, boundary and fault injection tests, 4882 checks | all passed (GCC release, Clang release, GCC with sanitizers) |
+| `test_shm` | TC-01 … TC-21: requirement based, interface, boundary and fault injection tests, 4994 checks | all passed (GCC release, Clang release, GCC with sanitizers) |
 | `test_badcfg` | TC-22: start-up with a configuration that violates a rule, 36 checks | passed |
-| `test_tc3xx` | TC-24 … TC-34: TC3xx port, freshness value manager, PduR adapter and their interaction with the stack, against mocks; 551 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
+| `test_limits` | TC-37: the stack at the upper limits of its configuration (16 partitions, 64 channels, 8 readers, 4000 byte payload, queue of 1024 slots, authenticated), 4426 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
+| `test_tc3xx` | TC-24 … TC-34: TC3xx port, freshness value manager, PduR adapter and their interaction with the stack, against mocks; 553 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
 | `test_tc3xx_altcfg1`, `test_tc3xx_altcfg2` | TC-35, TC-36: the port with other port configurations (no read isolation, optional items absent, partition that cannot be verified); 21 checks | passed |
 | `test_stress` | TC-23: 7 threads acting as partitions; 400 000 state writes read by two readers, 200 000 queue messages, 20 000 authenticated queue messages; every payload is self-checking | passed in all runs (more than 40 runs), no event raised |
 
@@ -66,7 +67,7 @@ ctest --test-dir build --output-on-failure
 | bit flips in every member of writer context, reader context, module state, signature reference; invalid but consistent state code; message numbers exhausted | TC-20 | latched `FAULT` for the partition, others keep running |
 | queue service terminated between the update of message number and ring position (writer and reader); difference of more than one step | TC-20 | one step: completed at the next service, no message lost or repeated, event `CTRL_SCRUB`; more: latched `FAULT` |
 | endpoint context or module state placed inside a shared area, at its first and last byte, directly beside it; queue depth that is no power of two | TC-05 | `SHM_E_CONFIG`; adjacent placement accepted |
-| guard words destroyed; each of the 13 MPU grants altered; grants cannot be applied | TC-21 | events `GUARD` / `MEMPROT`; no start |
+| every guard word of every area destroyed; each of the 13 MPU grants altered; grants cannot be applied | TC-21 | events `GUARD` / `MEMPROT`; no start |
 | invalid epoch | TC-04 | no start |
 | OS reports no or a foreign OS-Application; user mode; every other value of the I/O privilege field | TC-24 | invalid partition; not trusted |
 | no job for key / partition / direction; each of the 3 calls of the crypto service fails; busy; wrong tag length; service returns success with result "not ok" | TC-26 | `SHM_E_CRYPTO` / `SHM_E_AUTH`, no tag accepted |
@@ -101,6 +102,31 @@ ctest --test-dir build --output-on-failure
 | Code review R8 | Several PDUs accepted between two calls of `ShM_PduR_MainFunctionTx` got one confirmation. | Accepted and confirmed PDUs are counted (IR-017); TC-32. |
 | Code review R9 | The configuration check did not notice an endpoint context or module state placed inside a shared area, where the peer partition can write it. | New rule in `ShM_CfgChk_Validate` (SSR-010); TC-05. |
 | Code review R10 | `ShM_Tc3xx_CheckIsolation` covered the shared areas only. Write access of another partition to the private contexts (replay counters, ring positions) was not found. | The check includes module states and endpoint contexts (IR-008); TC-28, TC-35. |
+| Review of the test case catalog (F-02) | The simulation port could not start a configuration at the upper limits: its grant table had 64 entries, a full size configuration needs up to 576. The stack was never executed at its limits. | Grant table enlarged; new TC-37 runs the stack with 16 partitions, 64 channels, 8 readers, 4000 byte payloads and a queue of 1024 slots. The stack passed without a change. |
+| Review of the test case catalog (F-08) | Three test cases checked less than their title says: TC-07 seven selected forbidden calls, TC-21 three guard words, TC-34 two of three partitions. | TC-07 runs the complete access matrix, TC-21 every guard word of every area, TC-34 all partitions. No defect of the stack found. |
+
+### 2.3 Test case catalog and its review
+
+`reports/ShM_Test_Case_Catalog.xlsx` describes every test case: object under test, precondition,
+inputs and injected faults, expected result, pass and fail criterion, requirements, test level,
+automation and priority. It is written by `tools/test_catalog.py` from `tests/test_catalog.json`
+and from the `RUN()` entries of the test code; the tool runs in CI and fails if a test case has no
+entry, an entry is incomplete or a requirement has no verification.
+
+`reports/ShM_Test_Case_Catalog_Review.xlsx` is the review of the catalog against the 28
+confirmation measures of the test case catalog checklist (ISO 26262, IEEE 1012): 24 fully, 3
+largely and 1 partially compliant, none not compliant. It is not an independent review.
+
+| Finding | Status |
+|---|---|
+| F-01 No test case runs in the target environment (TC3xx, real OS, HSM, Fee, PduR) | open, chapter 6 |
+| F-02 The stack was never executed at the upper limits of its configuration | closed: TC-37 |
+| F-03 31 of the first 36 catalog entries described inputs or results the test does not contain | closed: every entry compared with the test code and corrected |
+| F-04 No test case for resource usage (WCET, stack), no fuzz or penetration test | open, chapter 6 |
+| F-05 Data types of the inputs are not repeated in the catalog | accepted: defined by the API |
+| F-06 Catalog and review are a first issue without independent review | open (process) |
+| F-07 SSR-015 is verified by analysis only | open, chapter 4 |
+| F-08 TC-07, TC-21 and TC-34 checked less than their title says | closed: test cases extended |
 
 ## 3 Traceability
 
@@ -108,8 +134,8 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 
 | Requirement | Test cases | Other methods |
 |---|---|---|
-| FR-001 | TC-06, TC-23 |  |
-| FR-002 | TC-17, TC-23 |  |
+| FR-001 | TC-06, TC-23, TC-37 |  |
+| FR-002 | TC-17, TC-23, TC-37 |  |
 | FR-003 | – | inspection, static analysis (no allocation function used) |
 | FR-004 | TC-12, TC-23 |  |
 | FR-005 | TC-06, TC-17 |  |
@@ -121,8 +147,8 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | SSR-006 | TC-12, TC-23 |  |
 | SSR-007 | TC-06, TC-09, TC-16 |  |
 | SSR-008 | TC-11, TC-12, TC-23 |  |
-| SSR-009 | TC-08, TC-10, TC-11, TC-19 |  |
-| SSR-010 | TC-05, TC-22 |  |
+| SSR-009 | TC-08, TC-10, TC-11, TC-19, TC-37 |  |
+| SSR-010 | TC-05, TC-22, TC-37 |  |
 | SSR-011 | TC-05, TC-20 |  |
 | SSR-012 | TC-02, TC-20 |  |
 | SSR-013 | TC-11, TC-19, TC-21 |  |
@@ -201,11 +227,12 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | TC-34 | `test_system_restart_replay` | IR-010, IR-012, IR-018 |
 | TC-35 | `test_alternative_configuration` | IR-005, IR-008, IR-009 |
 | TC-36 | `test_unverifiable_partition` | IR-007, IR-008 |
+| TC-37 | `test_configuration_limits` | FR-001, FR-002, SSR-009, SSR-010 |
 
 ## 4 Structural coverage (ISO 26262-6 Table 9)
 
 Measured with the requirement based tests only, not with the stress test. Stack (`src/`), tests
-`test_shm` and `test_badcfg`:
+`test_shm` and `test_badcfg` (`test_limits` is not part of the measurement):
 
 | Metric | Result | Target ASIL D |
 |---|---|---|

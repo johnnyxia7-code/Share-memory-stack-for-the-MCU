@@ -15,7 +15,9 @@
 #include "ShM_Types.h"
 
 #define SHM_PORTPOSIX_MAX_KEYS      (8U)
-#define SHM_PORTPOSIX_MAX_GRANTS    (64U)
+/* largest configuration: every channel with one writer and the maximum number
+ * of readers (64 x 9) */
+#define SHM_PORTPOSIX_MAX_GRANTS    (576U)
 
 /** Resets tick, events, grants, fault injection; installs the default keys. */
 void ShM_PortPosix_Reset(void);

@@ -96,6 +96,12 @@ target_include_directories(test_badcfg PRIVATE src tests)
 target_link_libraries(test_badcfg PRIVATE shm shm_port_posix)
 add_test(NAME invalid_configuration COMMAND test_badcfg)
 
+# the stack at the upper limits of its configuration
+add_executable(test_limits tests/test_limits.c)
+target_include_directories(test_limits PRIVATE src tests)
+target_link_libraries(test_limits PRIVATE shm shm_port_posix)
+add_test(NAME configuration_limits COMMAND test_limits)
+
 # TC3xx port, freshness value manager and PduR adapter against the mocks
 add_executable(test_tc3xx tests/test_tc3xx.c
     config/example_tc3xx/ShM_Tc3xx_Lcfg.c

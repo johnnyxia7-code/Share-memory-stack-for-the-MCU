@@ -1,0 +1,663 @@
+{
+ "item": {
+  "project": "ShM - Shared Memory Manager for multi-core automotive MCUs",
+  "name": "ShM stack, AURIX TC3xx port, freshness value manager, PduR adapter",
+  "doc_id": "SHM-TCC-001",
+  "revision": "1.0",
+  "asil": "ASIL D (target of the design, not a compliance claim)",
+  "environment": "host PC (x86-64 Linux): GCC 13 and Clang 18, release, ASan + UBSan and -m32 builds; no target hardware",
+  "tool": "CTest with the harness tests/test_util.h; GitHub Actions workflow .github/workflows/ci.yml",
+  "pass_rule": "A test case passes if every check of its function passes: the harness prints PASS for the test case and the test program ends with exit code 0. Expected values are exact (return codes, states, counters, tick counts); no tolerance is applied.",
+  "automation_date": "2026-12-22",
+  "not_covered": "No test on target hardware (TC3xx) or with the real OS, crypto stack, HSM, Fee and PduR; no resource usage test (WCET, stack); no back-to-back test; MC/DC not measured; no penetration or fuzz test. See docs/06_Verification_Report.md, chapter 6.",
+  "history": [
+   {
+    "revision": "1.0",
+    "date": "2026-12-23",
+    "change": "First issue: TC-01 to TC-37, including the regression tests for the findings of the code review of 2026-12-23 (timeout after tick wrap, queue ring wrap, queue endpoint after a terminated service, private objects in the configuration and isolation checks, trip counter with one lost record, one epoch per initialisation, transmit confirmations).",
+    "status": "Draft, not independently reviewed"
+   }
+  ],
+  "references": [
+   [
+    "docs/01_Requirements.md",
+    "requirements FR, SSR, CSR, IR with their verification column"
+   ],
+   [
+    "docs/06_Verification_Report.md",
+    "test results, fault injection overview, coverage, static analysis, open work"
+   ],
+   [
+    "tests/test_catalog.json",
+    "source of the design information in this workbook"
+   ],
+   [
+    "tests/*.c, RUN(id, requirements, function)",
+    "source of identifier, function and traced requirements"
+   ],
+   [
+    "tools/test_catalog.py, tools/trace.py",
+    "consistency gates run in CI"
+   ],
+   [
+    "ISO 26262-6:2018, clauses 9 and 10, tables 7, 8, 10, 11",
+    "methods for software unit and integration verification"
+   ],
+   [
+    "ISO/SAE 21434:2021, clause 10.4.2",
+    "verification of cybersecurity requirements"
+   ]
+  ]
+ },
+ "test_cases": [
+  {
+   "id": "TC-01",
+   "title": "CRC-32 check values and error detection",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Crc",
+   "methods": [
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "none (pure function)",
+   "inputs": "check string '123456789'; blocks of 0 to 300 bytes; a 300 byte block calculated in two calls",
+   "expected": "0x1697D06A for the check string; the table driven result equals a bit-wise reference implementation for every length; the calculation in two calls equals the one-shot result",
+   "priority": "Must-run",
+   "rationale": "integrity mechanism SM-03 of every message"
+  },
+  {
+   "id": "TC-02",
+   "title": "Hamming distance of result, module state and channel state codes",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Types.h code tables",
+   "methods": [
+    "requirements-based"
+   ],
+   "precondition": "none (constants)",
+   "inputs": "the 15 result codes, 3 module state codes and 4 channel state codes, every pair",
+   "expected": "every pair differs in at least 12 bits; every code has at least 8 bits set and at least 8 bits cleared",
+   "priority": "Must-run",
+   "rationale": "a bit flip must not turn one valid code into another (SM-12)"
+  },
+  {
+   "id": "TC-03",
+   "title": "AES-128 CMAC of the simulation port against RFC 4493",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "AES-128 CMAC of the simulation port (ShM_Cmac)",
+   "methods": [
+    "requirements-based"
+   ],
+   "precondition": "RFC 4493 key loaded",
+   "inputs": "RFC 4493 key; messages of 0, 16 and 40 bytes, the last one in two updates of 20 bytes",
+   "expected": "the three tags equal the values of RFC 4493",
+   "priority": "Must-run",
+   "rationale": "reference for the authentication tests on the host"
+  },
+  {
+   "id": "TC-04",
+   "title": "Life cycle: initialisation, de-initialisation, privilege, epoch",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "module not initialised",
+   "inputs": "services before ShM_Init; ShM_Init / ShM_DeInit from an unprivileged caller; first init with the start epoch of the port (1); write, then privileged ShM_DeInit; caller with unknown partition id 9; init after de-init with epoch 0, 2^24 and 2^24-1",
+   "expected": "SHM_E_UNINIT before init with output length 0 and no event; unprivileged ShM_Init returns SHM_E_ACCESS with event ACCESS_VIOLATION, unprivileged ShM_DeInit returns SHM_E_ACCESS, state unchanged; after init every partition is in RUN, every writer area holds its two guard words, index 0 and zeros otherwise, 13 MPU grants; after ShM_DeInit state UNINIT and every writer area zero; unknown caller gets SHM_STATE_FAULT; epoch 0 and 2^24 give SHM_E_FAULT, state FAULT and event INTERNAL_FAULT (no start); epoch 2^24-1 starts",
+   "priority": "Must-run",
+   "rationale": "entry condition of every other service; fail closed start-up"
+  },
+  {
+   "id": "TC-05",
+   "title": "Validation of the configuration and configuration signature",
+   "status": "Released",
+   "level": "SW component",
+   "object": "ShM_CfgChk",
+   "methods": [
+    "requirements-based",
+    "boundary values",
+    "equivalence classes",
+    "fault injection"
+   ],
+   "precondition": "mutable copy of the example configuration",
+   "inputs": "each rule violated once: counts, ids, kinds, lengths, readers, depth (0, 3, > max, not a power of two), retries, area base / size / alignment / wrap, overlapping areas (4 combinations), shared contexts, private object inside / at the first and last byte of / directly beside a shared area; 8 parameters changed one at a time for the signature (timeoutTicks, maxDeltaCounter, keyId, sec, writer, reader context, module state object, reader area base)",
+   "expected": "SHM_E_CONFIG for every violated rule, SHM_E_OK for the valid neighbours (depth 1 and 2, object adjacent to an area); each of the 8 changed parameters changes the signature",
+   "priority": "Must-run",
+   "rationale": "systematic configuration faults must not reach run time (SM-08, SM-09)"
+  },
+  {
+   "id": "TC-06",
+   "title": "State channel: write and read, last value semantics",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "read before the first write; payload lengths 1 to 32 written (40 writes), every third one read back (lengths 2 to 31), maximum length read into a buffer of exactly that size; several writes without read; two readers; read without new data",
+   "expected": "NO_NEW_DATA before the first write; each reader gets the newest value once with the written length; older values are overwritten",
+   "priority": "Must-run",
+   "rationale": "basic function FR-001"
+  },
+  {
+   "id": "TC-07",
+   "title": "Access control per channel and role",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "7 selected forbidden calls; caller with partition id 3 (= number of partitions) and SHM_PARTITION_INVALID calling ShM_Write, ShM_Read and ShM_MainFunction; then the complete matrix: every partition calls ShM_Write, ShM_Read and ShM_GetChannelState on every channel",
+   "expected": "exactly the configured writer writes and exactly the configured readers read and get the message; every other call returns SHM_E_ACCESS with output length 0 and raises one ACCESS_VIOLATION naming the channel (SHM_CHANNEL_NONE for the main function of an unknown caller); the number of events equals the number of refused calls; the rejected writers published nothing",
+   "priority": "Must-run",
+   "rationale": "freedom from interference and access control SC-01"
+  },
+  {
+   "id": "TC-08",
+   "title": "Parameter checks of the API",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "interface",
+    "boundary values",
+    "error guessing"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "null pointers (data, buffer, length, channel state); channel id = number of channels (Write, Read, GetChannelState) and 0xFFFF (Write); length 0, maxLen + 1 and 0xFFFFFFFF; buffer size maxLen - 1",
+   "expected": "SHM_E_PARAM for every call; no event raised",
+   "priority": "Must-run",
+   "rationale": "robust interface for callers of lower integrity"
+  },
+  {
+   "id": "TC-09",
+   "title": "Single bit faults in a published slot",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; a new message published before every flip",
+   "inputs": "each of the 640 bits of the slot flipped, one at a time",
+   "expected": "481 faults rejected (any return other than SHM_E_OK, output length 0); 159 faults in bits outside the message (31 lock bits, MAC field) deliver the unchanged data; altered data is never delivered; rejected reads leave an erased or untouched buffer and nothing behind the message length; at least one INTEGRITY event; a corrupted payload gives SHM_E_INTEGRITY and channel state ERROR, the next message recovers",
+   "priority": "Must-run",
+   "rationale": "corruption with Hamming distance 6 (SSR-002), fail silent output"
+  },
+  {
+   "id": "TC-10",
+   "title": "Manipulated header fields: data id of another channel, layout, length",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "data id of another channel, wrong layout version and length 0, each with recomputed CRC; reserved word set, length maxLen + 1 and 0xFFFFFFFF without CRC repair",
+   "expected": "SHM_E_INTEGRITY and one INTEGRITY event per case (6, no other event); for the oversized lengths no access beyond the message length in the private buffer (canaries)",
+   "priority": "Must-run",
+   "rationale": "masquerade, incorrect addressing, crafted length (SSR-003, CSR-005)"
+  },
+  {
+   "id": "TC-11",
+   "title": "State channel: published index and sequence lock manipulated",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "index 2, 0xFFFFFFFF and the other slot; sequence lock left odd",
+   "expected": "SHM_E_PROTOCOL with event PROTOCOL and channel state ERROR for an invalid index; SHM_E_SEQUENCE with event REPLAY for the other slot; SHM_E_BUSY with the buffer untouched while the lock is odd, SHM_E_OK when it is even again; the owner repairs the index in its main function (CTRL_SCRUB)",
+   "priority": "Must-run",
+   "rationale": "an untrusted or faulty writer must not block or mislead a reader"
+  },
+  {
+   "id": "TC-12",
+   "title": "State channel: writer publishes while the reader copies",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; port hook that runs a writer inside the copy of the reader",
+   "inputs": "writer publishes once and twice during the copy of the first attempt, and twice during the copy of every attempt",
+   "expected": "the reader delivers a consistent, newest value after a retry or SHM_E_BUSY with an erased buffer; never a mix of two values; never an unpublished value",
+   "priority": "Must-run",
+   "rationale": "lock free consistency (SM-02), regression of the stale index race"
+  },
+  {
+   "id": "TC-13",
+   "title": "Replay, counter gaps and epochs",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "recorded area written back in the same epoch (older counter) and after a re-initialisation with a higher epoch; gap of maxDeltaCounter and maxDeltaCounter + 1; counter of a future epoch with recomputed CRC; first reception after start-up with counter 9",
+   "expected": "replays and old epochs rejected with SHM_E_SEQUENCE and event REPLAY; gap within tolerance accepted; larger gap rejected once and re-synchronised",
+   "priority": "Must-run",
+   "rationale": "repetition, loss, resequencing (SSR-004) and replay (CSR-004)"
+  },
+  {
+   "id": "TC-14",
+   "title": "Reception timeout",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "boundary values",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init with the tick close to its wrap (0xFFFFFFE0); timeout 50 ticks",
+   "inputs": "age of exactly 50 and of 51 ticks; second reader supervised by ShM_MainFunction only; valid, corrupted and no reception; tick advanced by 2^32 - 50 during a timeout",
+   "expected": "no timeout at 50 ticks, SHM_E_TIMEOUT at 51, one TIMEOUT event per transition; the timeout lasts until the next accepted message, also after a wrap of the tick and after a rejected message; a corrupted value does not refresh it",
+   "priority": "Must-run",
+   "rationale": "delay, loss and blocked channel (SM-07) within the fault tolerant time"
+  },
+  {
+   "id": "TC-15",
+   "title": "Authenticated channel: forged and modified messages, key binding",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; channel with SHM_SEC_MAC",
+   "inputs": "payload changed with repaired CRC; counter forged with repaired CRC; each of the 128 tag bits flipped; tag made with the key of another channel; MAC generation requested by the reader and by a third partition; genuine message on the authenticated queue",
+   "expected": "SHM_E_AUTH with event AUTH_FAIL (130 events for payload, counter and tag bits), output length 0, buffer erased, channel state ERROR; SHM_E_CRYPTO for MAC generation by a partition that is not the writer; a genuine message on the authenticated queue is delivered",
+   "priority": "Must-run",
+   "rationale": "integrity and authenticity against an attacker with write access (CSR-003)"
+  },
+  {
+   "id": "TC-16",
+   "title": "Crypto service fails",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; channel with SHM_SEC_MAC",
+   "inputs": "MAC generation fails in ShM_Write; MAC verification service fails in ShM_Read",
+   "expected": "SHM_E_CRYPTO; nothing published (readers get SHM_E_NO_NEW_DATA) and nothing delivered (buffer erased); one CRYPTO event per failure (3); ShM_Write succeeds when the service works again; a CRC channel is not affected by the failing service",
+   "priority": "Must-run",
+   "rationale": "fail silent behaviour when the HSM is not available"
+  },
+  {
+   "id": "TC-17",
+   "title": "Queue channel: first-in first-out, full, empty, wrap",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "fill to the depth and one more; drain; alternate write and read over several ring cycles; different lengths; both endpoints placed 3 messages before the wrap of the 32-bit ring position",
+   "expected": "messages delivered once, in order, with their length; SHM_E_FULL without overwriting; SHM_E_NO_NEW_DATA when empty; order and content kept across the wrap; no event",
+   "priority": "Must-run",
+   "rationale": "basic function FR-002"
+  },
+  {
+   "id": "TC-18",
+   "title": "Queue channel: message corrupted, lost, duplicated, forged",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "payload bit of one queued message flipped; slot of a message overwritten with a copy of the following message (message lost); slot overwritten with the preceding message (replay); length 4000 in a slot; payload of a message on the authenticated queue changed with recomputed CRC",
+   "expected": "exactly one error per affected slot (INTEGRITY, SEQUENCE or AUTH); the following genuine messages are delivered in order",
+   "priority": "Must-run",
+   "rationale": "error does not stop or reorder the stream"
+  },
+  {
+   "id": "TC-19",
+   "title": "Queue channel: head and tail manipulated by the peer",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "head = depth + 1, 0xFFFFFFFF, 3 (two messages never written) and 100; tail = 1 (ahead of head), 0x80000000, 2^32 - depth (pretends full) and 64 further values",
+   "expected": "SHM_E_PROTOCOL with event PROTOCOL for an implausible head or tail, SHM_E_FULL for a tail one ring behind; slots the head claims but that were never written are rejected with SHM_E_INTEGRITY; no guard word damaged for any tail value; the owner republishes its position in its main function (CTRL_SCRUB)",
+   "priority": "Must-run",
+   "rationale": "untrusted peer index must never be used as an address or block the caller (CSR-005, CSR-007)"
+  },
+  {
+   "id": "TC-20",
+   "title": "Faults in private contexts and module state",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "bit flip in value or inverse copy of every member of writer context, reader context, module state and signature; consistent but invalid state code, index and signature; message numbers of the epoch exhausted (2^40 - 1 and one before); queue endpoint: message number and ring position one step apart (writer: found by the service and by the main function; reader: found by the service) and more than one step apart",
+   "expected": "latched FAULT for the affected partition only, no data delivered or published, left only by a privileged ShM_Init; a difference of exactly one step is completed without loss or repetition of a message and reported as CTRL_SCRUB",
+   "priority": "Must-run",
+   "rationale": "corruption of private RAM (SM-12, SM-14) and a service terminated between two updates (SSR-018)"
+  },
+  {
+   "id": "TC-21",
+   "title": "Guard words and memory protection supervision",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "every guard word of every writer and reader area destroyed, one at a time (different bit each); each of the 13 MPU grants of the example changed; grants cannot be applied at ShM_Init",
+   "expected": "exactly one event GUARD naming the channel per destroyed guard word and no other event; exactly one event MEMPROT per changed grant, raised by the main function of the partition concerned; if the grants cannot be applied ShM_Init returns SHM_E_FAULT with one MEMPROT event per channel and every partition is in FAULT",
+   "priority": "Must-run",
+   "rationale": "detection of lost isolation (SM-01, SM-10)"
+  },
+  {
+   "id": "TC-22",
+   "title": "Start-up with an invalid link-time configuration",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack linked with a configuration that violates a rule",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "module not initialised; shared memory filled with a pattern",
+   "inputs": "configuration whose area is one word too small; ShM_Init, then ShM_Write, ShM_Read, ShM_MainFunction and ShM_DeInit",
+   "expected": "ShM_Init and ShM_DeInit return SHM_E_CONFIG; the module stays UNINIT and the services return SHM_E_UNINIT; every word of the area keeps its pattern",
+   "priority": "Must-run",
+   "rationale": "fail closed with a wrong configuration (SSR-010, SSR-014)"
+  },
+  {
+   "id": "TC-23",
+   "title": "Concurrency stress with threads as partitions",
+   "status": "Released",
+   "level": "SW integration",
+   "object": "stack (src/) with the simulation port, 7 POSIX threads",
+   "methods": [
+    "requirements-based",
+    "interface"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; one thread per endpoint",
+   "inputs": "400 000 state writes read by two readers; 200 000 queue messages; 20 000 authenticated queue messages; self-checking payloads",
+   "expected": "every delivered payload is consistent; queue messages complete and in order; state values strictly increase and both readers see the last value; no event raised (no sanitizer finding in the sanitizer build)",
+   "priority": "Must-run",
+   "rationale": "lock free protocol under real preemption; found the stale index race"
+  },
+  {
+   "id": "TC-24",
+   "title": "TC3xx port: caller identity and trusted context",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "GetApplicationID returns each configured, an unknown and the invalid application; PSW.IO = user-0, user-1, supervisor and the reserved value",
+   "expected": "partition of the OS-Application or SHM_PARTITION_INVALID; trusted only in supervisor mode",
+   "priority": "Must-run",
+   "rationale": "identity is the base of the access control (IR-001, IR-002)"
+  },
+  {
+   "id": "TC-25",
+   "title": "TC3xx port: tick and ordered memory access",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, ShM_Tc3xx_Hw.h (host variant)",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK; simulated STM register",
+   "inputs": "tick register 0x12345678 and 0xFFFFFFFF; one atomic store and one atomic load; write and read of the vehicle state with the register at 0xFFFFFFF0, then advanced by timeoutTicks and timeoutTicks + 1 across the wrap",
+   "expected": "tick equals the register; the store writes and the load returns the value, one DSYNC each; no timeout at timeoutTicks, SHM_E_TIMEOUT with event TIMEOUT one tick later, across the wrap of the timer; timeoutTicks of the vehicle state = 46 (30 ms)",
+   "priority": "Must-run",
+   "rationale": "time base of the timeout and publication order of the protocol"
+  },
+  {
+   "id": "TC-26",
+   "title": "TC3xx port: MAC generation and verification through Csm",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded for the 4 Csm jobs (per key, partition and direction); both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "matching job; no job for the key, the partition or the direction; each of the 3 streaming calls fails; job busy; tag length wrong; service returns E_OK with result 'not ok'",
+   "expected": "tag generated and verified with the configured job only (tag equals the AES-128 CMAC over header and data, verification with 128 bit); SHM_E_AUTH for a changed tag, data, header length or key; SHM_E_CRYPTO without a job, for a failing or busy service call and for a truncated tag; the crypto service is not called without a job; the call after a failure succeeds; through the stack SHM_E_CRYPTO with event CRYPTO and nothing published, SHM_E_AUTH with event AUTH_FAIL for different keys",
+   "priority": "Must-run",
+   "rationale": "binding of keys to partitions and directions (IR-005)"
+  },
+  {
+   "id": "TC-27",
+   "title": "TC3xx port: area addresses, protection registers, access rights of tasks",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "all areas in each of the 7 allowed segments; one area in each of 11 other segments (cached view, core local view, flash, peripherals); a protection register deviating at start-up and changed at run time; ShM_Port_MemProtApply / Verify with unknown partition, invalid access value, 0 words, null and unaligned address, wrong role, range one word too long; one task or ISR of the caller with more and one task with fewer rights than its role",
+   "expected": "SHM_E_OK for the correct set-up and no event from the cyclic supervision; SHM_E_FAULT from the start-up and from the port functions for every deviation (event MEMPROT with the channel and every partition in FAULT for a wrong segment); event MEMPROT with the channel from the main function of the caller for deviating rights or a changed register",
+   "priority": "Must-run",
+   "rationale": "the stack must find a wrong OS or linker configuration (IR-006, IR-007)"
+  },
+  {
+   "id": "TC-28",
+   "title": "TC3xx port: complete isolation matrix",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Tc3xx_CheckIsolation",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "correct tables (126 access checks: 18 objects x 7 tasks and ISRs); a third partition can read or write an area; the writer of a queue can write the area of the reader; another partition can write a reader context, a writer context or a module state; the owner cannot write its own context; foreign read access to a private object; one task of a partition with write access to everything; an area in the cached segment; a protection register changed",
+   "expected": "SHM_E_OK for the correct tables and for foreign read access to a private object; SHM_E_FAULT with event MEMPROT naming the channel (no channel for a module state and for the register) for every other case",
+   "priority": "Must-run",
+   "rationale": "isolation of shared areas and of the private data the safety mechanisms rely on (IR-008)"
+  },
+  {
+   "id": "TC-29",
+   "title": "TC3xx port: event latch and forwarding",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, example callout",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "ACCESS_VIOLATION twice, INTEGRITY and GUARD from COM; counter preset to its maximum; event id out of range; event from a caller that is no partition; INTERNAL_FAULT from supervisor mode; all 12 event types from CTRL; dispatch from COM, CTRL, the non-partition caller and the trusted basic software task",
+   "expected": "reporting calls no diagnostic module; one pending entry per event type with its channel and a saturating counter; an event is taken once; dispatch forwards the events of the caller to Dem and IdsM as mapped (12 events: 11 to Dem, 10 to IdsM) with event, partition and channel as context data, once; an event of a caller that is no partition is dropped; events of privileged callers are forwarded by the trusted task only",
+   "priority": "Must-run",
+   "rationale": "no diagnostic call from a safety function (IR-009)"
+  },
+  {
+   "id": "TC-30",
+   "title": "Freshness value manager: trip counter at start-up",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_FvM.c with the Fee stub",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; Fee records set per case",
+   "inputs": "both records valid (either order, 6 starts); one record reported invalid or inconsistent by Fee, with a changed counter, wrong CRC, magic, inverse or range, or unreadable - also when it is the newer one; write interrupted, corrupted, lost; read back fails; trip counter taken twice",
+   "expected": "two valid records: highest + 1 stored and read back; one valid record: + 2; never a value that was used before; an interrupted, corrupted or lost write or a failed read back gives E_NOT_OK, status MEM_ERROR and no epoch, the next start continues above every used value; the trip counter is handed out once per ShM_FvM_Init (status USED, then no epoch)",
+   "priority": "Must-run",
+   "rationale": "replay protection across power cycles depends on a strictly increasing epoch (IR-010, IR-011)"
+  },
+  {
+   "id": "TC-31",
+   "title": "Freshness value manager: failures and provisioning",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_FvM.c with the Fee stub",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset",
+   "inputs": "no valid record; Fee rejects a read or a write request; read job fails or is cancelled; job never ends and job that ends exactly at the cycle limit; counter at its maximum with two and with one record; RAM copy of counter or status corrupted; provisioning without records, with existing records and with failing read or write jobs",
+   "expected": "status NOT_PROVISIONED, MEM_ERROR or EXHAUSTED; no epoch; a pending job is cancelled after the cycle limit; provisioning writes both records once and refuses to lower an existing counter",
+   "priority": "Must-run",
+   "rationale": "fail closed without a trustworthy trip counter (IR-012 to IR-014)"
+  },
+  {
+   "id": "TC-32",
+   "title": "PduR adapter: transmit and confirmation",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_PduR.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "valid PDU; unknown id; null pointers; wrong length; caller is not the writer; crypto failure; queue full; several PDUs between two main function calls; confirmed and unconfirmed PDU on the same queue",
+   "expected": "E_OK and one confirmation per accepted PDU from the next main function, none for a refused or unconfirmed PDU; E_NOT_OK otherwise",
+   "priority": "Must-run",
+   "rationale": "contract with the PduR (IR-015, IR-017)"
+  },
+  {
+   "id": "TC-33",
+   "title": "PduR adapter: reception and indication",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_PduR.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "new value on a state channel; several queue messages; no new data; corrupted message; more messages than the limit per cycle",
+   "expected": "one indication per accepted message, in order, with the received length; nothing indicated for rejected data; bounded number of indications per call",
+   "priority": "Must-run",
+   "rationale": "contract with the PduR (IR-016)"
+  },
+  {
+   "id": "TC-34",
+   "title": "Port, freshness value manager and stack: restart, replay, events",
+   "status": "Released",
+   "level": "SW integration",
+   "object": "port, ShM_FvM and ShM_PduR with the stack, against stubs of Os, Csm, Fee, PduR, Dem, IdsM and simulated registers",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "one authenticated torque request from CTRL to SAFETY and one run of every example task; recording of the torque request area written back after a restart and directly after a further start; second ShM_Init without a new trip counter; start at which Fee rejects the write of the trip counter; REPLAY event of SAFETY and ACCESS_VIOLATION event of CTRL",
+   "expected": "message counter in the area = trip counter and message number; replayed message rejected with SHM_E_SEQUENCE, its event reaches IdsM (Replay) and Dem (Communication); without a usable trip counter ShM_Init / the start-up return SHM_E_FAULT and the services of SAFETY and CTRL return SHM_E_FAULT, all three partitions are in FAULT; the events of SAFETY and CTRL reach Dem and IdsM through their background tasks; no event and no diagnostic call in fault free operation",
+   "priority": "Must-run",
+   "rationale": "end-to-end argument of the integration (IR-018)"
+  },
+  {
+   "id": "TC-35",
+   "title": "TC3xx port with an alternative port configuration",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, second configuration",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables as configured; ShM not initialised; port configuration without read isolation, without register checks, without Csm jobs, with one task for SAFETY and CTRL, COM served by an ISR only, CTRL without latch",
+   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init",
+   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT",
+   "priority": "Must-run",
+   "rationale": "branches of the port that the example configuration does not reach"
+  },
+  {
+   "id": "TC-36",
+   "title": "TC3xx port: partition that cannot be verified",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, third configuration",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "port configuration in which one partition has no task and no ISR",
+   "inputs": "ShM_Port_MemProtVerify for that partition; ShM_Tc3xx_CheckIsolation",
+   "expected": "SHM_E_FAULT and event MEMPROT: what cannot be checked is reported as a fault",
+   "priority": "Must-run",
+   "rationale": "no silent pass of an unverifiable configuration (IR-007)"
+  },
+  {
+   "id": "TC-37",
+   "title": "Stack at the upper limits of the configuration",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port, configuration built for the limits",
+   "methods": [
+    "requirements-based",
+    "boundary values",
+    "interface"
+   ],
+   "precondition": "configuration with 16 partitions and 64 channels: a state channel with 4000 byte payload, 8 readers and 16 read attempts; an authenticated queue with 4000 byte payload and 1024 slots; 62 state channels with 1 byte payload; ShM_Init returned SHM_E_OK",
+   "inputs": "state channel: 4000 bytes, 4001 bytes, 1 byte, read by each of the 8 readers and by a partition without access, buffer of 3999 bytes; queue: 1024 messages of 1 to 4000 bytes, one more, one bit changed in the last word of a 4000 byte message; one message on each of the 62 other channels; channel id 64; ShM_MainFunction of all 16 partitions",
+   "expected": "every message is delivered with its length and content to every configured reader; SHM_E_PARAM for 4001 bytes, the short buffer and channel id 64; SHM_E_ACCESS for the partition without access; SHM_E_FULL for message 1025; SHM_E_INTEGRITY for the changed bit; all partitions stay in RUN and no other event is raised",
+   "priority": "Must-run",
+   "rationale": "the other test cases use the small example configuration; sizes and loops at their limits were not executed before (finding of the catalog review)"
+  }
+ ]
+}

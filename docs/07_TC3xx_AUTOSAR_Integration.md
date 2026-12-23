@@ -377,7 +377,7 @@ in the HSM (secure storage or monotonic counter of the HSM firmware) and return 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
 - Test cases TC-24 … TC-36 against mocks of Os, Csm, Fee, PduR, Dem, IdsM and a simulation of PSW,
-  DSYNC, registers and address segments: 572 checks, all pass.
+  DSYNC, registers and address segments: 574 checks, all pass.
 - 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_FvM.c` and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
   as a 32-bit program in which, as on TriCore, `uint32` and `uint32_t` are different types.
