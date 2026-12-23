@@ -172,7 +172,9 @@ static bool ShM_Tc3xx_RegistersOk(void)
     return ok;
 }
 
-#define SHM_TC3XX_ACCESS_NONE   ((ShM_AccessType)0x00U)
+/* Expectations in addition to SHM_ACCESS_RO / SHM_ACCESS_RW. */
+#define SHM_TC3XX_ACCESS_NONE       ((ShM_AccessType)0x00U) /**< no relation to the area  */
+#define SHM_TC3XX_ACCESS_NO_WRITE   ((ShM_AccessType)0x3CU) /**< foreign private object   */
 
 /* Compares the rights the OS grants to one task / ISR with the expectation. */
 static bool ShM_Tc3xx_RightsOk(AccessType rights, ShM_AccessType expected)
@@ -189,6 +191,10 @@ static bool ShM_Tc3xx_RightsOk(AccessType rights, ShM_AccessType expected)
     {
         ok = readable && (!writeable);
     }
+    else if (expected == SHM_TC3XX_ACCESS_NO_WRITE)
+    {
+        ok = !writeable;
+    }
     else
     {
         ok = (!writeable) && ((!readable) || (!ShM_Tc3xx_Config.readIsolation));
@@ -197,15 +203,13 @@ static bool ShM_Tc3xx_RightsOk(AccessType rights, ShM_AccessType expected)
     return ok;
 }
 
-/* All tasks and ISRs of @p partition must have exactly @p expected access. */
-static bool ShM_Tc3xx_PartitionAccessOk(ShM_PartitionIdType partition,
-                                        const volatile uint32_t *base, uint32_t words,
-                                        ShM_AccessType expected)
+/* All tasks and ISRs of @p partition must have exactly @p expected access to
+ * the @p size bytes at @p address. */
+static bool ShM_Tc3xx_RangeAccessOk(ShM_PartitionIdType partition,
+                                    MemoryStartAddressType address, MemorySizeType size,
+                                    ShM_AccessType expected)
 {
     const ShM_Tc3xx_PartitionCfgType *pc = &ShM_Tc3xx_Config.partitions[partition];
-    /* cast: the OS interface takes an unqualified address, nothing is accessed */
-    MemoryStartAddressType address = (MemoryStartAddressType)(uintptr_t)base;
-    const MemorySizeType size = (MemorySizeType)(words * SHM_TC3XX_WORD_BYTES);
     bool ok = ((pc->numTasks + pc->numIsrs) > 0U);
     uint32_t i;
 
@@ -220,6 +224,60 @@ static bool ShM_Tc3xx_PartitionAccessOk(ShM_PartitionIdType partition,
     for (i = 0U; i < pc->numIsrs; i++)
     {
         if (!ShM_Tc3xx_RightsOk(CheckISRMemoryAccess(pc->isrs[i], address, size), expected))
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+/* All tasks and ISRs of @p partition must have exactly @p expected access to
+ * a shared area. */
+static bool ShM_Tc3xx_PartitionAccessOk(ShM_PartitionIdType partition,
+                                        const volatile uint32_t *base, uint32_t words,
+                                        ShM_AccessType expected)
+{
+    /* cast: the OS interface takes an unqualified address, nothing is accessed */
+    return ShM_Tc3xx_RangeAccessOk(partition, (MemoryStartAddressType)(uintptr_t)base,
+                                   (MemorySizeType)(words * SHM_TC3XX_WORD_BYTES), expected);
+}
+
+/* A private object (partition state, endpoint context) holds the redundant
+ * variables, the counters of the replay protection and the ring positions:
+ * its owner must be able to write it and no other partition may. */
+static bool ShM_Tc3xx_PrivateIsolated(ShM_PartitionIdType owner, MemoryStartAddressType address,
+                                      MemorySizeType size)
+{
+    bool ok = true;
+    uint32_t p;
+
+    for (p = 0U; p < ShM_Tc3xx_Config.numPartitions; p++)
+    {
+        const ShM_PartitionIdType partition = (ShM_PartitionIdType)p;
+
+        if (!ShM_Tc3xx_RangeAccessOk(partition, address, size,
+                                     (partition == owner) ? SHM_ACCESS_RW
+                                                          : SHM_TC3XX_ACCESS_NO_WRITE))
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+/* Private objects of the endpoints of one channel. */
+static bool ShM_Tc3xx_ContextsIsolated(const ShM_ChannelCfgType *ch)
+{
+    bool ok = ShM_Tc3xx_PrivateIsolated(ch->writer, ch->writerCtx,
+                                        (MemorySizeType)sizeof(*ch->writerCtx));
+    uint32_t i;
+
+    for (i = 0U; i < ch->numReaders; i++)
+    {
+        if (!ShM_Tc3xx_PrivateIsolated(ch->readers[i].partition, ch->readers[i].ctx,
+                                       (MemorySizeType)sizeof(*ch->readers[i].ctx)))
         {
             ok = false;
         }
@@ -305,7 +363,9 @@ uint32_t ShM_Port_GetEpoch(void)
     uint32 trip = 0U;
     uint32_t epoch = 0U;
 
-    if (ShM_FvM_GetTripCounter(&trip) == E_OK)
+    /* handed out once per ShM_FvM_Init(): every initialisation of ShM gets a
+     * value that is strictly greater than all earlier ones (AoU-17) */
+    if (ShM_FvM_TakeTripCounter(&trip) == E_OK)
     {
         epoch = (uint32_t)trip;
     }
@@ -441,12 +501,28 @@ ShM_ReturnType ShM_Tc3xx_CheckIsolation(void)
         ok = false;
     }
 
+    /* module state of every partition */
+    for (i = 0U; i < ShM_Config.numPartitions; i++)
+    {
+        if (!ShM_Tc3xx_PrivateIsolated((ShM_PartitionIdType)i, ShM_Config.partitions[i].state,
+                                       (MemorySizeType)sizeof(*ShM_Config.partitions[i].state)))
+        {
+            ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+            ok = false;
+        }
+    }
+
     for (i = 0U; i < ShM_Config.numChannels; i++)
     {
         const ShM_ChannelCfgType *ch = &ShM_Config.channels[i];
         bool channelOk = ShM_Tc3xx_AreaIsolated(ch, true);
 
         if ((ch->kind == SHM_KIND_QUEUE) && (!ShM_Tc3xx_AreaIsolated(ch, false)))
+        {
+            channelOk = false;
+        }
+
+        if (!ShM_Tc3xx_ContextsIsolated(ch))
         {
             channelOk = false;
         }

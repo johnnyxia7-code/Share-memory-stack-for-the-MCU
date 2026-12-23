@@ -83,6 +83,35 @@ static boolean ShM_FvM_Decode(const uint8 *record, uint32_t *trip)
     return valid;
 }
 
+/* Status, SHM_FVM_UNINIT if the redundant copy does not match. */
+static ShM_FvM_StatusType ShM_FvM_Status(void)
+{
+    const ShM_FvM_StateType *state = &ShM_FvM_State;
+    ShM_FvM_StatusType status = SHM_FVM_UNINIT;
+
+    if (state->status.n == (uint32_t)(~state->status.v))
+    {
+        status = (ShM_FvM_StatusType)state->status.v;
+    }
+
+    return status;
+}
+
+/* Stored trip counter, 0 if the redundant copy does not match or the value is
+ * out of range. */
+static uint32_t ShM_FvM_Trip(void)
+{
+    const ShM_FvM_StateType *state = &ShM_FvM_State;
+    uint32_t trip = 0U;
+
+    if ((state->trip.n == (uint32_t)(~state->trip.v)) && (state->trip.v <= SHM_FVM_TRIP_MAX))
+    {
+        trip = state->trip.v;
+    }
+
+    return trip;
+}
+
 /* Runs the memory stack until the accepted job has finished. Bounded. */
 static MemIf_JobResultType ShM_FvM_WaitJob(void)
 {
@@ -222,18 +251,31 @@ Std_ReturnType ShM_FvM_Init(void)
     {
         status = (numError == 0U) ? SHM_FVM_NOT_PROVISIONED : SHM_FVM_MEM_ERROR;
     }
-    else if (latest >= SHM_FVM_TRIP_MAX)
-    {
-        status = SHM_FVM_EXHAUSTED;
-    }
-    else if (ShM_FvM_WriteBlock(target, latest + 1U) == TRUE)
-    {
-        ShM_FvM_Set(&ShM_FvM_State.trip, latest + 1U);
-        status = SHM_FVM_READY;
-    }
     else
     {
-        status = SHM_FVM_MEM_ERROR;
+        /* With one usable record only, the lost one may have held the higher
+         * value, i.e. the trip counter of the previous start: skip it, so
+         * that no trip counter is ever used twice. */
+        uint32_t step = 1U;
+
+        if (numValid < SHM_FVM_NUM_BLOCKS)
+        {
+            step = 2U;
+        }
+
+        if ((SHM_FVM_TRIP_MAX - latest) < step)
+        {
+            status = SHM_FVM_EXHAUSTED;
+        }
+        else if (ShM_FvM_WriteBlock(target, latest + step) == TRUE)
+        {
+            ShM_FvM_Set(&ShM_FvM_State.trip, latest + step);
+            status = SHM_FVM_READY;
+        }
+        else
+        {
+            status = SHM_FVM_MEM_ERROR;
+        }
     }
 
     ShM_FvM_Set(&ShM_FvM_State.status, (uint32_t)status);
@@ -263,19 +305,40 @@ Std_ReturnType ShM_FvM_Provision(void)
 
 Std_ReturnType ShM_FvM_GetTripCounter(uint32 *tripCounter)
 {
-    const ShM_FvM_StateType *state = &ShM_FvM_State;
     Std_ReturnType ret = E_NOT_OK;
 
     if (tripCounter != NULL_PTR)
     {
+        const ShM_FvM_StatusType status = ShM_FvM_Status();
+        const uint32_t trip = ShM_FvM_Trip();
+
         *tripCounter = 0U;
 
-        if ((state->status.n == (uint32_t)(~state->status.v)) &&
-            (state->status.v == (uint32_t)SHM_FVM_READY) &&
-            (state->trip.n == (uint32_t)(~state->trip.v)) &&
-            (state->trip.v >= 1U) && (state->trip.v <= SHM_FVM_TRIP_MAX))
+        if (((status == SHM_FVM_READY) || (status == SHM_FVM_USED)) && (trip != 0U))
         {
-            *tripCounter = (uint32)state->trip.v;
+            *tripCounter = (uint32)trip;
+            ret = E_OK;
+        }
+    }
+
+    return ret;
+}
+
+Std_ReturnType ShM_FvM_TakeTripCounter(uint32 *tripCounter)
+{
+    Std_ReturnType ret = E_NOT_OK;
+
+    if (tripCounter != NULL_PTR)
+    {
+        const uint32_t trip = ShM_FvM_Trip();
+
+        *tripCounter = 0U;
+
+        if ((ShM_FvM_Status() == SHM_FVM_READY) && (trip != 0U))
+        {
+            /* handed out once: a second initialisation gets no epoch */
+            ShM_FvM_Set(&ShM_FvM_State.status, (uint32_t)SHM_FVM_USED);
+            *tripCounter = (uint32)trip;
             ret = E_OK;
         }
     }
@@ -285,13 +348,5 @@ Std_ReturnType ShM_FvM_GetTripCounter(uint32 *tripCounter)
 
 ShM_FvM_StatusType ShM_FvM_GetStatus(void)
 {
-    const ShM_FvM_StateType *state = &ShM_FvM_State;
-    ShM_FvM_StatusType status = SHM_FVM_UNINIT;
-
-    if (state->status.n == (uint32_t)(~state->status.v))
-    {
-        status = (ShM_FvM_StatusType)state->status.v;
-    }
-
-    return status;
+    return ShM_FvM_Status();
 }

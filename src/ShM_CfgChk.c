@@ -96,9 +96,13 @@ static bool ShM_CfgChk_StateOk(const ShM_ChannelCfgType *ch)
             (ch->readerArea.base == NULL) && (ch->readerArea.words == 0U));
 }
 
+/* The ring position is a free running 32-bit number, the slot is its value
+ * modulo the depth. Only with a power of two the slots stay in sequence when
+ * the number wraps from 2^32 - 1 to 0. */
 static bool ShM_CfgChk_QueueOk(const ShM_ChannelCfgType *ch)
 {
     return ((ch->depth >= 1U) && (ch->depth <= SHM_MAX_QUEUE_DEPTH) &&
+            ((ch->depth & (ch->depth - 1U)) == 0U) &&
             ShM_CfgChk_AreaOk(&ch->writerArea, SHM_QUEUE_WAREA_WORDS(ch->maxLen, ch->depth)) &&
             ShM_CfgChk_AreaOk(&ch->readerArea, SHM_QUEUE_RAREA_WORDS) &&
             ShM_CfgChk_Disjoint(&ch->writerArea, &ch->readerArea));
@@ -162,6 +166,73 @@ static bool ShM_CfgChk_PartitionsOk(const ShM_ConfigType *cfg)
     return ok;
 }
 
+/* true if the object of @p bytes at @p start and @p area have a byte in common */
+static bool ShM_CfgChk_Touches(const ShM_AreaType *area, uintptr_t start, uintptr_t bytes)
+{
+    bool touches = false;
+
+    if (area->base != NULL)
+    {
+        const uintptr_t areaStart = (uintptr_t)area->base;
+        const uintptr_t areaEnd = areaStart + ((uintptr_t)area->words * SHM_WORD_BYTES);
+
+        touches = (((start + bytes) > areaStart) && (areaEnd > start));
+    }
+
+    return touches;
+}
+
+/* A private object must not lie in shared memory. */
+static bool ShM_CfgChk_OutsideAreas(const ShM_ConfigType *cfg, uintptr_t start, uintptr_t bytes)
+{
+    bool ok = true;
+    uint32_t i;
+
+    for (i = 0U; ok && (i < cfg->numChannels); i++)
+    {
+        const ShM_ChannelCfgType *ch = &cfg->channels[i];
+
+        ok = ((!ShM_CfgChk_Touches(&ch->writerArea, start, bytes)) &&
+              (!ShM_CfgChk_Touches(&ch->readerArea, start, bytes)));
+    }
+
+    return ok;
+}
+
+/* Rule between the private objects and the shared areas: the partition state
+ * and the endpoint contexts hold the redundant variables, the counters of the
+ * replay protection and the ring positions. In a shared area the peer
+ * partition could write them.
+ * @pre every channel and the partition table are valid on their own */
+static bool ShM_CfgChk_PrivateOk(const ShM_ConfigType *cfg)
+{
+    bool ok = true;
+    uint32_t i;
+    uint32_t k;
+
+    for (i = 0U; ok && (i < cfg->numPartitions); i++)
+    {
+        ok = ShM_CfgChk_OutsideAreas(cfg, (uintptr_t)cfg->partitions[i].state,
+                                     (uintptr_t)sizeof(ShM_PartitionStateType));
+    }
+
+    for (i = 0U; ok && (i < cfg->numChannels); i++)
+    {
+        const ShM_ChannelCfgType *ch = &cfg->channels[i];
+
+        ok = ShM_CfgChk_OutsideAreas(cfg, (uintptr_t)ch->writerCtx,
+                                     (uintptr_t)sizeof(ShM_WriterCtxType));
+
+        for (k = 0U; ok && (k < ch->numReaders); k++)
+        {
+            ok = ShM_CfgChk_OutsideAreas(cfg, (uintptr_t)ch->readers[k].ctx,
+                                         (uintptr_t)sizeof(ShM_ReaderCtxType));
+        }
+    }
+
+    return ok;
+}
+
 ShM_ReturnType ShM_CfgChk_Validate(const ShM_ConfigType *cfg)
 {
     bool ok = (cfg != NULL);
@@ -182,6 +253,11 @@ ShM_ReturnType ShM_CfgChk_Validate(const ShM_ConfigType *cfg)
         {
             ok = ShM_CfgChk_PairOk(&cfg->channels[k], &cfg->channels[i]);
         }
+    }
+
+    if (ok)
+    {
+        ok = ShM_CfgChk_PrivateOk(cfg);
     }
 
     return ok ? SHM_E_OK : SHM_E_CONFIG;

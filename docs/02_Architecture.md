@@ -239,6 +239,14 @@ sequenceDiagram
 - Counter and ring position advance in lock step. Each consumed slot advances the expected counter
   by one whatever it contained, so a lost, corrupted, duplicated or replayed message costs exactly
   one error and the stream continues.
+- The lock step is an invariant that every service checks: the ring position equals the low 32 bits
+  of the message number. The two values are stored one after the other. A service that is
+  terminated in between (timing protection of the OS, partition stopped) leaves them exactly one
+  step apart; the next service of the endpoint completes the step, reports `SHM_EVT_CTRL_SCRUB` and
+  continues without losing or repeating a message. Any other difference is a corruption and leads
+  to the FAULT state (SSR-018).
+- The depth is a power of two. Only then `position mod depth` continues without a jump when the
+  32-bit position wraps, so the ring keeps its order for any number of messages.
 - A manipulated tail can make the queue look full or empty. This only affects the channel of the
   manipulating partition itself and never blocks the writer (it returns immediately).
 
@@ -308,7 +316,7 @@ and events latched instead of a direct call into Dem and IdsM.
 | `kind` | `SHM_KIND_STATE`, `SHM_KIND_QUEUE` | transport semantics |
 | `sec` | `SHM_SEC_CRC`, `SHM_SEC_MAC` | protection level |
 | `maxLen` | 1 … 4000 | payload capacity in bytes |
-| `depth` | state: 2, queue: 1 … 1024 | number of slots |
+| `depth` | state: 2, queue: 1 … 1024, a power of two | number of slots |
 | `timeoutTicks` | 0 = off | reception timeout |
 | `maxDeltaCounter` | 0 = unlimited | state channel: tolerated counter gap |
 | `maxReadRetries` | 1 … 16 | state channel: snapshot attempts |

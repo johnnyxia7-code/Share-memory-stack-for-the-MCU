@@ -82,7 +82,7 @@ has to confirm that they match the real technical safety concept and cybersecuri
 | ID | Requirement | Verification |
 |---|---|---|
 | FR-001 | ShM shall provide a **state channel**: one writer, up to 8 readers, each read returns the most recently published value ("last is best"). | TC-06, TC-23 |
-| FR-002 | ShM shall provide a **queue channel**: one writer, one reader, first-in first-out, a full queue refuses new messages instead of overwriting. | TC-17, TC-23 |
+| FR-002 | ShM shall provide a **queue channel**: one writer, one reader, first-in first-out, a full queue refuses new messages instead of overwriting. Order and content shall be kept when the internal ring position wraps (after 2^32 messages); for this the depth of a queue is a power of two. | TC-17, TC-23 |
 | FR-003 | All memory shall be allocated statically by configuration. ShM shall not use dynamic memory. | inspection |
 | FR-004 | No ShM service shall block or wait for another partition. The execution time of every service shall have a static upper bound. | TC-12, TC-23, inspection |
 | FR-005 | A channel shall carry messages of variable length from 1 byte up to its configured capacity (maximum 4000 bytes). | TC-06, TC-17 |
@@ -95,12 +95,12 @@ has to confirm that they match the real technical safety concept and cybersecuri
 | SSR-002 | ShM shall detect corruption of a message with a Hamming distance of at least 6. | corruption | SM-03 | TC-01, TC-09, TC-18 |
 | SSR-003 | ShM shall detect a message that belongs to another channel. | masquerade, incorrect addressing, insertion | SM-04 | TC-10 |
 | SSR-004 | ShM shall detect repeated, lost and reordered messages. | repetition, loss, incorrect sequence | SM-05 | TC-13, TC-18 |
-| SSR-005 | ShM shall detect that no valid message was received within the configured timeout. | delay, loss, blocked channel | SM-07 | TC-14 |
+| SSR-005 | ShM shall detect that no valid message was received within the configured timeout. A detected timeout shall last until the next accepted message, also when the tick counter wraps in between. | delay, loss, blocked channel | SM-07 | TC-14 |
 | SSR-006 | ShM shall never deliver a message that is a mixture of two writes. | memory: inconsistent data | SM-02 | TC-12, TC-23 |
 | SSR-007 | ShM shall deliver data to the application only together with the result "verified". In every other case the output buffer shall contain no message data and the result shall name the reason. | all | SM-14 | TC-06, TC-09, TC-16 |
 | SSR-008 | A partition that stops, restarts or runs wild shall not block, delay beyond a static bound, or crash a ShM service called by another partition. | timing: blocking, deadlock, livelock | SM-02, SM-13 | TC-11, TC-12, TC-23 |
 | SSR-009 | ShM shall treat every value read from shared memory and every caller argument as unchecked input and shall never use it to form an address or a length without a range check. | memory: corruption | SM-13 | TC-08, TC-10, TC-11, TC-19 |
-| SSR-010 | ShM shall check the complete configuration at start-up and shall refuse to start with an invalid configuration. | systematic configuration fault | SM-08 | TC-05, TC-22 |
+| SSR-010 | ShM shall check the complete configuration at start-up and shall refuse to start with an invalid configuration. The check includes that no private object (module state, endpoint context) lies in a shared area. | systematic configuration fault | SM-08 | TC-05, TC-22 |
 | SSR-011 | ShM shall detect a change of the configuration at run time. The configuration shall be constant data without any run-time pointer to it. | memory: corruption | SM-09 | TC-05, TC-20 |
 | SSR-012 | Safety relevant private variables shall be stored redundantly. State and result codes shall differ from each other in at least 12 bits. | memory: corruption | SM-12 | TC-02, TC-20 |
 | SSR-013 | ShM shall cyclically verify the effective memory protection, the guard words around each area and the published control words. | memory: access violation, corruption | SM-10, SM-11 | TC-11, TC-19, TC-21 |
@@ -108,6 +108,7 @@ has to confirm that they match the real technical safety concept and cybersecuri
 | SSR-015 | The function that releases a message as "verified" shall check that all verification steps were executed. | control flow fault | SM-06 | analysis (see 06, chapter 4) |
 | SSR-016 | Every detected fault shall be reported to the diagnostic event handler with channel and fault class. | – | – | TC-07, TC-14 |
 | SSR-017 | After initialisation all shared areas and contexts shall be in a defined state; a reader shall get "no data" until the first message was written. | memory: uninitialised data | SM-08 | TC-04, TC-06 |
+| SSR-018 | Message number and ring position of a queue endpoint shall be checked against each other in every service. If a service was terminated between the two updates (difference of exactly one step), the next service of the endpoint shall restore the consistency without loss, repetition or reordering of a message and shall report it. Every other difference is an internal inconsistency (SSR-014). | timing and execution: terminated execution; memory: corruption | SM-12 | TC-20 |
 
 ## 6 Cybersecurity requirements
 
@@ -155,14 +156,14 @@ them.
 | IR-005 | The MAC shall be computed and verified by the crypto service manager with a job that is configured for exactly this key, this calling partition and this direction. Without such a job, on any error of the service and on a tag of another length than 128 bit the port shall report a crypto failure. A tag shall count as verified only if the service positively confirms it. | CSR-003, CSR-009 | TC-26, TC-35 |
 | IR-006 | The port shall refuse a shared area that is not word aligned, that lies in a cached or core local address segment or whose configured protection registers do not hold the expected value. | SSR-001, SSR-013 | TC-27 |
 | IR-007 | The port shall verify with the OS that every configured task and ISR of a partition has exactly the access its role requires on an area: read and write for the owner, read only for a peer. A partition without a configured task or ISR shall count as not verified. | SSR-001, SSR-013 | TC-27, TC-36 |
-| IR-008 | The port shall provide a check of the complete access matrix: for every area and every partition the access is as configured, and a partition without relation to the channel has no write access and, if read isolation is configured, no read access. | SSR-001, CSR-002 | TC-28, TC-35, TC-36 |
+| IR-008 | The port shall provide a check of the complete access matrix: for every area and every partition the access is as configured, and a partition without relation to the channel has no write access and, if read isolation is configured, no read access. The check shall include the private objects of the stack (module state of every partition, context of every endpoint): the owner can write them and no other partition can. | SSR-001, CSR-002 | TC-28, TC-35, TC-36 |
 | IR-009 | Reporting an event shall only store it in private memory of the caller and shall not call a diagnostic module. A separate, non safety function shall forward stored events with partition and channel to Dem and IdsM. An event of a partition without storage shall be dropped without any other effect. | SSR-016, CSR-012, SSR-008 | TC-29, TC-35 |
-| IR-010 | The trip counter shall be read from non-volatile memory at start-up, incremented, stored and read back before it is used. It shall be strictly greater than at every earlier start. | CSR-004 | TC-30, TC-34 |
-| IR-011 | The trip counter shall be kept in two records with a check value so that the loss or corruption of one record, including an interrupted write, does not lower or lose the counter. | CSR-004 | TC-30 |
+| IR-010 | The trip counter shall be read from non-volatile memory at start-up, incremented, stored and read back before it is used. It shall be strictly greater than at every earlier start. It shall be handed out as epoch for one initialisation only; a further initialisation needs a new trip counter. | CSR-004 | TC-30, TC-34 |
+| IR-011 | The trip counter shall be kept in two records with a check value so that the loss or corruption of one record, including an interrupted write, does not lower or lose the counter. If only one valid record is found, the lost record may have held the value that was used last: the counter shall then continue two above the valid record. | CSR-004 | TC-30 |
 | IR-012 | Without a trip counter that was stored and read back successfully the port shall return no epoch, so that ShM does not start (fail closed). This includes: no valid record, memory error, exhausted counter, corrupted RAM copy. | CSR-004, SSR-014 | TC-31, TC-34 |
 | IR-013 | Waiting for the non-volatile memory shall be bounded. A job that does not end in time shall be cancelled and treated as a memory error. | FR-004 | TC-31 |
 | IR-014 | Provisioning shall write the first records only if no valid record exists. | CSR-004 | TC-31 |
 | IR-015 | `ShM_Transmit` shall write the PDU to the channel configured for its id and shall return `E_NOT_OK` without any other effect for an unknown id, a missing pointer, and every result of `ShM_Write` other than success. | NFR-006 | TC-32 |
 | IR-016 | The PduR adapter shall indicate a received PDU to the PduR only after ShM verified it, only for PDUs of the calling partition and for at most the configured number of PDUs per channel and call. | SSR-007, FR-004 | TC-33 |
-| IR-017 | A transmit confirmation shall be given once per accepted PDU, from the main function of the same partition, and only where configured. | NFR-006 | TC-32 |
+| IR-017 | A transmit confirmation shall be given once per accepted PDU, also when several PDUs are accepted between two calls of the main function, from the main function of the same partition, and only where configured. | NFR-006 | TC-32 |
 | IR-018 | With the port, the freshness value manager and the stack together, a message recorded before a restart shall be rejected after the restart, and a start-up without a usable trip counter shall leave every partition without data exchange. | CSR-004 | TC-34 |

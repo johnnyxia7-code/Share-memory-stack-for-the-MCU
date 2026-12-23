@@ -95,16 +95,29 @@ static void grant_area(const ShM_AreaType *area, ShM_PartitionIdType owner,
     Stub_Os_Grant(APP_OF[peer], area->base, size, ACCESS_R);
 }
 
+/* A private object the OS configuration "forgets": its owner cannot write it. */
+static const void *g_notGranted;
+
+static void grant_private(ShM_PartitionIdType owner, const void *object, uint32_t size)
+{
+    if (object != g_notGranted)
+    {
+        Stub_Os_Grant(APP_OF[owner], object, size, ACCESS_RW);
+    }
+}
+
 /* The MPU configuration a correct OS configuration provides: the owner of an
- * area may read and write it, its peers may read it, nobody else anything. */
+ * area may read and write it, its peers may read it, nobody else anything.
+ * Every partition may write its own private objects and nobody else's. */
 static void os_config(void)
 {
     uint32_t i;
     uint32_t r;
 
     Stub_Os_SetTaskApplication(Task_Safety_1ms, OsApp_Safety);
-    Stub_Os_SetTaskApplication(Task_Safety_10ms, OsApp_Safety);
+    Stub_Os_SetTaskApplication(Task_Safety_Background, OsApp_Safety);
     Stub_Os_SetTaskApplication(Task_Ctrl_1ms, OsApp_Ctrl);
+    Stub_Os_SetTaskApplication(Task_Ctrl_Background, OsApp_Ctrl);
     Stub_Os_SetTaskApplication(Task_Com_5ms, OsApp_Com);
     Stub_Os_SetTaskApplication(Task_Com_Background, OsApp_Com);
     Stub_Os_SetTaskApplication(Task_Bsw_10ms, OsApp_Bsw);
@@ -123,7 +136,18 @@ static void os_config(void)
             {
                 grant_area(&ch->readerArea, ch->readers[r].partition, ch->writer, false);
             }
+
+            grant_private(ch->readers[r].partition, ch->readers[r].ctx,
+                          (uint32_t)sizeof(ShM_ReaderCtxType));
         }
+
+        grant_private(ch->writer, ch->writerCtx, (uint32_t)sizeof(ShM_WriterCtxType));
+    }
+
+    for (i = 0U; i < ShM_Config.numPartitions; i++)
+    {
+        grant_private((ShM_PartitionIdType)i, ShM_Config.partitions[i].state,
+                      (uint32_t)sizeof(ShM_PartitionStateType));
     }
 }
 
@@ -545,11 +569,11 @@ static void test_port_memprot(void)
     CHECK_EQ(pending_all(), 0U);
 
     /* the second task of the owner has lost its write access */
-    Stub_Os_OverrideTask(Task_Safety_10ms, true, ACCESS_R);
+    Stub_Os_OverrideTask(Task_Safety_Background, true, ACCESS_R);
     as(SHM_PARTITION_SAFETY);
     ShM_MainFunction();
     CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CH_COM_COMMAND));
-    Stub_Os_OverrideTask(Task_Safety_10ms, false, 0U);
+    Stub_Os_OverrideTask(Task_Safety_Background, false, 0U);
     clear_latches();
 
     /* a reader can write the area of the writer */
@@ -601,12 +625,60 @@ static void test_port_isolation(void)
 
     setup();
 
-    /* 6 areas x (2 + 1 + 2 tasks + 1 ISR) */
+    /* (6 areas + 3 partition states + 4 writer contexts + 5 reader contexts)
+     * x (2 + 2 + 2 tasks + 1 ISR) */
     as(SHM_PARTITION_SAFETY);
     checks = Stub_Os_MemoryCheckCount();
     CHECK_EQ(ShM_Integration_CheckAfterStartOs(), SHM_E_OK);
-    CHECK_EQ(Stub_Os_MemoryCheckCount() - checks, 36U);
+    CHECK_EQ(Stub_Os_MemoryCheckCount() - checks, 126U);
     CHECK_EQ(pending_all(), 0U);
+
+    /* --- private objects: counters of the replay protection, ring positions,
+     * redundant variables, module state --------------------------------- */
+
+    /* the untrusted writer of COM_COMMAND can write the context of its reader */
+    Stub_Os_Grant(OsApp_Com, cfg(SHM_CH_COM_COMMAND)->readers[0].ctx,
+                  (uint32_t)sizeof(ShM_ReaderCtxType), ACCESS_RW);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_FAULT);
+    CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CH_COM_COMMAND));
+    CHECK_EQ(pending_all(), 0U);
+
+    /* a reader can write the context of the writer */
+    os_config();
+    Stub_Os_Grant(OsApp_Com, cfg(SHM_CH_VEHICLE_STATE)->writerCtx,
+                  (uint32_t)sizeof(ShM_WriterCtxType), ACCESS_W);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_FAULT);
+    CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CH_VEHICLE_STATE));
+    CHECK_EQ(pending_all(), 0U);
+
+    /* the owner cannot write its own context */
+    g_notGranted = cfg(SHM_CH_TORQUE_REQUEST)->writerCtx;
+    os_config();
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_FAULT);
+    CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CH_TORQUE_REQUEST));
+    CHECK_EQ(pending_all(), 0U);
+    g_notGranted = NULL;
+
+    /* another partition can write the module state of a partition */
+    os_config();
+    Stub_Os_Grant(OsApp_Ctrl, ShM_Config.partitions[SHM_PARTITION_SAFETY].state,
+                  (uint32_t)sizeof(ShM_PartitionStateType), ACCESS_RW);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_FAULT);
+    CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CHANNEL_NONE));
+    CHECK_EQ(pending_all(), 0U);
+
+    /* read access to a foreign private object is no finding: it holds no
+     * payload (read isolation concerns the shared areas) */
+    os_config();
+    Stub_Os_Grant(OsApp_Com, ShM_Config.partitions[SHM_PARTITION_SAFETY].state,
+                  (uint32_t)sizeof(ShM_PartitionStateType), ACCESS_R);
+    Stub_Os_Grant(OsApp_Ctrl, cfg(SHM_CH_COM_COMMAND)->readers[0].ctx,
+                  (uint32_t)sizeof(ShM_ReaderCtxType), ACCESS_R);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_OK);
+    CHECK_EQ(pending_all(), 0U);
+    os_config();
+
+    /* --- shared areas ------------------------------------------------------ */
 
     /* a partition without relation to the channel can read the area */
     Stub_Os_Grant(OsApp_Ctrl, diagW->base, diagW->words * 4U, ACCESS_R);
@@ -793,27 +865,51 @@ static void test_fvm_trip(void)
     CHECK(Stub_Fee_FlsMainCount() > 0U);
     CHECK_EQ(Stub_Fee_CancelCount(), 0U);
 
-    /* it is the epoch of ShM */
+    /* it is the epoch of ShM, and it is handed out once: a second
+     * initialisation in the same power cycle must not get the same value */
+    CHECK_EQ(ShM_FvM_GetStatus(), SHM_FVM_READY);
     CHECK_EQ(ShM_Port_GetEpoch(), 6U);
+    CHECK_EQ(ShM_FvM_GetStatus(), SHM_FVM_USED);
+    CHECK_EQ(ShM_Port_GetEpoch(), 0U);
+    CHECK_EQ(trip_counter(), 6U);                       /* still readable */
+    {
+        uint32 taken = 77U;
 
-    /* one block lost by an interrupted write of an earlier start */
+        CHECK_EQ(ShM_FvM_TakeTripCounter(&taken), E_NOT_OK);
+        CHECK_EQ(taken, 0U);
+        CHECK_EQ(ShM_FvM_TakeTripCounter(NULL_PTR), E_NOT_OK);
+        /* the next start-up sequence provides a new one */
+        CHECK_EQ(ShM_FvM_Init(), E_OK);
+        CHECK_EQ(ShM_FvM_TakeTripCounter(&taken), E_OK);
+        CHECK_EQ(taken, 7U);
+    }
+
+    /* One block lost, e.g. by an interrupted write of an earlier start. The
+     * lost record may have been the newer one, i.e. the trip counter that
+     * was already used: the counter continues two above the survivor. */
     environment();
     fee_set(0U, 5U);
     Stub_Fee_SetBlock(1U, NULL, MEMIF_BLOCK_INCONSISTENT);
     CHECK_EQ(ShM_FvM_Init(), E_OK);
-    CHECK_EQ(trip_counter(), 6U);
+    CHECK_EQ(trip_counter(), 7U);
     CHECK_EQ(fee_trip(0U), 5U);
-    CHECK_EQ(fee_trip(1U), 6U);
-
-    environment();
-    Stub_Fee_SetBlock(0U, NULL, MEMIF_BLOCK_INVALID);
-    fee_set(1U, 7U);
+    CHECK_EQ(fee_trip(1U), 7U);
+    /* both records are back: the next start counts by one again */
     CHECK_EQ(ShM_FvM_Init(), E_OK);
     CHECK_EQ(trip_counter(), 8U);
     CHECK_EQ(fee_trip(0U), 8U);
     CHECK_EQ(fee_trip(1U), 7U);
 
-    /* content of the newer block corrupted (read job ok): the older one counts */
+    environment();
+    Stub_Fee_SetBlock(0U, NULL, MEMIF_BLOCK_INVALID);
+    fee_set(1U, 7U);
+    CHECK_EQ(ShM_FvM_Init(), E_OK);
+    CHECK_EQ(trip_counter(), 9U);
+    CHECK_EQ(fee_trip(0U), 9U);
+    CHECK_EQ(fee_trip(1U), 7U);
+
+    /* The newer block held the trip counter of the last start (41) and its
+     * content is corrupted (read job ok): 41 must not be used again. */
     environment();
     fee_set(0U, 40U);
     fee_set(1U, 41U);
@@ -825,9 +921,9 @@ static void test_fvm_trip(void)
         Stub_Fee_SetBlock(1U, record, MEMIF_JOB_OK);
     }
     CHECK_EQ(ShM_FvM_Init(), E_OK);
-    CHECK_EQ(trip_counter(), 41U);
+    CHECK_EQ(trip_counter(), 42U);
     CHECK_EQ(fee_trip(0U), 40U);
-    CHECK_EQ(fee_trip(1U), 41U);
+    CHECK_EQ(fee_trip(1U), 42U);
 
     /* only the CRC of the newer block is wrong */
     environment();
@@ -841,7 +937,7 @@ static void test_fvm_trip(void)
         Stub_Fee_SetBlock(1U, record, MEMIF_JOB_OK);
     }
     CHECK_EQ(ShM_FvM_Init(), E_OK);
-    CHECK_EQ(trip_counter(), 41U);
+    CHECK_EQ(trip_counter(), 42U);
 
     /* wrong magic, wrong inverse value (each with a matching CRC), value
      * beyond 24 bit: not a record */
@@ -861,7 +957,7 @@ static void test_fvm_trip(void)
         }
         Stub_Fee_SetBlock(1U, record, MEMIF_JOB_OK);
         CHECK_EQ(ShM_FvM_Init(), E_OK);
-        CHECK_EQ(trip_counter(), 10U);
+        CHECK_EQ(trip_counter(), 11U);
 
         fee_set(0U, 9U);
         fee_record(record, 500U);
@@ -873,12 +969,12 @@ static void test_fvm_trip(void)
         }
         Stub_Fee_SetBlock(1U, record, MEMIF_JOB_OK);
         CHECK_EQ(ShM_FvM_Init(), E_OK);
-        CHECK_EQ(trip_counter(), 10U);
+        CHECK_EQ(trip_counter(), 11U);
 
         fee_set(0U, 9U);
         fee_set(1U, 0x01000000U);
         CHECK_EQ(ShM_FvM_Init(), E_OK);
-        CHECK_EQ(trip_counter(), 10U);
+        CHECK_EQ(trip_counter(), 11U);
     }
 
     /* power fails while the new value is written: the start has no trip
@@ -893,8 +989,8 @@ static void test_fvm_trip(void)
     CHECK_EQ(Stub_Fee_BlockState(0U), MEMIF_BLOCK_INCONSISTENT);
     CHECK_EQ(fee_trip(1U), 5U);
     CHECK_EQ(ShM_FvM_Init(), E_OK);
-    CHECK_EQ(trip_counter(), 6U);
-    CHECK_EQ(fee_trip(0U), 6U);
+    CHECK_EQ(trip_counter(), 7U);
+    CHECK_EQ(fee_trip(0U), 7U);
 
     /* the write is reported as done, but the stored data differs */
     environment();
@@ -905,7 +1001,7 @@ static void test_fvm_trip(void)
     CHECK_EQ(ShM_FvM_GetStatus(), SHM_FVM_MEM_ERROR);
     CHECK_EQ(ShM_Port_GetEpoch(), 0U);
     CHECK_EQ(ShM_FvM_Init(), E_OK);
-    CHECK_EQ(trip_counter(), 6U);
+    CHECK_EQ(trip_counter(), 7U);
 
     /* the write is reported as done, but the block still holds the old record */
     environment();
@@ -932,8 +1028,19 @@ static void test_fvm_trip(void)
     fee_set(1U, 5U);
     Stub_Fee_FailJob(STUB_FEE_OP_READ, 1U, MEMIF_JOB_FAILED);
     CHECK_EQ(ShM_FvM_Init(), E_OK);
+    CHECK_EQ(trip_counter(), 7U);
+    CHECK_EQ(fee_trip(0U), 7U);
+
+    /* ... also if it is the one with the newer record: the trip counter of
+     * the last start (5) is not used again */
+    environment();
+    fee_set(0U, 4U);
+    fee_set(1U, 5U);
+    Stub_Fee_FailJob(STUB_FEE_OP_READ, 2U, MEMIF_JOB_FAILED);
+    CHECK_EQ(ShM_FvM_Init(), E_OK);
     CHECK_EQ(trip_counter(), 6U);
-    CHECK_EQ(fee_trip(0U), 6U);
+    CHECK_EQ(fee_trip(0U), 4U);
+    CHECK_EQ(fee_trip(1U), 6U);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1040,6 +1147,21 @@ static void test_fvm_failures(void)
     CHECK_EQ(ShM_Port_GetEpoch(), 0U);
     CHECK_EQ(Stub_Fee_WriteCount(), 1U);
 
+    /* with one record left the counter advances by two: the last value that
+     * can be reached ... */
+    environment();
+    fee_set(0U, SHM_FVM_TRIP_MAX - 2U);
+    Stub_Fee_SetBlock(1U, NULL, MEMIF_BLOCK_INCONSISTENT);
+    CHECK_EQ(ShM_FvM_Init(), E_OK);
+    CHECK_EQ(trip_counter(), SHM_FVM_TRIP_MAX);
+    /* ... and one that cannot */
+    environment();
+    fee_set(0U, SHM_FVM_TRIP_MAX - 1U);
+    Stub_Fee_SetBlock(1U, NULL, MEMIF_BLOCK_INCONSISTENT);
+    CHECK_EQ(ShM_FvM_Init(), E_NOT_OK);
+    CHECK_EQ(ShM_FvM_GetStatus(), SHM_FVM_EXHAUSTED);
+    CHECK_EQ(Stub_Fee_WriteCount(), 0U);
+
     /* corruption of the value in RAM is detected */
     environment();
     CHECK_EQ(ShM_FvM_Init(), E_OK);
@@ -1133,16 +1255,32 @@ static void test_pdur_tx(void)
     ShM_PduR_MainFunctionTx();
     CHECK_EQ(Stub_PduR_TxConfCount(), 1U);
 
-    /* queue full */
+    /* several PDUs between two main function calls: one confirmation for
+     * each accepted PDU, none for the one the full queue refused */
     for (i = 0U; i < SHM_DEPTH_COM_COMMAND; i++)
     {
         CHECK_EQ(ShM_Transmit(ShMConf_ShMTxPdu_ComCommand, &info), E_OK);
     }
-    ShM_PduR_MainFunctionTx();
-    CHECK_EQ(Stub_PduR_TxConfCount(), 2U);
     CHECK_EQ(ShM_Transmit(ShMConf_ShMTxPdu_ComCommand, &info), E_NOT_OK);
+    CHECK_EQ(Stub_PduR_TxConfCount(), 1U);
     ShM_PduR_MainFunctionTx();
-    CHECK_EQ(Stub_PduR_TxConfCount(), 2U);
+    CHECK_EQ(Stub_PduR_TxConfCount(), 1U + SHM_DEPTH_COM_COMMAND);
+    ShM_PduR_MainFunctionTx();
+    CHECK_EQ(Stub_PduR_TxConfCount(), 1U + SHM_DEPTH_COM_COMMAND);
+
+    /* confirmed and unconfirmed PDUs mixed in the same queue */
+    as(SHM_PARTITION_SAFETY);
+    for (i = 0U; i < SHM_DEPTH_COM_COMMAND; i++)
+    {
+        CHECK_EQ(ShM_Read(SHM_CH_COM_COMMAND, buffer, BUF_SIZE, &length), SHM_E_OK);
+    }
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Transmit(ShMConf_ShMTxPdu_ComCommand, &info), E_OK);
+    CHECK_EQ(ShM_Transmit(ShMConf_ShMTxPdu_ComCommandUnconfirmed, &info), E_OK);
+    CHECK_EQ(ShM_Transmit(ShMConf_ShMTxPdu_ComCommand, &info), E_OK);
+    ShM_PduR_MainFunctionTx();
+    CHECK_EQ(Stub_PduR_TxConfCount(), 3U + SHM_DEPTH_COM_COMMAND);
+    CHECK_EQ(Stub_PduR_LastTxConfId(), PduRConf_PduRDestPdu_ShM_ComCommand_Tx);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1249,9 +1387,11 @@ static void test_system_restart_replay(void)
     as(SHM_PARTITION_CTRL);
     CHECK_EQ(ShM_Write(SHM_CH_TORQUE_REQUEST, torque, sizeof(torque)), SHM_E_OK);
     ShM_Integration_Task_Ctrl_1ms();
+    ShM_Integration_Task_Ctrl_Background();
     as(SHM_PARTITION_SAFETY);
     CHECK_EQ(ShM_Read(SHM_CH_TORQUE_REQUEST, buffer, BUF_SIZE, &length), SHM_E_OK);
-    ShM_Integration_Task_Safety_10ms();
+    ShM_Integration_Task_Safety_1ms();
+    ShM_Integration_Task_Safety_Background();
     as(SHM_PARTITION_COM);
     ShM_Integration_Task_Com_5ms();
     ShM_Integration_Task_Com_Background();
@@ -1293,9 +1433,26 @@ static void test_system_restart_replay(void)
     CHECK_EQ(ShM_Read(SHM_CH_TORQUE_REQUEST, buffer, BUF_SIZE, &length), SHM_E_SEQUENCE);
     CHECK_EQ(length, 0U);
     CHECK_EQ(pending_total(latch(SHM_PARTITION_SAFETY)), 1U);
-    ShM_Tc3xx_DispatchEvents();
+    /* every partition forwards its own events: SAFETY ... */
+    ShM_Integration_Task_Safety_Background();
+    CHECK_EQ(pending_all(), 0U);
     CHECK_EQ(Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_Replay), 1U);
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_Communication), 1U);
+    /* ... and CTRL, which tries to read a channel it has no access to */
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Read(SHM_CH_COM_COMMAND, buffer, BUF_SIZE, &length), SHM_E_ACCESS);
+    CHECK_EQ(pending_total(latch(SHM_PARTITION_CTRL)), 1U);
+    ShM_Integration_Task_Ctrl_Background();
+    CHECK_EQ(pending_all(), 0U);
+    CHECK_EQ(Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_AccessViolation), 1U);
+
+    /* a second initialisation without a new trip counter gets no epoch: the
+     * counters cannot restart at values that were already used */
+    as_startup();
+    CHECK_EQ(ShM_Init(), SHM_E_FAULT);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    clear_latches();
 
     /* the same recording directly after a start, before the writer has sent */
     as_startup();

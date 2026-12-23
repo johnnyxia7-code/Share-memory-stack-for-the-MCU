@@ -40,8 +40,13 @@ static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Privileged;
 /* ------------------------------------------------------------------------- */
 /* Partitions: OS-Application and every task / ISR that calls ShM            */
 /* ------------------------------------------------------------------------- */
-static const TaskType ShM_Tc3xx_Tasks_Safety[] = { Task_Safety_1ms, Task_Safety_10ms };
-static const TaskType ShM_Tc3xx_Tasks_Ctrl[] = { Task_Ctrl_1ms };
+/* Per partition: the one task that uses the endpoints (ShM_Write, ShM_Read,
+ * ShM_MainFunction; AoU-04) and the background task that forwards the events.
+ * Isr_Com_Gateway transmits through ShM_Transmit(): the COM partition either
+ * gives it a channel of its own or suspends category 2 interrupts around the
+ * ShM calls of Task_Com_5ms on the same channel (AoU-04). */
+static const TaskType ShM_Tc3xx_Tasks_Safety[] = { Task_Safety_1ms, Task_Safety_Background };
+static const TaskType ShM_Tc3xx_Tasks_Ctrl[] = { Task_Ctrl_1ms, Task_Ctrl_Background };
 static const TaskType ShM_Tc3xx_Tasks_Com[] = { Task_Com_5ms, Task_Com_Background };
 static const ISRType ShM_Tc3xx_Isrs_Com[] = { Isr_Com_Gateway };
 
@@ -50,7 +55,7 @@ static const ShM_Tc3xx_PartitionCfgType ShM_Tc3xx_Partitions[SHM_NUM_PARTITIONS]
     /* SHM_PARTITION_SAFETY */
     { OsApp_Safety, ShM_Tc3xx_Tasks_Safety, 2U, NULL, 0U, &ShM_Tc3xx_Latch_Safety },
     /* SHM_PARTITION_CTRL */
-    { OsApp_Ctrl, ShM_Tc3xx_Tasks_Ctrl, 1U, NULL, 0U, &ShM_Tc3xx_Latch_Ctrl },
+    { OsApp_Ctrl, ShM_Tc3xx_Tasks_Ctrl, 2U, NULL, 0U, &ShM_Tc3xx_Latch_Ctrl },
     /* SHM_PARTITION_COM */
     { OsApp_Com, ShM_Tc3xx_Tasks_Com, 2U, ShM_Tc3xx_Isrs_Com, 1U, &ShM_Tc3xx_Latch_Com }
 };

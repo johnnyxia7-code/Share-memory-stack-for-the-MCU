@@ -109,7 +109,9 @@ extern const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config;
  *         task / ISR of every partition the OS must grant exactly the access
  *         the ShM configuration foresees (owner read/write, peer read-only,
  *         everybody else no write access and, if readIsolation is set, no
- *         read access). Also compares the configured protection registers.
+ *         read access). Every private object of ShM (partition state, writer
+ *         and reader context) must be writable for its owner and for no
+ *         other partition. Also compares the configured protection registers.
  *
  *         Call it from a task after StartOS, before the partitions exchange
  *         data, and cyclically at a low rate. A deviation is latched as

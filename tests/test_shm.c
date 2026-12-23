@@ -477,6 +477,63 @@ static void test_config_validation(void)
     EXPECT_CONFIG_REJECTED(qu->readerArea.words = 4U);
     EXPECT_CONFIG_REJECTED(qu->readerArea.base = &qu->writerArea.base[4]);
 
+    /* The depth of a queue is a power of two: the slot is the free running
+     * ring position modulo the depth, and only then the slots stay in
+     * sequence when the position wraps at 2^32. A smaller ring in the same
+     * memory, once valid and once not: */
+    mutable_config();
+    qu->depth = 2U;
+    qu->writerArea.words = SHM_QUEUE_WAREA_WORDS(SHM_LEN_DIAG_EVENT, 2U);
+    CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_OK);
+    mutable_config();
+    qu->depth = 1U;
+    qu->writerArea.words = SHM_QUEUE_WAREA_WORDS(SHM_LEN_DIAG_EVENT, 1U);
+    CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_OK);
+    EXPECT_CONFIG_REJECTED(qu->depth = 3U;
+                           qu->writerArea.words = SHM_QUEUE_WAREA_WORDS(SHM_LEN_DIAG_EVENT, 3U));
+
+    /* A private object (module state, endpoint context) must not lie in a
+     * shared area: the peer partition could write the counters of the replay
+     * protection, the ring positions and the redundant variables. The area
+     * of the state channel is placed at an address of its own for this, the
+     * validation does not access the memory. */
+    {
+        const uintptr_t start = (uintptr_t)0x40000000UL;
+        const uintptr_t end = start + ((uintptr_t)st->writerArea.words * 4U);
+        const uintptr_t size = (uintptr_t)sizeof(ShM_WriterCtxType);
+
+#define RELOCATED() mutable_config(); st->writerArea.base = (volatile uint32_t *)start
+        RELOCATED();
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_OK);
+
+        /* first byte, last byte, one byte of overlap at either end */
+        RELOCATED(); st->writerCtx = (ShM_WriterCtxType *)start;
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_CONFIG);
+        RELOCATED(); st->writerCtx = (ShM_WriterCtxType *)(end - 1U);
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_CONFIG);
+        RELOCATED(); st->writerCtx = (ShM_WriterCtxType *)((start - size) + 1U);
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_CONFIG);
+        /* directly below and directly above the area: allowed */
+        RELOCATED(); st->writerCtx = (ShM_WriterCtxType *)(start - size);
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_OK);
+        RELOCATED(); st->writerCtx = (ShM_WriterCtxType *)end;
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_OK);
+
+        /* reader context and module state */
+        RELOCATED(); g_readers[1].ctx = (ShM_ReaderCtxType *)(start + 8U);
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_CONFIG);
+        RELOCATED(); g_partitions[1].state = (ShM_PartitionStateType *)(start + 16U);
+        CHECK_EQ(ShM_CfgChk_Validate(&g_cfg), SHM_E_CONFIG);
+#undef RELOCATED
+    }
+    /* ... in an area of another channel, writer area and reader area */
+    EXPECT_CONFIG_REJECTED(st->writerCtx =
+                               (ShM_WriterCtxType *)(uintptr_t)&qu->writerArea.base[2]);
+    EXPECT_CONFIG_REJECTED(g_readers[0].ctx =
+                               (ShM_ReaderCtxType *)(uintptr_t)qu->readerArea.base);
+    EXPECT_CONFIG_REJECTED(qu->writerCtx =
+                               (ShM_WriterCtxType *)(uintptr_t)qu->readerArea.base);
+
     /* overlapping areas of different channels (all four combinations) */
     EXPECT_CONFIG_REJECTED(qu->readerArea.base = &st->writerArea.base[2]);
     EXPECT_CONFIG_REJECTED(g_channels[SHM_CH_COM_COMMAND].readerArea.base =
@@ -1062,6 +1119,39 @@ static void test_timeout(void)
     ShM_MainFunction();
     CHECK_EQ(state_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE), SHM_CH_TIMEOUT);
 
+    /* A timeout lasts until the next accepted reception. It does not end
+     * when the tick counter has gone round since the last reception: here
+     * the age of the last reception is back at 1 tick. */
+    ShM_PortPosix_Reset();
+    ShM_PortPosix_SetTick(1000U);
+    CHECK_EQ(trusted_init(), SHM_E_OK);
+    ShM_PortPosix_AdvanceTick(51U);
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_TIMEOUT);
+    ShM_PortPosix_AdvanceTick(0U - 50U);                /* 2^32 - 50 ticks */
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_TIMEOUT);
+    CHECK_EQ(state_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE), SHM_CH_TIMEOUT);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_TIMEOUT), 1U);
+
+    /* ... nor when a rejected message changes the reception state in this
+     * situation: the supervision finds the timeout again */
+    CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    active_slot(SHM_CH_VEHICLE_STATE)[SHM_SLOT_W_CRC] ^= 1U;
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_INTEGRITY);
+    CHECK_EQ(state_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE), SHM_CH_ERROR);
+    ShM_MainFunction();
+    CHECK_EQ(state_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE), SHM_CH_TIMEOUT);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_TIMEOUT), 2U);
+
+    /* the next accepted reception ends it and restarts the supervision */
+    CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_OK);
+    CHECK_EQ(state_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE), SHM_CH_VALID);
+    ShM_PortPosix_AdvanceTick(50U);
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_NO_NEW_DATA);
+    ShM_PortPosix_AdvanceTick(1U);
+    CHECK_EQ(read_as(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE, buffer, &length), SHM_E_TIMEOUT);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_TIMEOUT), 3U);
+
     /* queues of the example have no timeout */
     ShM_PortPosix_AdvanceTick(100000U);
     CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_NO_NEW_DATA);
@@ -1225,6 +1315,61 @@ static void test_queue_fifo(void)
     CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_NO_NEW_DATA);
     CHECK_EQ(state_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT), SHM_CH_VALID);
 
+    for (n = 0U; n < SHM_NUM_PARTITIONS; n++)
+    {
+        as((ShM_PartitionIdType)n);
+        ShM_MainFunction();
+    }
+    CHECK_EQ(ShM_PortPosix_EventTotal(), 0U);
+
+    /* The free running ring position passes 2^32 (after 2^32 messages):
+     * order and content are kept, nothing is overwritten. Both endpoints are
+     * placed three messages before the wrap. */
+    setup();
+    {
+        const ShM_ChannelCfgType *ch = cfg(SHM_CH_DIAG_EVENT);
+        ShM_ReaderCtxType *rctx = ch->readers[0].ctx;
+        const uint32_t position = 0xFFFFFFFDUL;
+
+        ShM_Red64_Set(&ch->writerCtx->counter, ch->writerCtx->counter.v + position);
+        ShM_Red32_Set(&ch->writerCtx->index, position);
+        ch->writerArea.base[SHM_AREA_W_INDEX] = position;
+        ShM_Red64_Set(&rctx->counter, rctx->counter.v + position);
+        ShM_Red32_Set(&rctx->index, position);
+        ch->readerArea.base[SHM_AREA_W_INDEX] = position;
+
+        sent = 0U;
+        received = 0U;
+        for (n = 0U; n < SHM_DEPTH_DIAG_EVENT; n++)     /* positions 2^32 - 3 .. 0 */
+        {
+            fill(data, sizeof(data), (uint8_t)sent);
+            CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, data, 8U), SHM_E_OK);
+            sent++;
+        }
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, data, 8U), SHM_E_FULL);
+        CHECK_EQ(ch->writerArea.base[SHM_AREA_W_INDEX], 1U);
+        for (n = 0U; n < 20U; n++)
+        {
+            fill(expected, sizeof(expected), (uint8_t)received);
+            CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+            CHECK_EQ(length, 8U);
+            CHECK(memcmp(buffer, expected, 8U) == 0);
+            received++;
+            fill(data, sizeof(data), (uint8_t)sent);
+            CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, data, 8U), SHM_E_OK);
+            sent++;
+        }
+        while (received < sent)
+        {
+            fill(expected, sizeof(expected), (uint8_t)received);
+            CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+            CHECK(memcmp(buffer, expected, 8U) == 0);
+            received++;
+        }
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length),
+                 SHM_E_NO_NEW_DATA);
+        CHECK_EQ(ch->readerArea.base[SHM_AREA_W_INDEX], 21U);
+    }
     for (n = 0U; n < SHM_NUM_PARTITIONS; n++)
     {
         as((ShM_PartitionIdType)n);
@@ -1502,6 +1647,104 @@ static void test_private_context_faults(void)
     CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
     CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_INTERNAL_FAULT), 1U);
 
+    /* --- queue: message number and ring position are committed one after
+     * the other. A service that is terminated in between (e.g. by the timing
+     * protection of the OS) leaves them one step apart; the next service of
+     * the endpoint brings them in line again. ---------------------------- */
+    {
+        const ShM_ChannelCfgType *qch = cfg(SHM_CH_DIAG_EVENT);
+        ShM_WriterCtxType *qw = qch->writerCtx;
+        ShM_ReaderCtxType *qr = qch->readers[0].ctx;
+        volatile uint32_t *head = &qch->writerArea.base[SHM_AREA_W_INDEX];
+        uint8_t first[8];
+        uint8_t second[8];
+
+        fill(first, sizeof(first), 0x11U);
+        fill(second, sizeof(second), 0x22U);
+
+        /* writer stopped after it numbered the message, before it advanced
+         * and published the position: the message is not lost and the
+         * stream stays in sequence */
+        setup();
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_OK);
+        ShM_Red32_Set(&qw->index, 0U);
+        *head = 0U;
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, second, 8U), SHM_E_OK);
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_CTRL_SCRUB), 1U);
+        CHECK_EQ(ShM_PortPosix_LastEventChannel(), SHM_CH_DIAG_EVENT);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+        CHECK(memcmp(buffer, first, 8U) == 0);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+        CHECK(memcmp(buffer, second, 8U) == 0);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length),
+                 SHM_E_NO_NEW_DATA);
+        CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
+
+        /* the same, found by the cyclic supervision: position repaired and
+         * published, the reader gets the message */
+        setup();
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_OK);
+        ShM_Red32_Set(&qw->index, 0U);
+        *head = 0U;
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length),
+                 SHM_E_NO_NEW_DATA);
+        as(SHM_PARTITION_SAFETY);
+        ShM_MainFunction();
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_CTRL_SCRUB), 2U);
+        CHECK_EQ(*head, 1U);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+        CHECK(memcmp(buffer, first, 8U) == 0);
+        CHECK_EQ(ShM_PortPosix_EventTotal(), 2U);
+
+        /* reader stopped after it consumed a slot, before it counted it: the
+         * following messages are accepted, not rejected as out of sequence */
+        setup();
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_OK);
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, second, 8U), SHM_E_OK);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+        ShM_Red64_Set(&qr->counter, qr->counter.v - 1U);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+        CHECK(memcmp(buffer, second, 8U) == 0);
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_CTRL_SCRUB), 1U);
+        CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_OK);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_OK);
+        CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
+
+        /* differences that one interrupted service cannot explain: FAULT */
+        setup();                                        /* writer position ahead */
+        ShM_Red32_Set(&qw->index, 1U);
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_FAULT);
+        CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_CTRL_SCRUB), 0U);
+        setup();                                        /* writer position far behind */
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_OK);
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_OK);
+        ShM_Red32_Set(&qw->index, 0U);
+        ShM_MainFunction();
+        CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+        setup();                                        /* reader counted too much */
+        ShM_Red64_Set(&qr->counter, qr->counter.v + 1U);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_FAULT);
+        CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+        setup();                                        /* reader position far ahead */
+        ShM_Red32_Set(&qr->index, 2U);
+        as(SHM_PARTITION_COM);
+        CHECK_EQ(ShM_GetChannelState(SHM_CH_DIAG_EVENT, &chState), SHM_E_FAULT);
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_INTERNAL_FAULT), 1U);
+
+        /* the other checks of a queue endpoint come first: message numbers
+         * exhausted, reception state without a valid code */
+        setup();
+        ShM_Red64_Set(&qw->counter, qw->counter.v | SHM_COUNT_MASK);
+        CHECK_EQ(write_as(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT, first, 8U), SHM_E_FAULT);
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_CTRL_SCRUB), 0U);
+        setup();
+        ShM_Red32_Set(&qr->state, 0x12345678UL);
+        CHECK_EQ(read_as(SHM_PARTITION_COM, SHM_CH_DIAG_EVENT, buffer, &length), SHM_E_FAULT);
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_CTRL_SCRUB), 0U);
+    }
+
     setup();
 }
 
@@ -1593,7 +1836,7 @@ int main(void)
     RUN("TC-17", "FR-002 FR-005", test_queue_fifo);
     RUN("TC-18", "SSR-002 SSR-004 CSR-003", test_queue_corruption);
     RUN("TC-19", "SSR-009 SSR-013 CSR-005 CSR-007 CSR-012", test_queue_index_attacks);
-    RUN("TC-20", "SSR-011 SSR-012 SSR-014", test_private_context_faults);
+    RUN("TC-20", "SSR-011 SSR-012 SSR-014 SSR-018", test_private_context_faults);
     RUN("TC-21", "SSR-001 SSR-013 CSR-002", test_guards_and_memprot);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);

@@ -136,6 +136,7 @@ confidentiality between partitions is not needed, areas of one owner can share o
 | configured protection registers have the expected content (`regChecks`, e.g. bus level protection `CPUx_DLMU_SPROT_*`, `CPUx_SPR_SPROT_*`) | `MemProtApply`, `MemProtVerify`, `CheckIsolation` | `ShM_Init`, every `ShM_MainFunction`, every `CheckIsolation` |
 | every task and ISR of the calling partition has exactly the access its role needs on its own channels (owner RW, peer R) | `ShM_Port_MemProtVerify` | every `ShM_MainFunction` |
 | complete matrix: every area × every task and ISR of every partition. Partitions without relation to a channel have no write access and, with `readIsolation`, no read access | `ShM_Tc3xx_CheckIsolation` | once after `StartOS` before data is exchanged, then cyclically at a low rate |
+| private objects of the stack (module state of every partition, context of every endpoint) × every task and ISR: the owner can write, no other partition can. Read access of others is not checked, the objects hold no payload | `ShM_Tc3xx_CheckIsolation` | as above |
 
 A partition for which no task and no ISR is configured cannot be verified; that is reported as a
 fault, not as a pass (IR-007). The checks use the access rights the OS has in its tables. They find
@@ -181,12 +182,12 @@ sequenceDiagram
     participant C as ShM core
     S->>F: ShM_FvM_Init()
     F->>E: Fee_Read(block A), Fee_Read(block B)
-    Note over F: latest = highest valid record<br/>target = the other block
-    F->>E: Fee_Write(target, latest + 1)
+    Note over F: latest = highest valid record<br/>target = the other block<br/>step = 1, or 2 if only one record is valid
+    F->>E: Fee_Write(target, latest + step)
     F->>E: Fee_Read(target)
-    Note over F: read back equals latest + 1:<br/>status READY, trip counter = latest + 1
+    Note over F: read back equals latest + step:<br/>status READY, trip counter = latest + step
     S->>C: ShM_Init()
-    C->>F: ShM_Port_GetEpoch() = trip counter
+    C->>F: ShM_Port_GetEpoch() = trip counter, status USED
     Note over C: counter base of every channel = trip counter << 40
 ```
 
@@ -198,8 +199,9 @@ starts to use Fee, because Fee processes one job at a time.
 | Situation at start-up | Result |
 |---|---|
 | both records valid | higher value + 1 is written over the block with the lower value |
-| one block empty, inconsistent, corrupted or unreadable | the valid record + 1 is written to that block |
-| power is lost while the new value is written | the other block still holds the last value; the next start continues from it. The value of the interrupted start was never used |
+| one block empty, inconsistent, corrupted or unreadable | the valid record + 2 is written to that block. The lost record may have been the newer one, that is the trip counter of the last start, which was used. With + 1 that value would be used a second time and the messages of the last trip could be replayed |
+| power is lost while the new value is written | the other block still holds the last value; the next start continues two above it. The value of the interrupted start was never used |
+| `ShM_Init` is called a second time without a new `ShM_FvM_Init` | status is `SHM_FVM_USED`: no trip counter. The message numbers restart at every initialisation, so each initialisation needs an epoch of its own |
 | write reported as done, but read back differs or fails | `SHM_FVM_MEM_ERROR`, no trip counter |
 | no valid record (new or erased data flash) | `SHM_FVM_NOT_PROVISIONED`, no trip counter |
 | Fee rejects a request or a job fails for the only usable block | `SHM_FVM_MEM_ERROR`, no trip counter |
@@ -210,7 +212,12 @@ partition is in the FAULT state: no data is exchanged (IR-012). The first record
 `ShM_FvM_Provision` at the end of line. It refuses to run if a valid record exists, so it cannot
 lower the counter (IR-014).
 
-Wear: one block write per start, alternating between the two blocks.
+Wear: one block write per start, alternating between the two blocks. The 24-bit counter lasts for
+16.7 million starts; a start with a lost record uses up two values.
+
+`ShM_Port_GetEpoch` takes the trip counter with `ShM_FvM_TakeTripCounter`, which succeeds once
+per `ShM_FvM_Init`. `ShM_FvM_GetTripCounter` only reads it (diagnostics). A re-initialisation of
+ShM at run time (AoU-14) therefore is the sequence `ShM_FvM_Init`, `ShM_Init`, as at start-up.
 
 ### 4.3 Integrity level of the storage
 
@@ -248,7 +255,10 @@ No diagnostic module is called from a safety function, and nothing blocks. Calle
 mode (start-up code, trusted OS-Applications) use a separate latch and no OS service.
 
 `ShM_Tc3xx_DispatchEvents`, called cyclically from a QM context of each partition, passes the
-latched events to the callout `ShM_Tc3xx_Cbk_Event`. The example callout
+latched events of the calling partition to the callout `ShM_Tc3xx_Cbk_Event`. A partition that does
+not call it never reports: its events stay in the latch. The example has a background task per
+partition for this (`ShM_Integration_Task_Safety_Background`, `..._Ctrl_Background`, and the
+gateway function of COM). The example callout
 (`config/example_tc3xx/ShM_Tc3xx_Cbk.c`) maps them as in the
 [safety and security manual](05_Safety_and_Security_Manual.md), chapter 3:
 `Dem_SetEventStatus(..., DEM_EVENT_STATUS_FAILED)` for the safety relevant ones and
@@ -273,7 +283,7 @@ Towards the PduR, ShM is a lower layer Complex Driver with a communication inter
 | Direction | Function | Behaviour |
 |---|---|---|
 | PduR → ShM | `Std_ReturnType ShM_Transmit(PduIdType, const PduInfoType *)` | `ShM_Write` on the channel of the PDU. `E_NOT_OK` for an unknown id, null pointer, wrong length, full queue, crypto failure, or if the caller is not the writer of the channel (IR-015). |
-| ShM → PduR | `PduR_ShMTxConfirmation(id, E_OK)` | from `ShM_PduR_MainFunctionTx` of the same partition, once per accepted PDU, if configured (IR-017) |
+| ShM → PduR | `PduR_ShMTxConfirmation(id, E_OK)` | from `ShM_PduR_MainFunctionTx` of the same partition, once per accepted PDU, if configured (IR-017). `ShM_Transmit` counts the accepted PDUs, the main function confirms the difference, so several PDUs between two main function calls get one confirmation each |
 | ShM → PduR | `PduR_ShMRxIndication(id, &info)` | from `ShM_PduR_MainFunctionRx`: `ShM_Read` on every receive channel of the calling partition, at most `maxPerCycle` PDUs per channel and call. Only verified data is indicated (IR-016). |
 
 ```mermaid
@@ -331,10 +341,10 @@ ECU stays in its safe state.
 
 | Function | Context | Period |
 |---|---|---|
-| `ShM_MainFunction` | one task per partition, the same task as its `ShM_Write` / `ShM_Read` calls (AoU-04) | `T_main`, see safety concept chapter 4 |
+| `ShM_MainFunction` | one task per partition, the same task as its `ShM_Write` / `ShM_Read` calls (AoU-04). The example calls it at the end of the 1 ms task of each partition; it does not use a second, slower task of the same partition, which the 1 ms task could preempt | `T_main`, see safety concept chapter 4 |
 | `ShM_PduR_MainFunctionRx` / `Tx` | task of the partition in which the PduR runs | as the routed PDUs require |
-| `ShM_Tc3xx_DispatchEvents` | QM task of each partition; one trusted task for the privileged latch | 10 … 100 ms |
-| `ShM_Tc3xx_CheckIsolation` | any task | after `StartOS`, then e.g. 100 ms … 1 s |
+| `ShM_Tc3xx_DispatchEvents` | QM task of **each** partition (it forwards the events of its caller only); one trusted task for the privileged latch. May preempt and be preempted by the ShM services: the latch is written with single word accesses | 10 … 100 ms |
+| `ShM_Tc3xx_CheckIsolation` | any task. Checks the shared areas and the private objects of the stack (module states, endpoint contexts) for every configured task and ISR | after `StartOS`, then e.g. 100 ms … 1 s |
 
 ## 9 Assumptions of use of this port
 
@@ -367,7 +377,7 @@ in the HSM (secure storage or monotonic counter of the HSM firmware) and return 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
 - Test cases TC-24 … TC-36 against mocks of Os, Csm, Fee, PduR, Dem, IdsM and a simulation of PSW,
-  DSYNC, registers and address segments: 509 checks, all pass.
+  DSYNC, registers and address segments: 572 checks, all pass.
 - 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_FvM.c` and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
   as a 32-bit program in which, as on TriCore, `uint32` and `uint32_t` are different types.

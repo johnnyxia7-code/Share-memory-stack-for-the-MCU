@@ -27,14 +27,26 @@ ShM_ReturnType ShM_Integration_CheckAfterStartOs(void)
     return ShM_Tc3xx_CheckIsolation();
 }
 
-void ShM_Integration_Task_Safety_10ms(void)
+void ShM_Integration_Task_Safety_1ms(void)
 {
+    /* the application reads TORQUE_REQUEST and COM_COMMAND and writes
+     * VEHICLE_STATE and DIAG_EVENT here, in this task (AoU-04) */
     ShM_MainFunction();
+}
+
+void ShM_Integration_Task_Safety_Background(void)
+{
+    ShM_Tc3xx_DispatchEvents();
 }
 
 void ShM_Integration_Task_Ctrl_1ms(void)
 {
     ShM_MainFunction();
+}
+
+void ShM_Integration_Task_Ctrl_Background(void)
+{
+    ShM_Tc3xx_DispatchEvents();
 }
 
 void ShM_Integration_Task_Com_5ms(void)

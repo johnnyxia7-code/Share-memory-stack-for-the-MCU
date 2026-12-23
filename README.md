@@ -71,7 +71,7 @@ ctest --test-dir build --output-on-failure
 Options: `-DSHM_SANITIZE=ON` (ASan + UBSan), `-DSHM_COVERAGE=ON` (gcov, then
 `python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src`).
 
-Current results: 36 test cases, about 5250 checks, 99.7 % statement and 99.6 % branch coverage of
+Current results: 36 test cases, about 5490 checks, 99.7 % statement and 99.6 % branch coverage of
 the stack (the rest is one defensive check with a written rationale), 100 % statement and branch
 coverage of the TC3xx port and the adapters in their host variant, no compiler, sanitizer or
 clang-tidy finding. A 32-bit build (`-DCMAKE_C_FLAGS=-m32`, needs `gcc-multilib`) passes the same

@@ -91,7 +91,7 @@ typedef struct
     ShM_ChannelKindType      kind;
     ShM_SecLevelType         sec;
     uint32_t                 maxLen;          /**< payload capacity in bytes              */
-    uint32_t                 depth;           /**< state: 2, queue: number of slots       */
+    uint32_t                 depth;           /**< state: 2, queue: slots, a power of two */
     uint32_t                 timeoutTicks;    /**< 0: timeout supervision disabled        */
     uint32_t                 maxDeltaCounter; /**< state: tolerated gap, 0: unlimited     */
     uint32_t                 maxReadRetries;  /**< state: snapshot attempts (>= 1)        */

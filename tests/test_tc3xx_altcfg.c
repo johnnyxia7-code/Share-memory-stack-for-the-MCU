@@ -96,7 +96,20 @@ static void os_config(void)
                 Stub_Os_Grant(APP_OF[ch->writer], ch->readerArea.base,
                               ch->readerArea.words * 4U, ACCESS_R);
             }
+
+            /* private objects: writable for their owner only */
+            Stub_Os_Grant(reader, ch->readers[r].ctx, (uint32_t)sizeof(ShM_ReaderCtxType),
+                          ACCESS_RW);
         }
+
+        Stub_Os_Grant(APP_OF[ch->writer], ch->writerCtx, (uint32_t)sizeof(ShM_WriterCtxType),
+                      ACCESS_RW);
+    }
+
+    for (i = 0U; i < ShM_Config.numPartitions; i++)
+    {
+        Stub_Os_Grant(APP_OF[i], ShM_Config.partitions[i].state,
+                      (uint32_t)sizeof(ShM_PartitionStateType), ACCESS_RW);
     }
 }
 
@@ -123,6 +136,11 @@ static void test_alternative_configuration(void)
     Stub_Os_Grant(OsApp_Ctrl, diag->base, diag->words * 4U, ACCESS_R);
     CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_OK);
     CHECK(!ShM_Tc3xx_TakeEvent(&Latch_Safety, SHM_EVT_MEMPROT, &channel));
+
+    /* the same holds for a private object: reading it is no finding ... */
+    Stub_Os_Grant(OsApp_Ctrl, ShM_Config.channels[SHM_CH_DIAG_EVENT].writerCtx,
+                  (uint32_t)sizeof(ShM_WriterCtxType), ACCESS_R);
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_OK);
 
     /* ... but never write it */
     Stub_Os_Grant(OsApp_Ctrl, diag->base, diag->words * 4U, ACCESS_W);

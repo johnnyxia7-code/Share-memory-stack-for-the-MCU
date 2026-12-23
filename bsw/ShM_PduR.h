@@ -29,9 +29,15 @@
 #include "ComStack_Types.h"
 #include "ShM_Types.h"
 
-/** Marks a transmitted PDU whose confirmation is outstanding. */
-#define SHM_PDUR_TX_CONFIRM_PENDING ((uint8)0xA5U)
-#define SHM_PDUR_TX_IDLE            ((uint8)0x00U)
+/** Outstanding transmit confirmations of one PDU = accepted - confirmed
+ *  (modulo 2^16). Two free running counters with one writer each:
+ *  ShM_Transmit() counts the accepted PDUs, ShM_PduR_MainFunctionTx() the
+ *  confirmations it has issued, so the two services may preempt each other. */
+typedef struct
+{
+    uint16 accepted;
+    uint16 confirmed;
+} ShM_PduR_TxStateType;
 
 /** One PDU the PduR transmits through ShM. Index = TxPduId of ShM_Transmit. */
 typedef struct
@@ -40,7 +46,8 @@ typedef struct
     ShM_PartitionIdType partition;      /**< partition in which the PduR calls us     */
     PduIdType           confirmationId; /**< id for PduR_ShMTxConfirmation            */
     boolean             txConfirmation; /**< TRUE: confirm after a successful write   */
-    uint8              *state;          /**< private RAM of the partition, 1 byte     */
+    ShM_PduR_TxStateType *state;        /**< private RAM of the partition; NULL_PTR
+                                             without confirmation                     */
 } ShM_PduR_TxPduCfgType;
 
 /** One PDU received from ShM and indicated to the PduR. */
@@ -81,7 +88,8 @@ void ShM_PduR_MainFunctionRx(void);
 
 /**
  * @brief  Issues the outstanding transmit confirmations of the calling
- *         partition.
+ *         partition: one for every PDU ShM_Transmit() accepted since the
+ *         last call.
  */
 void ShM_PduR_MainFunctionTx(void);
 

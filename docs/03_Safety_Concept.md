@@ -71,12 +71,12 @@ per partition (latched `FAULT`).
 | SM-04 | Data id of the channel inside CRC (and MAC) | `ShM_Proto_Verify` | masquerade, wrong area, wrong configuration pointer | reject |
 | SM-05 | 64-bit sequence counter (24-bit epoch + 40-bit number), per reader reference | `ShM_Prv_CheckCounter` | repetition, loss, reordering, stale data from before a reset | reject, event |
 | SM-06 | Logical program-flow signature over the verification steps | `ShM_Proto_Verify` | skipped verification step | latched FAULT |
-| SM-07 | Reception timeout per reader endpoint, wrap-safe | `ShM_Prv_Supervise` | delay, loss, dead or blocked writer, persistent `BUSY` | state `TIMEOUT`, event |
+| SM-07 | Reception timeout per reader endpoint, wrap-safe; a detected timeout is held until the next accepted message | `ShM_Prv_Supervise` | delay, loss, dead or blocked writer, persistent `BUSY` | state `TIMEOUT`, event |
 | SM-08 | Complete configuration rule check before first use; defined initial state of all memory | `ShM_CfgChk_Validate`, `ShM_Init` | systematic configuration faults, overlapping areas | start refused |
 | SM-09 | CRC signature over all configuration parameters, cyclic | `ShM_CfgChk_Signature`, `ShM_MainFunction` | corruption of configuration data | latched FAULT |
 | SM-10 | Cyclic read-back of the effective memory protection | `ShM_MainFunction`, port | MPU register upset, wrong OS configuration | event |
 | SM-11 | Guard words at both ends of every area; scrubbing of published indices from the private copy | `ShM_Prv_MainWriter`, `ShM_Prv_MainReader` | overflow from a neighbour, corruption of a control word | event, repair |
-| SM-12 | Redundant inverse storage of private variables; state and result codes with Hamming distance ≥ 12 | `ShM_Red32/64`, `ShM_Types.h` | bit flips in private RAM, register or flag upsets | latched FAULT |
+| SM-12 | Redundant inverse storage of private variables; state and result codes with Hamming distance ≥ 12; message number and ring position of a queue endpoint checked against each other | `ShM_Red32/64`, `ShM_Types.h`, `ShM_Prv_QueueSync` | bit flips in private RAM, register or flag upsets, service terminated between two updates | latched FAULT; a difference of one step is completed and reported |
 | SM-13 | Single fetch and range check of every shared control value; addresses derived from private data only | `ShM_Chan` | out-of-bounds access caused by shared memory content | `SHM_E_PROTOCOL`, event |
 | SM-14 | Fail-silent output: buffer erased and length 0 on every rejection; per-partition FAULT state | `ShM_Prv_Accept`, `ShM_Prv_EnterFault` | use of unverified data | no data |
 
@@ -135,7 +135,7 @@ Effect is stated without the mechanism; "Residual" with it.
 | 5 | Head (queue) | too large | unwritten or old slots read | SM-13 if > depth; else SM-03 / SM-05 per slot | none |
 | 6 | Tail (queue) | implausible | writer overwrites unread slots | SM-13 → `SHM_E_PROTOCOL` / `SHM_E_FULL`; SM-11 repairs | messages not sent, signalled |
 | 7 | Sequence lock | stuck at odd | reader waits forever | bounded retry → `SHM_E_BUSY`; SM-07 | none |
-| 8 | Writer partition | stops or is terminated inside a write | half written value read | published slot untouched; SM-07 | none |
+| 8 | Writer partition | stops or is terminated inside a write | half written value read; queue: message number and ring position one step apart | published slot untouched; SM-07; queue: SM-12 completes the step at the next service | none |
 | 9 | Writer partition | writes much too often | reader never gets a snapshot | bounded retry; SM-07; queue: `SHM_E_FULL` | channel unavailable, signalled |
 | 10 | Reader partition (queue) | stops | writer blocked | writer returns `SHM_E_FULL` at once | messages not sent, signalled |
 | 11 | Writer context | counter or index corrupted | counter jumps, wrong slot written | SM-12 → FAULT | none |

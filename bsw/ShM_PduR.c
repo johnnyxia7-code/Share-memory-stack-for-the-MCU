@@ -24,7 +24,7 @@ Std_ReturnType ShM_Transmit(PduIdType TxPduId, const PduInfoType *PduInfoPtr)
         {
             if (pdu->txConfirmation == TRUE)
             {
-                *pdu->state = SHM_PDUR_TX_CONFIRM_PENDING;
+                pdu->state->accepted++;
             }
 
             ret = E_OK;
@@ -81,11 +81,18 @@ void ShM_PduR_MainFunctionTx(void)
     {
         const ShM_PduR_TxPduCfgType *pdu = &cfg->txPdus[i];
 
-        if ((pdu->partition == caller) && (pdu->txConfirmation == TRUE) &&
-            (*pdu->state == SHM_PDUR_TX_CONFIRM_PENDING))
+        if ((pdu->partition == caller) && (pdu->txConfirmation == TRUE))
         {
-            *pdu->state = SHM_PDUR_TX_IDLE;
-            PduR_ShMTxConfirmation(pdu->confirmationId, E_OK);
+            /* one snapshot: PDUs accepted from now on are confirmed in the
+             * next call; bounded by the range of the counter */
+            uint16 pending = (uint16)(pdu->state->accepted - pdu->state->confirmed);
+
+            while (pending > 0U)
+            {
+                pdu->state->confirmed++;
+                pending--;
+                PduR_ShMTxConfirmation(pdu->confirmationId, E_OK);
+            }
         }
     }
 }

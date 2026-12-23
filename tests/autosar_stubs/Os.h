@@ -41,6 +41,8 @@ AccessType CheckISRMemoryAccess(ISRType ISRID, MemoryStartAddressType Address,
 #define Task_Com_5ms            ((TaskType)3U)
 #define Task_Com_Background     ((TaskType)4U)
 #define Task_Bsw_10ms           ((TaskType)5U)
+#define Task_Safety_Background  ((TaskType)6U)
+#define Task_Ctrl_Background    ((TaskType)7U)
 
 #define Isr_Com_Gateway         ((ISRType)0U)
 

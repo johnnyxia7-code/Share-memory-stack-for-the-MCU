@@ -103,10 +103,11 @@ reported once per transition into the timeout state.
 - Writer and readers are valid partition ids; a reader is not the writer; no partition reads a
   channel twice; 1 … 8 readers on a state channel, exactly 1 on a queue.
 - State channel: `depth` = 2, `maxReadRetries` 1 … 16, no reader area.
-- Queue channel: `depth` 1 … 1024, reader area present.
+- Queue channel: `depth` 1 … 1024 and a power of two, reader area present.
 - Every area: non-NULL, word aligned, exactly the size required by the channel, address range does
   not wrap.
 - No two areas overlap. No two endpoints share a context object.
+- No module state object and no endpoint context overlaps a shared area.
 
 If a rule is violated `ShM_Init` returns `SHM_E_CONFIG`, touches no shared memory and leaves all
 partitions in `SHM_STATE_UNINIT`.
@@ -134,9 +135,9 @@ as errors with GCC and Clang.
 
 | ID | Rule | Where | Justification |
 |---|---|---|---|
-| DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 8 places; `ShM_Port_Tc3xx.c`, 2 places (alignment and address segment of an area, address argument of the OS service) | Address ranges of areas must be compared for overlap and included in the configuration signature. The integer is never converted back to a pointer. |
+| DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 12 places (address ranges of the areas and of the private objects, signature); `ShM_Port_Tc3xx.c`, 2 places (alignment and address segment of an area, address argument of the OS service) | Address ranges of areas must be compared for overlap and included in the configuration signature. The integer is never converted back to a pointer. |
 | DEV-02 | 1.3: a data race is undefined behaviour in C11 | `ShM_Proto_LoadHeader`, `ShM_Proto_LoadPayload`, `ShM_Proto_StoreSlot` | A reader may copy a slot through `volatile` lvalues while the writer core modifies it. This is inherent to a sequence lock. The copy is discarded unless index and lock are unchanged afterwards and is additionally CRC checked; no decision is taken on the data before that. Requires AoU-10. |
-| DEV-03 | 11.8 as reported by cppcheck, 16 places | `ShM.c`, `ShM_Chan.c`, `ShM_Port_Tc3xx.c`, `ShM_PduR.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
+| DEV-03 | 11.8 as reported by cppcheck, 21 places | `ShM.c`, `ShM_Chan.c`, `ShM_Port_Tc3xx.c`, `ShM_PduR.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
 | DEV-04 | 2.5 (advisory): unused macro, 19 places | `ShM.h` version macros, `SHM_EVT_COUNT`, symbolic names of PDUs, memory mapping keywords | Part of the public interface for users of the stack, or consumed by `ShM_MemMap.h`. |
 | DEV-05 | 20.1 (advisory), 20.5 (advisory): `#include` after code, `#undef` | every use of `ShM_MemMap.h` in `bsw/` and `config/example_tc3xx/` | AUTOSAR memory mapping mechanism. The header contains only section pragmas. |
 | DEV-06 | 8.7 (advisory): external linkage, used in one translation unit | `ShM_Tc3xx_TakeEvent` | Service for the integrator. |

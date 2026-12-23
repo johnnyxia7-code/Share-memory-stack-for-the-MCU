@@ -14,9 +14,9 @@ import sys
 
 # rule -> (max findings, justification)
 BASELINE = {
-    "misra-c2012-11.4": (10, "DEV-01 pointer to uintptr_t in ShM_CfgChk.c (8) and "
+    "misra-c2012-11.4": (14, "DEV-01 pointer to uintptr_t in ShM_CfgChk.c (12) and "
                              "ShM_Port_Tc3xx.c (2)"),
-    "misra-c2012-11.8": (16, "DEV-03 false positive: no cast, non-const member "
+    "misra-c2012-11.8": (21, "DEV-03 false positive: no cast, non-const member "
                              "of a const structure"),
     "misra-c2012-2.5": (19, "DEV-04 macros of the public interface and of the "
                             "memory mapping, unused inside the analysed files"),

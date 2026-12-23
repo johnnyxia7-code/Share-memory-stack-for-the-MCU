@@ -183,9 +183,50 @@ static ShM_ReturnType ShM_Prv_Enter(ShM_PartitionIdType *partition)
     return ret;
 }
 
-static bool ShM_Prv_WriterCtxOk(const ShM_ChannelCfgType *ch)
+/* Queue channel: message number and ring position advance in lock step, the
+ * ring position is the message number modulo 2^32. They are committed one
+ * after the other, so a service that is terminated in between (e.g. by the
+ * timing protection of the OS) leaves them exactly one step apart. The value
+ * that is committed first is authoritative and the other one is brought in
+ * line with it:
+ *   writer (counter first): the slot is stored and numbered, so the position
+ *                           is advanced and the message is not lost;
+ *   reader (index first):   the slot is consumed, so its number is counted.
+ * Any other difference cannot result from one interrupted service.
+ * @pre    redundancy of both variables verified by the caller
+ * @return false if the pair is inconsistent beyond repair */
+static bool ShM_Prv_QueueSync(ShM_ChannelIdType channel, ShM_Red64Type *counter,
+                              ShM_Red32Type *index, bool counterFirst)
 {
-    const ShM_WriterCtxType *ctx = ch->writerCtx;
+    const uint32_t number = (uint32_t)(counter->v & 0xFFFFFFFFULL);
+    bool ok = true;
+
+    if (index->v != number)
+    {
+        if (counterFirst && ((index->v + 1U) == number))
+        {
+            ShM_Red32_Set(index, number);
+            ShM_Port_ReportEvent(channel, SHM_EVT_CTRL_SCRUB);
+        }
+        else if ((!counterFirst) && ((number + 1U) == index->v))
+        {
+            ShM_Red64_Set(counter, counter->v + 1U);
+            ShM_Port_ReportEvent(channel, SHM_EVT_CTRL_SCRUB);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+/* Verifies the private variables of the writer endpoint (SM-12) and, for a
+ * queue, re-synchronises ring position and message number. */
+static bool ShM_Prv_WriterCtxOk(ShM_ChannelIdType channel, const ShM_ChannelCfgType *ch)
+{
+    ShM_WriterCtxType *ctx = ch->writerCtx;
     bool ok = (ShM_Red64_Ok(&ctx->counter) && ShM_Red32_Ok(&ctx->index));
 
     if (ok)
@@ -197,12 +238,19 @@ static bool ShM_Prv_WriterCtxOk(const ShM_ChannelCfgType *ch)
         {
             ok = ok && (ctx->index.v < SHM_STATE_SLOTS);
         }
+        else
+        {
+            ok = ok && ShM_Prv_QueueSync(channel, &ctx->counter, &ctx->index, true);
+        }
     }
 
     return ok;
 }
 
-static bool ShM_Prv_ReaderCtxOk(const ShM_ReaderCtxType *ctx)
+/* Verifies the private variables of a reader endpoint (SM-12) and, for a
+ * queue, re-synchronises ring position and message number. */
+static bool ShM_Prv_ReaderCtxOk(ShM_ChannelIdType channel, const ShM_ChannelCfgType *ch,
+                                ShM_ReaderCtxType *ctx)
 {
     bool ok = (ShM_Red64_Ok(&ctx->counter) && ShM_Red32_Ok(&ctx->index) &&
                ShM_Red32_Ok(&ctx->lastRxTick) && ShM_Red32_Ok(&ctx->state));
@@ -211,6 +259,11 @@ static bool ShM_Prv_ReaderCtxOk(const ShM_ReaderCtxType *ctx)
     {
         ok = ((ctx->state.v == SHM_CH_NO_DATA) || (ctx->state.v == SHM_CH_VALID) ||
               (ctx->state.v == SHM_CH_TIMEOUT) || (ctx->state.v == SHM_CH_ERROR));
+
+        if (ch->kind == SHM_KIND_QUEUE)
+        {
+            ok = ok && ShM_Prv_QueueSync(channel, &ctx->counter, &ctx->index, false);
+        }
     }
 
     return ok;
@@ -244,11 +297,18 @@ static bool ShM_Prv_Supervise(ShM_ChannelIdType channel, const ShM_ChannelCfgTyp
     if (ch->timeoutTicks != 0U)
     {
         /* modular arithmetic: correct across the wrap of the tick counter */
-        const uint32_t age = ShM_Port_GetTick() - ctx->lastRxTick.v;
+        const uint32_t now = ShM_Port_GetTick();
+        const uint32_t age = now - ctx->lastRxTick.v;
 
-        if (age > ch->timeoutTicks)
+        /* A timeout lasts until the next accepted reception. The age of a
+         * silent channel would otherwise wrap after 2^32 ticks and fall below
+         * the limit again. */
+        if ((ctx->state.v == SHM_CH_TIMEOUT) || (age > ch->timeoutTicks))
         {
             timedOut = true;
+            /* keep the reference just beyond the limit, so that the age cannot
+             * wrap either while the state is changed by rejected messages */
+            ShM_Red32_Set(&ctx->lastRxTick, (now - ch->timeoutTicks) - 1U);
 
             if (ctx->state.v != SHM_CH_TIMEOUT)
             {
@@ -512,7 +572,7 @@ ShM_ReturnType ShM_Write(ShM_ChannelIdType channel, const uint8_t *data, uint32_
             {
                 ret = SHM_E_PARAM;
             }
-            else if (!ShM_Prv_WriterCtxOk(ch))
+            else if (!ShM_Prv_WriterCtxOk(channel, ch))
             {
                 ShM_Prv_EnterFault(partition, channel);
                 ret = SHM_E_FAULT;
@@ -571,7 +631,7 @@ ShM_ReturnType ShM_Read(ShM_ChannelIdType channel, uint8_t *buffer, uint32_t buf
             {
                 ret = SHM_E_PARAM;
             }
-            else if (!ShM_Prv_ReaderCtxOk(reader->ctx))
+            else if (!ShM_Prv_ReaderCtxOk(channel, ch, reader->ctx))
             {
                 ShM_Prv_EnterFault(partition, channel);
                 ret = SHM_E_FAULT;
@@ -624,15 +684,15 @@ ShM_ReturnType ShM_GetChannelState(ShM_ChannelIdType channel, ShM_ChannelStateTy
         }
         else
         {
-            const ShM_ReaderCfgType *reader =
-                ShM_Prv_FindReader(&ShM_Config.channels[channel], partition);
+            const ShM_ChannelCfgType *ch = &ShM_Config.channels[channel];
+            const ShM_ReaderCfgType *reader = ShM_Prv_FindReader(ch, partition);
 
             if (reader == NULL)
             {
                 ret = SHM_E_ACCESS;
                 ShM_Port_ReportEvent(channel, SHM_EVT_ACCESS_VIOLATION);
             }
-            else if (!ShM_Prv_ReaderCtxOk(reader->ctx))
+            else if (!ShM_Prv_ReaderCtxOk(channel, ch, reader->ctx))
             {
                 ShM_Prv_EnterFault(partition, channel);
                 ret = SHM_E_FAULT;
@@ -670,7 +730,7 @@ ShM_StateType ShM_GetState(void)
 static void ShM_Prv_MainWriter(ShM_PartitionIdType partition, ShM_ChannelIdType channel,
                                const ShM_ChannelCfgType *ch)
 {
-    if (!ShM_Prv_WriterCtxOk(ch))
+    if (!ShM_Prv_WriterCtxOk(channel, ch))
     {
         ShM_Prv_EnterFault(partition, channel);
     }
@@ -696,7 +756,7 @@ static void ShM_Prv_MainWriter(ShM_PartitionIdType partition, ShM_ChannelIdType 
 static void ShM_Prv_MainReader(ShM_PartitionIdType partition, ShM_ChannelIdType channel,
                                const ShM_ChannelCfgType *ch, ShM_ReaderCtxType *ctx)
 {
-    if (!ShM_Prv_ReaderCtxOk(ctx))
+    if (!ShM_Prv_ReaderCtxOk(channel, ch, ctx))
     {
         ShM_Prv_EnterFault(partition, channel);
     }

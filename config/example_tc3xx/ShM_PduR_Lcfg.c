@@ -17,7 +17,7 @@
 
 #define SHM_START_SEC_PRIVATE_COM
 #include "ShM_MemMap.h"
-static uint8 ShM_PduR_TxState_ComCommand;
+static ShM_PduR_TxStateType ShM_PduR_TxState_ComCommand;
 static uint8 ShM_PduR_RxBuffer_DiagEvent[SHM_LEN_DIAG_EVENT];
 static uint8 ShM_PduR_RxBuffer_VehicleState[SHM_LEN_VEHICLE_STATE];
 #define SHM_STOP_SEC
