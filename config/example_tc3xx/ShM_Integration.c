@@ -36,6 +36,9 @@ void ShM_Integration_Task_Safety_1ms(void)
 
 void ShM_Integration_Task_Safety_Background(void)
 {
+    /* the MPU registers as this partition sees them; a deviation is
+     * latched and forwarded below */
+    (void)ShM_Tc3xx_CheckMpu();
     ShM_Tc3xx_DispatchEvents();
 }
 
@@ -46,6 +49,9 @@ void ShM_Integration_Task_Ctrl_1ms(void)
 
 void ShM_Integration_Task_Ctrl_Background(void)
 {
+    /* the MPU registers as this partition sees them; a deviation is
+     * latched and forwarded below */
+    (void)ShM_Tc3xx_CheckMpu();
     ShM_Tc3xx_DispatchEvents();
 }
 
@@ -58,6 +64,9 @@ void ShM_Integration_Task_Com_5ms(void)
 
 void ShM_Integration_Task_Com_Background(void)
 {
+    /* the MPU registers as this partition sees them; a deviation is
+     * latched and forwarded below */
+    (void)ShM_Tc3xx_CheckMpu();
     ShM_Tc3xx_DispatchEvents();
 }
 

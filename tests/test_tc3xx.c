@@ -12,6 +12,7 @@
 #include "ShM_Port.h"
 #include "ShM_Lcfg.h"
 #include "ShM_Tc3xx.h"
+#include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
 #include "ShM_FvM_Prv.h"
 #include "ShM_PduR.h"
@@ -20,6 +21,7 @@
 #include "ShM_Cmac.h"
 #include "PduR_ShM.h"
 #include "Stubs.h"
+#include "tc3xx_mpu_model.h"
 #include "test_util.h"
 
 #define BUF_SIZE            (128U)
@@ -58,18 +60,21 @@ static ShM_Tc3xx_EventLatchType *latch(ShM_PartitionIdType partition)
 static void as(ShM_PartitionIdType partition)
 {
     Stub_Os_SetContext(APP_OF[partition], false);
+    MpuModel_Enter(partition);
 }
 
 /* start-up code before StartOS */
 static void as_startup(void)
 {
     Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    Stub_Hw_SetProtectionSet(0U);
 }
 
 /* task of the trusted OS-Application of the basic software */
 static void as_bsw(void)
 {
     Stub_Os_SetContext(OsApp_Bsw, true);
+    Stub_Hw_SetProtectionSet(0U);
 }
 
 static void fill(uint8_t *data, uint32_t length, uint8_t seed)
@@ -149,6 +154,9 @@ static void os_config(void)
         grant_private((ShM_PartitionIdType)i, ShM_Config.partitions[i].state,
                       (uint32_t)sizeof(ShM_PartitionStateType));
     }
+
+    /* and the memory protection registers of the core to match */
+    MpuModel_Program();
 }
 
 static void fee_record(uint8_t *record, uint32_t trip)
@@ -238,6 +246,14 @@ static bool took(ShM_Tc3xx_EventLatchType *from, ShM_EventType event, ShM_Channe
     const bool occurred = ShM_Tc3xx_TakeEvent(from, event, &channel);
 
     return occurred && (channel == expected);
+}
+
+/* The event occurred, for whatever channel; nothing else is left over. */
+static bool took_any(ShM_Tc3xx_EventLatchType *from, ShM_EventType event)
+{
+    ShM_ChannelIdType channel = 0U;
+
+    return ShM_Tc3xx_TakeEvent(from, event, &channel);
 }
 
 static uint32_t pending_total(const ShM_Tc3xx_EventLatchType *from)
@@ -1480,6 +1496,342 @@ static void test_system_restart_replay(void)
     CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Memory protection registers of the core                                   */
+/* ------------------------------------------------------------------------- */
+static uint32_t csfr(uint32_t offset)
+{
+    return Stub_Hw_GetCsfr(offset);
+}
+
+/* read / write enable of the protection set of a partition */
+static uint32_t dpre(ShM_PartitionIdType partition)
+{
+    return SHM_TC3XX_CSFR_DPRE(MpuModel_SetOf(partition));
+}
+
+static uint32_t dpwe(ShM_PartitionIdType partition)
+{
+    return SHM_TC3XX_CSFR_DPWE(MpuModel_SetOf(partition));
+}
+
+static uint32_t bit_of(const volatile void *object)
+{
+    return 1U << MpuModel_RangeOf(object);
+}
+
+/* An additional range over @p size bytes at offset @p offset of @p object. */
+static uint32_t spare_range(const volatile void *object, uint32_t offset, uint32_t size)
+{
+    const uint32_t range = MpuModel_NumRanges();
+    const uint32_t start = ShM_HwSim_Address(object) + offset;
+
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_L(range), start);
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_U(range), start + size);
+
+    return 1U << range;
+}
+
+/* CheckMpu of @p partition reports a deviation for @p channel. */
+static bool mpu_fault(ShM_PartitionIdType partition, ShM_ChannelIdType channel)
+{
+    bool found;
+
+    as(partition);
+    found = (ShM_Tc3xx_CheckMpu() == SHM_E_FAULT) &&
+            took(latch(partition), SHM_EVT_MEMPROT, channel) && (pending_all() == 0U);
+    os_config();
+
+    return found;
+}
+
+static void test_mpu_registers(void)
+{
+    const ShM_AreaType *vehicle = &cfg(SHM_CH_VEHICLE_STATE)->writerArea;
+    /* the bounds of a range have steps of 8 bytes */
+    const uint32_t size = ((vehicle->words * 4U) + 7U) & ~7U;
+    uint32_t osChecks;
+    uint32_t reads;
+    uint32_t spare;
+    uint32_t p;
+
+    setup();
+
+    /* every partition: the registers of its own context match the
+     * configuration; the core registers are read, the OS is not asked */
+    CHECK(MpuModel_NumRanges() < SHM_TC3XX_DPR_COUNT);
+
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        as((ShM_PartitionIdType)p);
+        osChecks = Stub_Os_MemoryCheckCount();
+        reads = Stub_Hw_CsfrReadCount();
+        CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+        CHECK_EQ(Stub_Os_MemoryCheckCount(), osChecks);
+        CHECK(Stub_Hw_CsfrReadCount() > reads);
+    }
+
+    CHECK_EQ(pending_all(), 0U);
+
+    /* only the ranges that the active set enables are read:
+     * SYSCON, DPRE, DPWE and two bounds per enabled range */
+    as(SHM_PARTITION_CTRL);
+    reads = Stub_Hw_CsfrReadCount();
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    CHECK_EQ(Stub_Hw_CsfrReadCount() - reads, 3U + (2U * 3U));
+
+    /* an area that two adjacent ranges cover together is covered */
+    spare = spare_range(vehicle->base, 16U, size - 16U);
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_U(MpuModel_RangeOf(vehicle->base)),
+                    ShM_HwSim_Address(vehicle->base) + 16U);
+
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        Stub_Hw_SetCsfr(dpre((ShM_PartitionIdType)p), csfr(dpre((ShM_PartitionIdType)p)) | spare);
+    }
+
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_SAFETY), csfr(dpwe(SHM_PARTITION_SAFETY)) | spare);
+
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        as((ShM_PartitionIdType)p);
+        CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    }
+
+    /* ... in whatever order the ranges are numbered */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_L(MpuModel_RangeOf(vehicle->base)),
+                    ShM_HwSim_Address(vehicle->base) + 16U);
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_U(MpuModel_RangeOf(vehicle->base)),
+                    ShM_HwSim_Address(vehicle->base) + size);
+    (void)spare_range(vehicle->base, 0U, 16U);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    os_config();
+
+    /* a range whose bounds are reversed allows nothing: no finding */
+    spare = spare_range(vehicle->base, 16U, 0U);
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_U(MpuModel_NumRanges()),
+                    ShM_HwSim_Address(vehicle->base) + 8U);
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_CTRL), csfr(dpwe(SHM_PARTITION_CTRL)) | spare);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    os_config();
+
+    /* what another protection set allows is not the caller's business */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPWE(5U), SHM_TC3XX_DPR_ENABLE_MASK);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+
+    /* protection sets 4 and 5 have their enable registers elsewhere */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPRE(4U), csfr(dpre(SHM_PARTITION_CTRL)));
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPWE(4U), csfr(dpwe(SHM_PARTITION_CTRL)));
+    Stub_Hw_SetProtectionSet(4U);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    Stub_Hw_SetProtectionSet(5U);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK(took_any(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT));
+    os_config();
+
+    /* a caller that is no partition has no setting to check */
+    Stub_Os_SetContext(OsApp_Bsw, false);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_ACCESS);
+    CHECK_EQ(pending_all(), 0U);
+}
+
+static void test_mpu_register_faults(void)
+{
+    const ShM_ChannelCfgType *vehicle = cfg(SHM_CH_VEHICLE_STATE);
+    const ShM_ChannelCfgType *torque = cfg(SHM_CH_TORQUE_REQUEST);
+    const ShM_ChannelCfgType *diag = cfg(SHM_CH_DIAG_EVENT);
+    const ShM_ChannelCfgType *command = cfg(SHM_CH_COM_COMMAND);
+    uint32_t spare;
+
+    setup();
+
+    /* --- the protection as a whole ------------------------------------------ */
+    /* memory protection switched off */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_SYSCON, 0U);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK(took_any(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT));
+    os_config();
+
+    /* a protection set that does not exist */
+    Stub_Hw_SetProtectionSet(6U);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK(took_any(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT));
+
+    /* the partition runs in supervisor mode: it could reprogram the MPU */
+    as(SHM_PARTITION_SAFETY);
+    Stub_Os_SetContext(OsApp_Safety, true);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK(took(ShM_Tc3xx_Config.privilegedLatch, SHM_EVT_MEMPROT, SHM_CHANNEL_NONE));
+    CHECK_EQ(pending_all(), 0U);
+
+    /* --- shared areas ------------------------------------------------------- */
+    /* a reader can write the area it reads */
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_CTRL),
+                    csfr(dpwe(SHM_PARTITION_CTRL)) | bit_of(vehicle->writerArea.base));
+    CHECK(mpu_fault(SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE));
+
+    /* ... or only one word of it */
+    spare = spare_range(vehicle->writerArea.base, 24U, 8U);
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_COM), csfr(dpwe(SHM_PARTITION_COM)) | spare);
+    CHECK(mpu_fault(SHM_PARTITION_COM, SHM_CH_VEHICLE_STATE));
+
+    /* a reader cannot read the area */
+    Stub_Hw_SetCsfr(dpre(SHM_PARTITION_SAFETY),
+                    csfr(dpre(SHM_PARTITION_SAFETY)) & ~bit_of(torque->writerArea.base));
+    CHECK(mpu_fault(SHM_PARTITION_SAFETY, SHM_CH_TORQUE_REQUEST));
+
+    /* the range of an area ends 8 bytes early: its owner cannot write the end */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_U(MpuModel_RangeOf(torque->writerArea.base)),
+                    csfr(SHM_TC3XX_CSFR_DPR_U(MpuModel_RangeOf(torque->writerArea.base))) - 8U);
+    CHECK(mpu_fault(SHM_PARTITION_CTRL, SHM_CH_TORQUE_REQUEST));
+
+    /* ... or begins 8 bytes late */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_L(MpuModel_RangeOf(torque->writerArea.base)),
+                    csfr(SHM_TC3XX_CSFR_DPR_L(MpuModel_RangeOf(torque->writerArea.base))) + 8U);
+    CHECK(mpu_fault(SHM_PARTITION_CTRL, SHM_CH_TORQUE_REQUEST));
+
+    /* the owner of an area cannot write it */
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_SAFETY),
+                    csfr(dpwe(SHM_PARTITION_SAFETY)) & ~bit_of(diag->writerArea.base));
+    CHECK(mpu_fault(SHM_PARTITION_SAFETY, SHM_CH_COM_COMMAND));
+
+    /* the acknowledge area of a queue: its writer must not write it */
+    spare = spare_range(command->readerArea.base, 0U, 8U);
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_COM), csfr(dpwe(SHM_PARTITION_COM)) | spare);
+    CHECK(mpu_fault(SHM_PARTITION_COM, SHM_CH_COM_COMMAND));
+
+    /* a partition without relation to a channel can write its area ... */
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_CTRL),
+                    csfr(dpwe(SHM_PARTITION_CTRL)) | bit_of(command->writerArea.base));
+    CHECK(mpu_fault(SHM_PARTITION_CTRL, SHM_CH_COM_COMMAND));
+
+    /* ... or read it (read isolation is configured) */
+    spare = spare_range(diag->writerArea.base, 0U, 8U);
+    Stub_Hw_SetCsfr(dpre(SHM_PARTITION_CTRL), csfr(dpre(SHM_PARTITION_CTRL)) | spare);
+    CHECK(mpu_fault(SHM_PARTITION_CTRL, SHM_CH_DIAG_EVENT));
+
+    /* --- private objects ---------------------------------------------------- */
+    /* the module state of another partition can be written */
+    spare = spare_range(ShM_Config.partitions[SHM_PARTITION_SAFETY].state, 0U, 8U);
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_COM), csfr(dpwe(SHM_PARTITION_COM)) | spare);
+    CHECK(mpu_fault(SHM_PARTITION_COM, SHM_CHANNEL_NONE));
+
+    /* the own module state cannot be written */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPR_L(MpuModel_RangeOf(ShM_Config.partitions[SHM_PARTITION_CTRL].state)),
+                    ShM_HwSim_Address(ShM_Config.partitions[SHM_PARTITION_CTRL].state) + 8U);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK(took_any(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT));
+    os_config();
+
+    /* the untrusted writer of COM_COMMAND can write the context of its
+     * reader: the counters of the replay protection */
+    spare = spare_range(command->readers[0].ctx, 0U, 8U);
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_COM), csfr(dpwe(SHM_PARTITION_COM)) | spare);
+    CHECK(mpu_fault(SHM_PARTITION_COM, SHM_CH_COM_COMMAND));
+
+    /* a reader can write the context of the writer */
+    spare = spare_range(torque->writerCtx, 0U, 8U);
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_SAFETY), csfr(dpwe(SHM_PARTITION_SAFETY)) | spare);
+    CHECK(mpu_fault(SHM_PARTITION_SAFETY, SHM_CH_TORQUE_REQUEST));
+
+    /* reading a foreign private object is no finding */
+    spare = spare_range(torque->writerCtx, 0U, 8U);
+    Stub_Hw_SetCsfr(dpre(SHM_PARTITION_SAFETY), csfr(dpre(SHM_PARTITION_SAFETY)) | spare);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    os_config();
+
+    /* --- objects the check cannot judge ------------------------------------- */
+    /* an object at the very end of the address space */
+    Stub_Hw_MapObject(diag->writerArea.base, diag->writerArea.words * 4U, 0xFFFFFFF8U);
+    CHECK(mpu_fault(SHM_PARTITION_SAFETY, SHM_CH_DIAG_EVENT));
+
+    /* objects without address */
+    Stub_Hw_ClearObjects();
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK(took_any(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT));
+    os_config();
+
+    /* after every repair the check passes again */
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    CHECK_EQ(pending_all(), 0U);
+}
+
+static void test_mpu_registers_cyclic(void)
+{
+    const ShM_AreaType *vehicle = &cfg(SHM_CH_VEHICLE_STATE)->writerArea;
+    ShM_ChannelStateType state = 0U;
+    uint32_t memprot;
+    uint32_t reads;
+
+    setup();
+    memprot = Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection);
+    CHECK_EQ(ShM_Integration_CheckAfterStartOs(), SHM_E_OK);
+
+    /* the main function reads the registers for the areas of its partition */
+    as(SHM_PARTITION_CTRL);
+    reads = Stub_Hw_CsfrReadCount();
+    ShM_Integration_Task_Ctrl_1ms();
+    CHECK(Stub_Hw_CsfrReadCount() > reads);
+    CHECK_EQ(pending_all(), 0U);
+
+    /* nothing can be said about an area without size */
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_CTRL, vehicle->base, vehicle->words,
+                                    SHM_ACCESS_RO), SHM_E_OK);
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_CTRL, vehicle->base, 0U, SHM_ACCESS_RO),
+             SHM_E_FAULT);
+
+    /* A bit of the write enable register of CTRL flips: the tables of the OS
+     * are unchanged, only the registers show it. */
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_CTRL),
+                    csfr(dpwe(SHM_PARTITION_CTRL)) | bit_of(vehicle->base));
+    CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_OK);
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_CTRL, vehicle->base, vehicle->words,
+                                    SHM_ACCESS_RO), SHM_E_FAULT);
+
+    /* from another context the registers of CTRL cannot be seen: the port
+     * relies on the OS there */
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_CTRL, vehicle->base, vehicle->words,
+                                    SHM_ACCESS_RO), SHM_E_OK);
+    as_bsw();
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_CTRL, vehicle->base, vehicle->words,
+                                    SHM_ACCESS_RO), SHM_E_OK);
+
+    /* the cyclic functions of CTRL find it and report it */
+    as(SHM_PARTITION_CTRL);
+    ShM_Integration_Task_Ctrl_1ms();
+    CHECK(took(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT, SHM_CH_VEHICLE_STATE));
+    ShM_Integration_Task_Ctrl_Background();
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection), memprot + 1U);
+    CHECK_EQ(pending_all(), 0U);
+
+    /* the data path does not depend on it: the end-to-end checks still hold */
+    CHECK_EQ(ShM_GetChannelState(SHM_CH_VEHICLE_STATE, &state), SHM_E_OK);
+
+    /* the other partitions are not affected */
+    as(SHM_PARTITION_SAFETY);
+    ShM_Integration_Task_Safety_1ms();
+    ShM_Integration_Task_Safety_Background();
+    as(SHM_PARTITION_COM);
+    ShM_Integration_Task_Com_5ms();
+    ShM_Integration_Task_Com_Background();
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection), memprot + 1U);
+}
+
 int main(void)
 {
     RUN("TC-24", "IR-001 IR-002", test_port_identity);
@@ -1493,6 +1845,9 @@ int main(void)
     RUN("TC-32", "IR-015 IR-017", test_pdur_tx);
     RUN("TC-33", "IR-016", test_pdur_rx);
     RUN("TC-34", "IR-010 IR-012 IR-018", test_system_restart_replay);
+    RUN("TC-38", "IR-019", test_mpu_registers);
+    RUN("TC-39", "IR-019 IR-021", test_mpu_register_faults);
+    RUN("TC-40", "IR-020 SSR-013", test_mpu_registers_cyclic);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

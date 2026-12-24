@@ -37,6 +37,14 @@ void Stub_Hw_SetSegment(uint32_t segment);
 void Stub_Hw_SetSegmentOf(const volatile void *pointer, uint32_t segment);
 volatile uint32_t *Stub_Hw_Sfr(uint32_t address);
 uint32_t Stub_Hw_DsyncCount(void);
+/** Memory protection system: core register (offset as for MFCR), active
+ *  protection set in PSW.PRS, and the target address of an object. */
+void Stub_Hw_SetCsfr(uint32_t offset, uint32_t value);
+uint32_t Stub_Hw_GetCsfr(uint32_t offset);
+void Stub_Hw_SetProtectionSet(uint32_t set);
+void Stub_Hw_ClearObjects(void);
+void Stub_Hw_MapObject(const volatile void *object, uint32_t size, uint32_t address);
+uint32_t Stub_Hw_CsfrReadCount(void);
 
 /* --- Csm ------------------------------------------------------------------ */
 void Stub_Csm_SetJobKey(uint32 jobId, const uint8_t *key);

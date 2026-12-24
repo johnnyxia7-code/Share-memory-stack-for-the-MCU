@@ -15,6 +15,7 @@
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
 #include "Stubs.h"
+#include "tc3xx_mpu_model.h"
 #include "test_util.h"
 
 #define ACCESS_R    ((AccessType)0x01U)
@@ -39,11 +40,11 @@ static const TaskType Tasks_Ctrl[] = { Task_Ctrl_1ms };
 
 static const ShM_Tc3xx_PartitionCfgType Partitions[SHM_NUM_PARTITIONS] =
 {
-    { OsApp_Safety, Tasks_Safety, 1U, NULL, 0U, &Latch_Safety },
+    { OsApp_Safety, Tasks_Safety, 1U, NULL, 0U, &Latch_Safety, false },
     /* no event latch */
-    { OsApp_Ctrl, CTRL_TASKS, CTRL_NUM_TASKS, NULL, 0U, NULL },
+    { OsApp_Ctrl, CTRL_TASKS, CTRL_NUM_TASKS, NULL, 0U, NULL, true },
     /* served by an ISR only */
-    { OsApp_Com, NULL, 0U, Isrs_Com, 1U, &Latch_Com }
+    { OsApp_Com, NULL, 0U, Isrs_Com, 1U, &Latch_Com, false }
 };
 
 const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
@@ -157,6 +158,34 @@ static void test_alternative_configuration(void)
                                     SHM_ACCESS_RO), SHM_E_FAULT);
     Stub_Os_OverrideIsr(Isr_Com_Gateway, false, 0U);
 
+    /* memory protection registers: SAFETY is configured as a trusted
+     * OS-Application here, which the MPU does not confine. Nothing to
+     * compare, whatever the registers hold. */
+    MpuModel_Program();
+    MpuModel_Enter(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_ACCESS);
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_SYSCON, 0U);
+    CHECK_EQ(ShM_Port_MemProtVerify(SHM_PARTITION_SAFETY, diag->base, diag->words,
+                                    SHM_ACCESS_RW), SHM_E_OK);
+    MpuModel_Program();
+
+    /* CTRL is confined. Read isolation off: it may read the area of a channel
+     * it has no relation to ... */
+    Stub_Os_SetContext(OsApp_Ctrl, false);
+    MpuModel_Enter(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPRE(MpuModel_SetOf(SHM_PARTITION_CTRL)),
+                    Stub_Hw_GetCsfr(SHM_TC3XX_CSFR_DPRE(MpuModel_SetOf(SHM_PARTITION_CTRL))) |
+                    (1U << MpuModel_RangeOf(diag->base)));
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+
+    /* ... but never write it. CTRL has no latch: the result is the report. */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPWE(MpuModel_SetOf(SHM_PARTITION_CTRL)),
+                    Stub_Hw_GetCsfr(SHM_TC3XX_CSFR_DPWE(MpuModel_SetOf(SHM_PARTITION_CTRL))) |
+                    (1U << MpuModel_RangeOf(diag->base)));
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    Stub_Os_SetContext(OsApp_Safety, false);
+
     /* no job configured: no MAC, the crypto service is not called */
     Stub_Os_SetContext(OsApp_Ctrl, false);
     CHECK_EQ(ShM_Port_MacGenerate(SHM_KEY_TORQUE_REQUEST, header, sizeof(header), data,
@@ -200,7 +229,7 @@ static void test_unverifiable_partition(void)
 int main(void)
 {
 #if !defined(ALTCFG_UNVERIFIABLE)
-    RUN("TC-35", "IR-005 IR-008 IR-009", test_alternative_configuration);
+    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021", test_alternative_configuration);
 #else
     RUN("TC-36", "IR-007 IR-008", test_unverifiable_partition);
 #endif

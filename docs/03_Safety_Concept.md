@@ -74,7 +74,7 @@ per partition (latched `FAULT`).
 | SM-07 | Reception timeout per reader endpoint, wrap-safe; a detected timeout is held until the next accepted message | `ShM_Prv_Supervise` | delay, loss, dead or blocked writer, persistent `BUSY` | state `TIMEOUT`, event |
 | SM-08 | Complete configuration rule check before first use; defined initial state of all memory | `ShM_CfgChk_Validate`, `ShM_Init` | systematic configuration faults, overlapping areas | start refused |
 | SM-09 | CRC signature over all configuration parameters, cyclic | `ShM_CfgChk_Signature`, `ShM_MainFunction` | corruption of configuration data | latched FAULT |
-| SM-10 | Cyclic read-back of the effective memory protection | `ShM_MainFunction`, port | MPU register upset, wrong OS configuration | event |
+| SM-10 | Cyclic read-back of the effective memory protection. On TC3xx: the access rights the OS reports for every task and ISR, and the memory protection registers of the core as each partition sees them | `ShM_MainFunction`, port (`ShM_Tc3xx_CheckIsolation`, `ShM_Tc3xx_CheckMpu`) | MPU register upset, wrong OS or linker configuration, partition running in supervisor mode | event |
 | SM-11 | Guard words at both ends of every area; scrubbing of published indices from the private copy | `ShM_Prv_MainWriter`, `ShM_Prv_MainReader` | overflow from a neighbour, corruption of a control word | event, repair |
 | SM-12 | Redundant inverse storage of private variables; state and result codes with Hamming distance ≥ 12; message number and ring position of a queue endpoint checked against each other | `ShM_Red32/64`, `ShM_Types.h`, `ShM_Prv_QueueSync` | bit flips in private RAM, register or flag upsets, service terminated between two updates | latched FAULT; a difference of one step is completed and reported |
 | SM-13 | Single fetch and range check of every shared control value; addresses derived from private data only | `ShM_Chan` | out-of-bounds access caused by shared memory content | `SHM_E_PROTOCOL`, event |
@@ -179,7 +179,7 @@ Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 | Reader-owned tail | reader → writer | cascading | writer validates, never waits (chapter 5) |
 | Event sink | all partitions | cascading (blocking) | non-blocking port (AoU-11) |
 | MPU configuration | all partitions | cascading | SM-10 read-back, SM-11 guards, end-to-end checks independent of the MPU |
-| Same OS answers the identity and the access right queries | access control and its supervision | common cause | OS developed to ASIL D (AoU-T02); bus level protection registers read back independently of the OS; end-to-end checks |
+| Same OS answers the identity and the access right queries | access control and its supervision | common cause | OS developed to ASIL D (AoU-T02); MPU registers of the core and bus level protection registers read back independently of the OS; end-to-end checks |
 | Same data flash for both trip counter records | epoch | common cause | fail closed; availability only |
 
 ## 8 Mapping to ISO 26262-6

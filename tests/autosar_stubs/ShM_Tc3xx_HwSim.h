@@ -19,9 +19,16 @@ extern volatile uint32_t ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_WORDS];
 
 uint32_t ShM_HwSim_Segment(const volatile void *pointer);
 
+/* Core registers of the memory protection system (read with MFCR on the
+ * target) and the address an object has on the target. */
+uint32_t ShM_HwSim_ReadCsfr(uint32_t offset);
+uint32_t ShM_HwSim_Address(const volatile void *pointer);
+
 #define SHM_TC3XX_READ_PSW()    (ShM_HwSim_ReadPsw())
 #define SHM_TC3XX_DSYNC()       ShM_HwSim_Dsync()
 #define SHM_TC3XX_SFR(address)  (&ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_INDEX(address)])
 #define SHM_TC3XX_SEGMENT(ptr)  (ShM_HwSim_Segment(ptr))
+#define SHM_TC3XX_READ_CSFR(offset) (ShM_HwSim_ReadCsfr(offset))
+#define SHM_TC3XX_ADDRESS(ptr)  (ShM_HwSim_Address(ptr))
 
 #endif /* SHM_TC3XX_HWSIM_H */

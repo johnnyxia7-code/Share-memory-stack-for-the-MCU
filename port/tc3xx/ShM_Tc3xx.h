@@ -59,6 +59,11 @@ typedef struct
     const ISRType            *isrs;         /**< every category 2 ISR that calls ShM   */
     uint32_t                  numIsrs;
     ShM_Tc3xx_EventLatchType *latch;        /**< private RAM of the partition          */
+    bool                      userMode;     /**< true: non-trusted OS-Application. It
+                                                 runs in user mode, confined by the MPU,
+                                                 and its MPU registers are read back.
+                                                 false: trusted OS-Application, which the
+                                                 MPU does not confine                     */
 } ShM_Tc3xx_PartitionCfgType;
 
 #define SHM_TC3XX_JOB_GENERATE      ((uint8_t)0x6AU)
@@ -119,6 +124,30 @@ extern const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config;
  * @return SHM_E_OK or SHM_E_FAULT
  */
 ShM_ReturnType ShM_Tc3xx_CheckIsolation(void);
+
+/**
+ * @brief  Reads the memory protection registers of the core for the calling
+ *         task / ISR (SYSCON.PROTEN, PSW.PRS, DPRE_x, DPWE_x, DPRx_L / _U) and
+ *         compares what they allow with the ShM configuration:
+ *         - the memory protection is enabled and the caller runs in user mode,
+ *         - the areas it owns and its own private objects can be read and
+ *           written completely,
+ *         - the areas of its peers can be read completely and no byte of them
+ *           written,
+ *         - no byte of any other area and of any foreign private object can
+ *           be written and, if readIsolation is set, no byte of an unrelated
+ *           area read.
+ *
+ *         The registers show the setting of the running context only: call it
+ *         from every task and ISR class of every partition with userMode,
+ *         after StartOS and cyclically at a low rate. A deviation is latched
+ *         as SHM_EVT_MEMPROT. ShM_Port_MemProtVerify(), and with it
+ *         ShM_MainFunction(), reads the same registers for the areas of the
+ *         calling partition.
+ * @return SHM_E_OK, SHM_E_FAULT (deviation, or called in supervisor mode),
+ *         SHM_E_ACCESS (caller is no partition with userMode)
+ */
+ShM_ReturnType ShM_Tc3xx_CheckMpu(void);
 
 /**
  * @brief  Reads and clears the latched occurrence of @p event.

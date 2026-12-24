@@ -78,14 +78,15 @@ The ShM core in `src/` is unchanged. Nothing in the core depends on AUTOSAR or o
 | `ShM_Port_AtomicLoad32` / `Store32` | aligned 32-bit access; DSYNC before the load and after the store | AoU-T10 | IR-004 |
 | `ShM_Port_MacGenerate` / `MacVerify` | `Csm_MacGenerate` / `Csm_MacVerify` in streaming mode with the job that is configured for key, calling partition and direction | SWS Csm 8.3.3, chapter 5 | IR-005 |
 | `ShM_Port_MemProtApply` | Nothing is programmed: the MPU belongs to the OS and is configured statically. Checks the address of the area and the protection registers. | chapter 3 | IR-006 |
-| `ShM_Port_MemProtVerify` | `CheckTaskMemoryAccess` / `CheckISRMemoryAccess` for every task and ISR of the partition, plus the checks of `MemProtApply` | SWS_Os_00513, SWS_Os_00512 | IR-006, IR-007 |
+| `ShM_Port_MemProtVerify` | `CheckTaskMemoryAccess` / `CheckISRMemoryAccess` for every task and ISR of the partition, plus the checks of `MemProtApply`. If the partition itself calls from user mode: also the MPU registers of the core (3.4) | SWS_Os_00513, SWS_Os_00512, TC1.6.2 memory protection system | IR-006, IR-007, IR-020 |
 | `ShM_Port_ReportEvent` | stores the event in a latch in the private RAM of the caller; no call into Dem or IdsM | chapter 6 | IR-009 |
 
 Additional services of the port (`port/tc3xx/ShM_Tc3xx.h`):
 
 | Service | Purpose |
 |---|---|
-| `ShM_Tc3xx_CheckIsolation()` | checks the complete access matrix, see 3.3 |
+| `ShM_Tc3xx_CheckIsolation()` | checks the complete access matrix in the tables of the OS, see 3.3 |
+| `ShM_Tc3xx_CheckMpu()` | checks the MPU registers of the core for the calling partition against the configuration, see 3.4 |
 | `ShM_Tc3xx_DispatchEvents()` | hands latched events to the callout `ShM_Tc3xx_Cbk_Event` (Dem / IdsM) |
 | `ShM_Tc3xx_TakeEvent()` | reads and clears one latched event |
 
@@ -137,15 +138,71 @@ confidentiality between partitions is not needed, areas of one owner can share o
 | every task and ISR of the calling partition has exactly the access its role needs on its own channels (owner RW, peer R) | `ShM_Port_MemProtVerify` | every `ShM_MainFunction` |
 | complete matrix: every area × every task and ISR of every partition. Partitions without relation to a channel have no write access and, with `readIsolation`, no read access | `ShM_Tc3xx_CheckIsolation` | once after `StartOS` before data is exchanged, then cyclically at a low rate |
 | private objects of the stack (module state of every partition, context of every endpoint) × every task and ISR: the owner can write, no other partition can. Read access of others is not checked, the objects hold no payload | `ShM_Tc3xx_CheckIsolation` | as above |
+| MPU registers of the core for the areas of the calling partition (3.4) | `ShM_Port_MemProtVerify` | every `ShM_MainFunction` of a partition with `userMode` |
+| MPU registers of the core for every area and every private object, as the calling partition sees them; memory protection enabled; user mode (3.4) | `ShM_Tc3xx_CheckMpu` | in every partition with `userMode`: once after `StartOS` before data is exchanged, then cyclically at a low rate |
 
 A partition for which no task and no ISR is configured cannot be verified; that is reported as a
-fault, not as a pass (IR-007). The checks use the access rights the OS has in its tables. They find
-configuration errors and corruption of those tables. Corruption of the MPU registers themselves is
-covered by the lockstep CPU and by the safety mechanisms of the OS (AoU-T02).
+fault, not as a pass (IR-007). The checks of the first five rows use the access rights the OS has
+in its tables. They find configuration errors and corruption of those tables, for every task and
+ISR, from one place. The last two rows read the registers of the MPU itself (3.4).
 
 Second layer (recommended): the bus level protection of DSPR and DLMU limits write access per
 master tag, independent of the CPU MPU. It is set by the start-up code under Safety ENDINIT. List
 those registers in `regChecks` so that ShM reads them back.
+
+### 3.4 Read-back of the MPU registers
+
+The tables of the OS say what the MPU should hold. `ShM_Tc3xx_CheckMpu` reads what it holds, with
+MFCR, which is allowed in user mode:
+
+| Register | Use |
+|---|---|
+| `SYSCON.PROTEN` | the memory protection is enabled |
+| `PSW.IO` | the caller runs in user mode; in supervisor mode it could reprogram the MPU |
+| `PSW.PRS`, `PSW.PRS2` | protection set that is active for the caller (0 … 5) |
+| `DPRE_x`, `DPWE_x` | data ranges this set may read and write |
+| `DPRn_L`, `DPRn_U` | bounds of each enabled range (18 ranges, steps of 8 bytes) |
+
+From these it works out, for every object of the ShM configuration, whether the caller can read
+or write all of it, part of it or nothing, and compares that with the role of the calling
+partition:
+
+| Object | Required | Forbidden |
+|---|---|---|
+| area the partition owns, own module state, own endpoint context | every byte readable and writable | – |
+| area of a peer (it reads the channel, or it is the writer of a queue and reads the tail) | every byte readable | any byte writable |
+| area of a channel it has no relation to | – | any byte writable; with `readIsolation` any byte readable |
+| module state or endpoint context of another partition | – | any byte writable |
+
+"Every byte" may be spread over several adjacent ranges. "Any byte" means that a range that
+reaches 8 bytes into a foreign object is a finding, so a section that is not aligned to the range
+granularity is found at the first call. The numbering of the ranges and of the protection sets
+does not matter: the check needs no knowledge of how the OS assigns them, and it also works with
+an OS that reprograms the ranges at every context switch, because a task always sees its own
+setting when it runs.
+
+What it finds that the query of the OS cannot: a bit flip in an enable or bound register, a
+generated MPU configuration that differs from the tables the OS answers from, a linker layout that
+does not match the ranges, a memory protection that was never switched on, a partition that was
+started in supervisor mode.
+
+Limits:
+
+- The registers show the setting of the running context only. Each partition checks itself, and
+  if tasks and ISRs of a partition run with different protection sets, the check is called from
+  each of them (AoU-T13). `ShM_Tc3xx_CheckIsolation` remains the view across all partitions.
+- A partition configured with `userMode = false` (trusted OS-Application) is not confined by the
+  MPU and has nothing to compare; the service returns `SHM_E_ACCESS` for it.
+- It is a comparison of register contents. It does not show that the MPU traps an illegal access;
+  that needs a fault injection test on the target (chapter 10).
+- Cost: 3 register reads plus 2 per enabled range, then a comparison per object. With the
+  example (3 to 5 ranges per partition, 19 objects) this is small against the HSM round trip of
+  one authenticated message, but it is not measured (chapter 10).
+
+Reaction: a deviation is latched as `SHM_EVT_MEMPROT` with the channel and forwarded to Dem and
+IdsM. The data path does not depend on it, because every message is still verified end to end
+(safety concept, chapter 5). The fault is a latent one: the integrator decides how long the
+vehicle may continue with it (AoU-T13).
 
 ## 4 Freshness: trip counter in Fee
 
@@ -332,12 +389,13 @@ CPU0, supervisor mode, before the other cores run
 StartOS
   NvM_ReadAll                   NvM uses Fee from here on
   first task: ShM_Tc3xx_CheckIsolation()
+  first task of every partition: ShM_Tc3xx_CheckMpu()
 ```
 
 `config/example_tc3xx/ShM_Integration.c` contains this sequence. The result of `ShM_FvM_Init` is
 not evaluated by the caller on purpose: `ShM_Init` is always called and fails closed if there is no
-trip counter. If `ShM_Init` or the first `ShM_Tc3xx_CheckIsolation` does not return `SHM_E_OK`, the
-ECU stays in its safe state.
+trip counter. If `ShM_Init`, the first `ShM_Tc3xx_CheckIsolation` or the first `ShM_Tc3xx_CheckMpu`
+of a partition does not return `SHM_E_OK`, the ECU stays in its safe state.
 
 | Function | Context | Period |
 |---|---|---|
@@ -345,6 +403,7 @@ ECU stays in its safe state.
 | `ShM_PduR_MainFunctionRx` / `Tx` | task of the partition in which the PduR runs | as the routed PDUs require |
 | `ShM_Tc3xx_DispatchEvents` | QM task of **each** partition (it forwards the events of its caller only); one trusted task for the privileged latch. May preempt and be preempted by the ShM services: the latch is written with single word accesses | 10 … 100 ms |
 | `ShM_Tc3xx_CheckIsolation` | any task. Checks the shared areas and the private objects of the stack (module states, endpoint contexts) for every configured task and ISR | after `StartOS`, then e.g. 100 ms … 1 s |
+| `ShM_Tc3xx_CheckMpu` | a task of **each** partition with `userMode`, in user mode. The example calls it in the background task of each partition, before `ShM_Tc3xx_DispatchEvents` | after `StartOS`, then e.g. 100 ms … 1 s |
 
 ## 9 Assumptions of use of this port
 
@@ -364,6 +423,8 @@ They refine the assumptions of the [safety and security manual](05_Safety_and_Se
 | AoU-T10 | On the TC1.6.2 core an aligned 32-bit load or store is a single access, and DSYNC completes all earlier data accesses of the core before the next instruction. The integrator confirms this, and the absence of contrary errata, for the derivative and stepping in use. | AoU-10 |
 | AoU-T11 | Data that needs an integrity above that of the PduR partition is not passed through the PduR adapter without end-to-end protection. | AoU-08 |
 | AoU-T12 | The expected values of the protection registers in `regChecks` are derived from the user manual of the derivative and reviewed. | AoU-18 |
+| AoU-T13 | `userMode` is set for every non-trusted OS-Application. Each such partition calls `ShM_Tc3xx_CheckMpu` after `StartOS` and then cyclically, from every kind of context (task, category 2 ISR) that runs with a protection set of its own. The integrator defines the reaction to `SHM_E_FAULT` and to the event `SHM_EVT_MEMPROT` within the time allowed for a latent fault of the MPU. | AoU-03 |
+| AoU-T14 | Every linker section of chapter 3.2 starts and ends on a multiple of 8 bytes and holds only the objects named there, so that one data protection range covers exactly one section. | AoU-03 |
 
 Residual security risk (threat T17 of the cybersecurity concept): an attacker who can rewrite the
 data flash can set the trip counter back. To replay messages recorded in an earlier trip the same
@@ -376,8 +437,11 @@ in the HSM (secure storage or monotonic counter of the HSM firmware) and return 
 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
-- Test cases TC-24 … TC-36 against mocks of Os, Csm, Fee, PduR, Dem, IdsM and a simulation of PSW,
-  DSYNC, registers and address segments: 574 checks, all pass.
+- Test cases TC-24 … TC-36 and TC-38 … TC-40 against mocks of Os, Csm, Fee, PduR, Dem, IdsM and a
+  simulation of PSW, DSYNC, the memory protection registers, other registers and address
+  segments: 650 checks, all pass.
+- The tests of the MPU read-back were checked with six deliberate defects in the check (mutants);
+  each one makes at least one test case fail.
 - 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_FvM.c` and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
   as a 32-bit program in which, as on TriCore, `uint32` and `uint32_t` are different types.
@@ -394,5 +458,6 @@ Open:
 | WCET and stack of `ShM_Write` / `ShM_Read` including the HSM round trip; duration of `ShM_FvM_Init` (data flash write) in the start-up budget | timing requirements of the item |
 | Review of register addresses, segment list and bus protection values against the user manual of the derivative | values here are from the TC39x register files |
 | `ShM_Sections.lsl` is an illustration and has not been linked | memory placement is essential for the isolation argument |
-| The cyclic check uses the access rights the OS reports, not the MPU registers of the core. A read-back of the active protection set (DPR, DPRE, DPWE registers) would be independent of the OS; it needs the range assignment of the OS in use | the general port assumption "verify the effective MPU registers" is met only through AoU-T02 |
+| The read-back of the MPU registers (3.4) is tested against a simulation of the registers that I wrote from Infineon's register files (`IfxCpu_reg.h`, `IfxCpu_bf.h`). The MFCR access in `ShM_Tc3xx_Hw.h` passes a syntax check with the host compiler only | offsets, bit positions and the semantics of the bounds must be confirmed on the target; a wrong offset would make the check fail, not pass, except for a wrong `PSW.PRS` position |
+| Protection sets used by the OS for tasks and ISRs of one partition, and whether the OS switches the set or reprograms the ranges | decides from which contexts `ShM_Tc3xx_CheckMpu` must be called (AoU-T13) |
 | Signature of `Dem_SetEventStatus` in the stub header is written from memory (the Dem specification could not be downloaded); all other AUTOSAR signatures were taken from the R22-11 specifications | only the example callout uses it |

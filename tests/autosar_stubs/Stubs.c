@@ -50,6 +50,22 @@ static uint32_t Stub_SegmentVal[STUB_MAX_SEGMENTS];
 static uint32_t Stub_NumSegments;
 static uint32_t Stub_Dsyncs;
 
+#define STUB_CSFR_WORDS     (0x4000U)   /* offsets 0x0000 .. 0xFFFC */
+#define STUB_MAX_MAPPED     (64U)
+
+typedef struct
+{
+    uintptr_t base;
+    uint32_t  size;
+    uint32_t  address;
+} Stub_MappedType;
+
+static uint32_t Stub_Csfr[STUB_CSFR_WORDS];
+static uint32_t Stub_CsfrReads;
+static uint32_t Stub_ProtectionSet;
+static Stub_MappedType Stub_Mapped[STUB_MAX_MAPPED];
+static uint32_t Stub_NumMapped;
+
 volatile uint32_t ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_WORDS];
 
 void Stub_Os_SetContext(ApplicationType application, bool supervisor)
@@ -197,10 +213,76 @@ uint32_t Stub_Hw_DsyncCount(void)
     return Stub_Dsyncs;
 }
 
+void Stub_Hw_SetCsfr(uint32_t offset, uint32_t value)
+{
+    Stub_Csfr[(offset >> 2U) % STUB_CSFR_WORDS] = value;
+}
+
+uint32_t Stub_Hw_GetCsfr(uint32_t offset)
+{
+    return Stub_Csfr[(offset >> 2U) % STUB_CSFR_WORDS];
+}
+
+void Stub_Hw_SetProtectionSet(uint32_t set)
+{
+    Stub_ProtectionSet = set;
+}
+
+void Stub_Hw_ClearObjects(void)
+{
+    Stub_NumMapped = 0U;
+}
+
+void Stub_Hw_MapObject(const volatile void *object, uint32_t size, uint32_t address)
+{
+    if (Stub_NumMapped >= STUB_MAX_MAPPED)
+    {
+        return;     /* the object keeps address 0, which every check rejects */
+    }
+
+    Stub_Mapped[Stub_NumMapped].base = (uintptr_t)object;
+    Stub_Mapped[Stub_NumMapped].size = size;
+    Stub_Mapped[Stub_NumMapped].address = address;
+    Stub_NumMapped++;
+}
+
+uint32_t Stub_Hw_CsfrReadCount(void)
+{
+    return Stub_CsfrReads;
+}
+
+uint32_t ShM_HwSim_ReadCsfr(uint32_t offset)
+{
+    Stub_CsfrReads++;
+
+    return Stub_Hw_GetCsfr(offset);
+}
+
+/* Address of an object on the target; 0 for an object the test did not place. */
+uint32_t ShM_HwSim_Address(const volatile void *pointer)
+{
+    const uintptr_t value = (uintptr_t)pointer;
+    uint32_t address = 0U;
+    uint32_t i;
+
+    for (i = 0U; i < Stub_NumMapped; i++)
+    {
+        if ((value >= Stub_Mapped[i].base) && ((value - Stub_Mapped[i].base) < Stub_Mapped[i].size))
+        {
+            address = Stub_Mapped[i].address + (uint32_t)(value - Stub_Mapped[i].base);
+        }
+    }
+
+    return address;
+}
+
 uint32_t ShM_HwSim_ReadPsw(void)
 {
-    /* PSW.IO = 2 (supervisor) or 0 (user-0), some other bits set */
-    const uint32_t psw = Stub_Supervisor ? 0x00000981U : 0x00000181U;
+    /* PSW.IO = 2 (supervisor) or 0 (user-0), PSW.PRS / PRS2 = active
+     * protection set, some other bits set */
+    const uint32_t psw = (Stub_Supervisor ? 0x00000981U : 0x00000181U) |
+                         ((Stub_ProtectionSet & 0x3U) << 12U) |
+                         ((Stub_ProtectionSet & 0x4U) << 13U);
 
     return Stub_PswRawEnable ? Stub_PswRaw : psw;
 }
@@ -781,6 +863,10 @@ void Stub_Reset(void)
     Stub_Segment = 0xBU;
     Stub_NumSegments = 0U;
     Stub_Dsyncs = 0U;
+    Stub_CsfrReads = 0U;
+    Stub_ProtectionSet = 0U;
+    Stub_NumMapped = 0U;
+    (void)memset(Stub_Csfr, 0, sizeof(Stub_Csfr));
     (void)memset(Stub_TaskOverride, 0, sizeof(Stub_TaskOverride));
     (void)memset(Stub_IsrOverride, 0, sizeof(Stub_IsrOverride));
 

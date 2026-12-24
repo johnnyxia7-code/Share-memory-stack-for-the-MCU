@@ -23,7 +23,7 @@ as a Safety Element out of Context.
 | **Robust against a compromised peer** | Shared memory content is untrusted input: fetched once, bounded, copied, then verified. No lock that a peer could hold. All loops statically bounded. |
 | **Fail-silent** | Data is delivered only as "verified"; otherwise an error code and an erased buffer. Internal inconsistencies latch a per-partition FAULT state. |
 | **AURIX TC3xx / AUTOSAR Classic** | Port for the AUTOSAR OS (caller identity, access right checks), the HSM through Csm, and the TC3xx timer and memory map. Freshness trip counter in data flash through Fee, built like the SecOC freshness counters. Lower layer interface for the PduR. Events to Dem and IdsM. |
-| **Self-supervision** | Configuration rule check at start-up, configuration signature, redundant private state, guard words, MPU read-back, logical flow signature. |
+| **Self-supervision** | Configuration rule check at start-up, configuration signature, redundant private state, guard words, MPU read-back (on TC3xx from the registers of the core), logical flow signature. |
 
 ## Documents
 
@@ -35,7 +35,7 @@ as a Safety Element out of Context.
 | [04 Cybersecurity concept](docs/04_Cybersecurity_Concept.md) | assets, attacker model, threat scenarios and risk treatment, controls, key management |
 | [05 Safety and security manual](docs/05_Safety_and_Security_Manual.md) | assumptions of use, integration steps, port requirements, configuration rules, MISRA deviations |
 | [06 Verification report](docs/06_Verification_Report.md) | test results, fault injection, traceability matrix, coverage, static analysis, open work |
-| [Test case catalog](reports/ShM_Test_Case_Catalog.xlsx), [review](reports/ShM_Test_Case_Catalog_Review.xlsx) | all 37 test cases with precondition, inputs, expected result, requirements, level; review against 28 confirmation measures |
+| [Test case catalog](reports/ShM_Test_Case_Catalog.xlsx), [review](reports/ShM_Test_Case_Catalog_Review.xlsx) | all 40 test cases with precondition, inputs, expected result, requirements, level; review against 28 confirmation measures |
 | [07 TC3xx and AUTOSAR integration](docs/07_TC3xx_AUTOSAR_Integration.md) | port functions, memory map and MPU strategy, trip counter in Fee, HSM jobs, PduR, start-up, assumptions, open items on target |
 
 ## Repository layout
@@ -73,7 +73,7 @@ ctest --test-dir build --output-on-failure
 Options: `-DSHM_SANITIZE=ON` (ASan + UBSan), `-DSHM_COVERAGE=ON` (gcov, then
 `python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src`).
 
-Current results: 37 test cases, about 10 000 checks, 99.7 % statement and 99.6 % branch coverage of
+Current results: 40 test cases, about 10 000 checks, 99.7 % statement and 99.6 % branch coverage of
 the stack (the rest is one defensive check with a written rationale), 100 % statement and branch
 coverage of the TC3xx port and the adapters in their host variant, no compiler, sanitizer or
 clang-tidy finding. A 32-bit build (`-DCMAKE_C_FLAGS=-m32`, needs `gcc-multilib`) passes the same

@@ -104,6 +104,7 @@ add_test(NAME configuration_limits COMMAND test_limits)
 
 # TC3xx port, freshness value manager and PduR adapter against the mocks
 add_executable(test_tc3xx tests/test_tc3xx.c
+    tests/tc3xx_mpu_model.c
     config/example_tc3xx/ShM_Tc3xx_Lcfg.c
     $<TARGET_OBJECTS:shm_autosar>
     $<TARGET_OBJECTS:shm_cfg_tc3xx>
@@ -117,6 +118,7 @@ add_test(NAME tc3xx_autosar_port COMMAND test_tc3xx)
 # absent (variant 1), a partition that cannot be verified (variant 2)
 foreach(variant IN ITEMS 1 2)
     add_executable(test_tc3xx_altcfg${variant} tests/test_tc3xx_altcfg.c
+        tests/tc3xx_mpu_model.c
         $<TARGET_OBJECTS:shm_autosar>
         $<TARGET_OBJECTS:shm_cfg_tc3xx>
         $<TARGET_OBJECTS:autosar_stubs>)

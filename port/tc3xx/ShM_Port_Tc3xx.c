@@ -339,6 +339,241 @@ static bool ShM_Tc3xx_AreaIsolated(const ShM_ChannelCfgType *ch, bool writerArea
 }
 
 /* ------------------------------------------------------------------------- */
+/* Memory protection registers of the calling context                        */
+/* ------------------------------------------------------------------------- */
+
+/* What the MPU of the core allows the running task / ISR: the data
+ * protection ranges that the active protection set enables. Read from the
+ * core registers, not from a table of the OS. */
+typedef struct
+{
+    uint32_t lower[SHM_TC3XX_DPR_COUNT];    /**< first address of the range        */
+    uint32_t upper[SHM_TC3XX_DPR_COUNT];    /**< first address behind the range    */
+    uint32_t readEnable;                    /**< bit n: range n may be read        */
+    uint32_t writeEnable;                   /**< bit n: range n may be written     */
+} ShM_Tc3xx_MpuViewType;
+
+#define SHM_TC3XX_MPU_READ_ALL      (0x1U)  /**< every byte readable               */
+#define SHM_TC3XX_MPU_WRITE_ALL     (0x2U)  /**< every byte writable               */
+#define SHM_TC3XX_MPU_READ_ANY      (0x4U)  /**< at least one byte readable        */
+#define SHM_TC3XX_MPU_WRITE_ANY     (0x8U)  /**< at least one byte writable        */
+
+/* Reads the protection registers of the running context. False if the memory
+ * protection is switched off or the protection set does not exist. */
+static bool ShM_Tc3xx_MpuCapture(ShM_Tc3xx_MpuViewType *view)
+{
+    const uint32_t psw = SHM_TC3XX_READ_PSW();
+    const uint32_t set = ((psw >> SHM_TC3XX_PSW_PRS_SHIFT) & SHM_TC3XX_PSW_PRS_MASK) |
+                         ((psw >> SHM_TC3XX_PSW_PRS2_SHIFT) & SHM_TC3XX_PSW_PRS2_MASK);
+    const bool ok = (((SHM_TC3XX_READ_CSFR(SHM_TC3XX_CSFR_SYSCON) & SHM_TC3XX_SYSCON_PROTEN) != 0U) &&
+                     (set < SHM_TC3XX_PRS_COUNT));
+    uint32_t i;
+
+    view->readEnable = 0U;
+    view->writeEnable = 0U;
+
+    if (ok)
+    {
+        view->readEnable = SHM_TC3XX_READ_CSFR(SHM_TC3XX_CSFR_DPRE(set)) & SHM_TC3XX_DPR_ENABLE_MASK;
+        view->writeEnable = SHM_TC3XX_READ_CSFR(SHM_TC3XX_CSFR_DPWE(set)) & SHM_TC3XX_DPR_ENABLE_MASK;
+    }
+
+    for (i = 0U; i < SHM_TC3XX_DPR_COUNT; i++)
+    {
+        view->lower[i] = 0U;
+        view->upper[i] = 0U;
+
+        if ((((view->readEnable | view->writeEnable) >> i) & 1U) != 0U)
+        {
+            view->lower[i] = SHM_TC3XX_READ_CSFR(SHM_TC3XX_CSFR_DPR_L(i)) & SHM_TC3XX_DPR_BOUND_MASK;
+            view->upper[i] = SHM_TC3XX_READ_CSFR(SHM_TC3XX_CSFR_DPR_U(i)) & SHM_TC3XX_DPR_BOUND_MASK;
+        }
+    }
+
+    return ok;
+}
+
+/* True if every address of start .. end - 1 lies in a range of @p enable.
+ * Each pass moves the position behind one range, so 18 passes are enough. */
+static bool ShM_Tc3xx_MpuCovers(const ShM_Tc3xx_MpuViewType *view, uint32_t enable,
+                                uint32_t start, uint32_t end)
+{
+    uint32_t position = start;
+    uint32_t pass;
+    uint32_t i;
+
+    for (pass = 0U; pass < SHM_TC3XX_DPR_COUNT; pass++)
+    {
+        for (i = 0U; i < SHM_TC3XX_DPR_COUNT; i++)
+        {
+            if ((((enable >> i) & 1U) != 0U) && (view->lower[i] <= position) &&
+                (position < view->upper[i]))
+            {
+                position = view->upper[i];
+            }
+        }
+    }
+
+    return (position >= end);
+}
+
+/* True if at least one address of start .. end - 1 lies in a range of
+ * @p enable. */
+static bool ShM_Tc3xx_MpuTouches(const ShM_Tc3xx_MpuViewType *view, uint32_t enable,
+                                 uint32_t start, uint32_t end)
+{
+    bool touches = false;
+    uint32_t i;
+
+    for (i = 0U; i < SHM_TC3XX_DPR_COUNT; i++)
+    {
+        if ((((enable >> i) & 1U) != 0U) && (view->lower[i] < view->upper[i]) &&
+            (view->lower[i] < end) && (start < view->upper[i]))
+        {
+            touches = true;
+        }
+    }
+
+    return touches;
+}
+
+/* Compares what the MPU allows on @p size bytes at @p start with the
+ * expectation. An object the MPU allows more than expected fails just like
+ * one it allows less. */
+static bool ShM_Tc3xx_MpuAccessOk(const ShM_Tc3xx_MpuViewType *view, uint32_t start,
+                                  uint32_t size, ShM_AccessType expected)
+{
+    bool ok = false;
+
+    if ((start != 0U) && (size > 0U) && (size <= (UINT32_MAX - start)))
+    {
+        const uint32_t end = start + size;
+        uint32_t required = 0U;
+        uint32_t forbidden = SHM_TC3XX_MPU_WRITE_ANY;
+        uint32_t actual = 0U;
+
+        if (ShM_Tc3xx_MpuCovers(view, view->readEnable, start, end))
+        {
+            actual |= SHM_TC3XX_MPU_READ_ALL;
+        }
+
+        if (ShM_Tc3xx_MpuCovers(view, view->writeEnable, start, end))
+        {
+            actual |= SHM_TC3XX_MPU_WRITE_ALL;
+        }
+
+        if (ShM_Tc3xx_MpuTouches(view, view->readEnable, start, end))
+        {
+            actual |= SHM_TC3XX_MPU_READ_ANY;
+        }
+
+        if (ShM_Tc3xx_MpuTouches(view, view->writeEnable, start, end))
+        {
+            actual |= SHM_TC3XX_MPU_WRITE_ANY;
+        }
+
+        if (expected == SHM_ACCESS_RW)
+        {
+            required = SHM_TC3XX_MPU_READ_ALL | SHM_TC3XX_MPU_WRITE_ALL;
+            forbidden = 0U;
+        }
+        else if (expected == SHM_ACCESS_RO)
+        {
+            required = SHM_TC3XX_MPU_READ_ALL;
+        }
+        else if ((expected != SHM_TC3XX_ACCESS_NO_WRITE) && ShM_Tc3xx_Config.readIsolation)
+        {
+            /* an area the caller has no relation to */
+            forbidden |= SHM_TC3XX_MPU_READ_ANY;
+        }
+        else
+        {
+            /* a foreign private object, or an unrelated area without read
+             * isolation: must not be written, reading it is tolerated */
+        }
+
+        ok = (((actual & required) == required) && ((actual & forbidden) == 0U));
+    }
+
+    return ok;
+}
+
+/* The MPU registers show the setting of the running context only. They are
+ * compared when a partition that is confined by the MPU checks its own
+ * grants from user mode; every other case relies on the tables of the OS. */
+static bool ShM_Tc3xx_OwnMpuAccessOk(ShM_PartitionIdType partition,
+                                     const volatile uint32_t *base, uint32_t words,
+                                     ShM_AccessType access)
+{
+    bool ok = true;
+
+    if (ShM_Tc3xx_Config.partitions[partition].userMode && (!ShM_Tc3xx_IsSupervisor()) &&
+        (ShM_Tc3xx_CallerPartition() == partition))
+    {
+        ShM_Tc3xx_MpuViewType view;
+
+        ok = ShM_Tc3xx_MpuCapture(&view);
+
+        if (!ShM_Tc3xx_MpuAccessOk(&view, SHM_TC3XX_ADDRESS(base), words * SHM_TC3XX_WORD_BYTES,
+                                   access))
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+/* The private objects of one channel as the MPU shows them to @p partition. */
+static bool ShM_Tc3xx_MpuContextsOk(const ShM_Tc3xx_MpuViewType *view,
+                                    const ShM_ChannelCfgType *ch, ShM_PartitionIdType partition)
+{
+    bool ok = ShM_Tc3xx_MpuAccessOk(view, SHM_TC3XX_ADDRESS(ch->writerCtx),
+                                    (uint32_t)sizeof(*ch->writerCtx),
+                                    (ch->writer == partition) ? SHM_ACCESS_RW
+                                                              : SHM_TC3XX_ACCESS_NO_WRITE);
+    uint32_t i;
+
+    for (i = 0U; i < ch->numReaders; i++)
+    {
+        if (!ShM_Tc3xx_MpuAccessOk(view, SHM_TC3XX_ADDRESS(ch->readers[i].ctx),
+                                   (uint32_t)sizeof(*ch->readers[i].ctx),
+                                   (ch->readers[i].partition == partition)
+                                       ? SHM_ACCESS_RW : SHM_TC3XX_ACCESS_NO_WRITE))
+        {
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+/* The areas and private objects of one channel as the MPU shows them to
+ * @p partition. */
+static bool ShM_Tc3xx_MpuChannelOk(const ShM_Tc3xx_MpuViewType *view,
+                                   const ShM_ChannelCfgType *ch, ShM_PartitionIdType partition)
+{
+    bool ok = ShM_Tc3xx_MpuAccessOk(view, SHM_TC3XX_ADDRESS(ch->writerArea.base),
+                                    ch->writerArea.words * SHM_TC3XX_WORD_BYTES,
+                                    ShM_Tc3xx_ExpectedAccess(ch, true, partition));
+
+    if ((ch->kind == SHM_KIND_QUEUE) &&
+        (!ShM_Tc3xx_MpuAccessOk(view, SHM_TC3XX_ADDRESS(ch->readerArea.base),
+                                ch->readerArea.words * SHM_TC3XX_WORD_BYTES,
+                                ShM_Tc3xx_ExpectedAccess(ch, false, partition))))
+    {
+        ok = false;
+    }
+
+    if (!ShM_Tc3xx_MpuContextsOk(view, ch, partition))
+    {
+        ok = false;
+    }
+
+    return ok;
+}
+
+/* ------------------------------------------------------------------------- */
 /* ShM_Port.h                                                                */
 /* ------------------------------------------------------------------------- */
 
@@ -461,7 +696,8 @@ ShM_ReturnType ShM_Port_MemProtVerify(ShM_PartitionIdType partition,
     const bool ok = (((uint32_t)partition < ShM_Tc3xx_Config.numPartitions) &&
                      ((access == SHM_ACCESS_RO) || (access == SHM_ACCESS_RW)) &&
                      ShM_Tc3xx_AddressOk(base) && ShM_Tc3xx_RegistersOk() &&
-                     ShM_Tc3xx_PartitionAccessOk(partition, base, words, access));
+                     ShM_Tc3xx_PartitionAccessOk(partition, base, words, access) &&
+                     ShM_Tc3xx_OwnMpuAccessOk(partition, base, words, access));
 
     return ok ? SHM_E_OK : SHM_E_FAULT;
 }
@@ -535,6 +771,67 @@ ShM_ReturnType ShM_Tc3xx_CheckIsolation(void)
     }
 
     return ok ? SHM_E_OK : SHM_E_FAULT;
+}
+
+ShM_ReturnType ShM_Tc3xx_CheckMpu(void)
+{
+    ShM_ReturnType ret = SHM_E_FAULT;
+
+    if (ShM_Tc3xx_IsSupervisor())
+    {
+        /* a confined partition never runs in supervisor mode, and nobody
+         * else has a setting to check */
+        ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+    }
+    else
+    {
+        const ShM_PartitionIdType partition = ShM_Tc3xx_CallerPartition();
+
+        if ((partition == SHM_PARTITION_INVALID) ||
+            (!ShM_Tc3xx_Config.partitions[partition].userMode))
+        {
+            ret = SHM_E_ACCESS;
+        }
+        else
+        {
+            ShM_Tc3xx_MpuViewType view;
+            bool ok = ShM_Tc3xx_MpuCapture(&view);
+            uint32_t i;
+
+            /* module state of every partition */
+            for (i = 0U; i < ShM_Config.numPartitions; i++)
+            {
+                if (!ShM_Tc3xx_MpuAccessOk(&view, SHM_TC3XX_ADDRESS(ShM_Config.partitions[i].state),
+                                           (uint32_t)sizeof(*ShM_Config.partitions[i].state),
+                                           ((ShM_PartitionIdType)i == partition)
+                                               ? SHM_ACCESS_RW : SHM_TC3XX_ACCESS_NO_WRITE))
+                {
+                    ok = false;
+                }
+            }
+
+            if (!ok)
+            {
+                ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+            }
+
+            for (i = 0U; i < ShM_Config.numChannels; i++)
+            {
+                if (!ShM_Tc3xx_MpuChannelOk(&view, &ShM_Config.channels[i], partition))
+                {
+                    ShM_Port_ReportEvent((ShM_ChannelIdType)i, SHM_EVT_MEMPROT);
+                    ok = false;
+                }
+            }
+
+            if (ok)
+            {
+                ret = SHM_E_OK;
+            }
+        }
+    }
+
+    return ret;
 }
 
 bool ShM_Tc3xx_TakeEvent(ShM_Tc3xx_EventLatchType *latch, ShM_EventType event,

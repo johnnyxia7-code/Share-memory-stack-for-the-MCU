@@ -3,7 +3,7 @@
   "project": "ShM - Shared Memory Manager for multi-core automotive MCUs",
   "name": "ShM stack, AURIX TC3xx port, freshness value manager, PduR adapter",
   "doc_id": "SHM-TCC-001",
-  "revision": "1.0",
+  "revision": "1.1",
   "asil": "ASIL D (target of the design, not a compliance claim)",
   "environment": "host PC (x86-64 Linux): GCC 13 and Clang 18, release, ASan + UBSan and -m32 builds; no target hardware",
   "tool": "CTest with the harness tests/test_util.h; GitHub Actions workflow .github/workflows/ci.yml",
@@ -15,6 +15,12 @@
     "revision": "1.0",
     "date": "2026-12-23",
     "change": "First issue: TC-01 to TC-37, including the regression tests for the findings of the code review of 2026-12-23 (timeout after tick wrap, queue ring wrap, queue endpoint after a terminated service, private objects in the configuration and isolation checks, trip counter with one lost record, one epoch per initialisation, transmit confirmations).",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.1",
+    "date": "2026-12-24",
+    "change": "TC-38 to TC-40 added for the read-back of the memory protection registers of the core (IR-019 to IR-021); TC-35 extended by a trusted partition and by the register check without read isolation. Added after the review of revision 1.0; not reviewed.",
     "status": "Draft, not independently reviewed"
    }
   ],
@@ -620,11 +626,11 @@
     "fault injection",
     "equivalence classes"
    ],
-   "precondition": "stubs reset; OS tables as configured; ShM not initialised; port configuration without read isolation, without register checks, without Csm jobs, with one task for SAFETY and CTRL, COM served by an ISR only, CTRL without latch",
-   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init",
-   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT",
+   "precondition": "stubs reset; OS tables as configured; ShM not initialised; port configuration without read isolation, without register checks, without Csm jobs, with one task for SAFETY and CTRL, COM served by an ISR only, CTRL without latch; CTRL configured as confined by the MPU (userMode), SAFETY and COM as trusted; memory protection registers programmed as configured",
+   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init; register check called by the trusted partition, also with the memory protection switched off; register check called by CTRL with correct registers, with read access to an area without relation, with write access to it",
+   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT; for the trusted partition SHM_E_ACCESS and no register comparison in ShM_Port_MemProtVerify; for CTRL SHM_E_OK with correct registers and with the foreign read access, SHM_E_FAULT with the foreign write access",
    "priority": "Must-run",
-   "rationale": "branches of the port that the example configuration does not reach"
+   "rationale": "branches of the port that the example configuration does not reach; IR-021"
   },
   {
    "id": "TC-36",
@@ -658,6 +664,56 @@
    "expected": "every message is delivered with its length and content to every configured reader; SHM_E_PARAM for 4001 bytes, the short buffer and channel id 64; SHM_E_ACCESS for the partition without access; SHM_E_FULL for message 1025; SHM_E_INTEGRITY for the changed bit; all partitions stay in RUN and no other event is raised",
    "priority": "Must-run",
    "rationale": "the other test cases use the small example configuration; sizes and loops at their limits were not executed before (finding of the catalog review)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-38",
+   "title": "TC3xx port: memory protection registers match the configuration",
+   "level": "SW unit",
+   "object": "ShM_Tc3xx_CheckMpu",
+   "methods": [
+    "requirements-based",
+    "equivalence classes",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "call from each of the three partitions in user mode; number of register reads for CTRL; an area covered by two adjacent ranges, in both numbering orders; an enabled range with reversed bounds inside an area; another protection set with write access to everything; protection sets 4 and 5 (enable registers at other offsets), set 5 unprogrammed; caller in user mode that is no partition",
+   "expected": "SHM_E_OK for every partition, no event, the OS is not queried and the core registers are read (9 reads for CTRL: SYSCON, DPRE, DPWE and two bounds for each of its 3 ranges); SHM_E_OK for split ranges, the reversed range and the foreign set; SHM_E_OK with set 4 programmed like the set of CTRL, SHM_E_FAULT with event MEMPROT for the empty set 5; SHM_E_ACCESS without event for the caller that is no partition",
+   "rationale": "the check accepts every correct register content, independent of range and set numbering (IR-019)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-39",
+   "title": "TC3xx port: deviations of the memory protection registers",
+   "level": "SW unit",
+   "object": "ShM_Tc3xx_CheckMpu",
+   "methods": [
+    "fault injection",
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "one deviation at a time, registers restored after each: memory protection switched off; protection set 6; partition in supervisor mode; reader can write the whole area or 8 bytes of it; reader cannot read the area; range of an area ends 8 bytes early or begins 8 bytes late; owner cannot write its area; writer of a queue can write the acknowledge area; unrelated partition can write or read an area; foreign module state writable; own module state not writable; foreign reader context and writer context writable; foreign writer context readable; an area mapped to the end of the address space; all objects without address",
+   "expected": "SHM_E_FAULT and event MEMPROT in the latch of the calling partition, naming the channel (no channel for module states and for the protection as a whole; privileged latch for the supervisor mode call), nothing else pending; SHM_E_OK for the readable foreign writer context; SHM_E_OK for all three partitions after the last repair",
+   "rationale": "every kind of deviation the registers can show is found and attributed (IR-019, IR-021)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-40",
+   "title": "TC3xx port and stack: cyclic read-back of the memory protection registers",
+   "level": "SW integration",
+   "object": "ShM_Port_MemProtVerify, ShM_MainFunction, ShM_Tc3xx_CheckMpu, example integration",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK; ShM_Integration_CheckAfterStartOs returned SHM_E_OK",
+   "inputs": "1 ms task of CTRL with correct registers; ShM_Port_MemProtVerify for an area with 0 words; write enable bit of CTRL for the area of VEHICLE_STATE set while the OS tables stay correct; ShM_Port_MemProtVerify for CTRL called by CTRL, by SAFETY and in supervisor mode; 1 ms task and background task of CTRL; ShM_GetChannelState; tasks of SAFETY and COM",
+   "expected": "the main function reads core registers and reports nothing; SHM_E_FAULT for 0 words; with the flipped bit ShM_Tc3xx_CheckIsolation still returns SHM_E_OK, ShM_Port_MemProtVerify returns SHM_E_FAULT when CTRL calls and SHM_E_OK from the other contexts; the 1 ms task of CTRL latches MEMPROT for VEHICLE_STATE, the background task forwards exactly one memory protection event to Dem; ShM_GetChannelState returns SHM_E_OK; SAFETY and COM report nothing",
+   "rationale": "a register upset that the OS tables do not show is found by the cyclic functions of the affected partition and reaches the diagnostic (IR-020, SSR-013)"
   }
  ]
 }
