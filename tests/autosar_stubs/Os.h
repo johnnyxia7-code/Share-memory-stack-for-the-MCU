@@ -15,6 +15,24 @@ typedef uint16  ISRType;
 typedef uint8   AccessType;
 typedef void   *MemoryStartAddressType;
 typedef uint32  MemorySizeType;
+typedef uint8   StatusType;
+typedef TaskType *TaskRefType;
+typedef uint8   ProtectionReturnType;
+
+#define INVALID_TASK            ((TaskType)0xFFFFU)
+#define INVALID_ISR             ((ISRType)0xFFFFU)
+
+/* the values of the error codes are specific to the OS vendor */
+#define E_OS_ID                     ((StatusType)3U)
+#define E_OS_LIMIT                  ((StatusType)4U)
+#define E_OS_PROTECTION_MEMORY      ((StatusType)0x21U)
+#define E_OS_PROTECTION_TIME        ((StatusType)0x22U)
+
+#define PRO_IGNORE                  ((ProtectionReturnType)0U)
+#define PRO_TERMINATETASKISR        ((ProtectionReturnType)1U)
+#define PRO_TERMINATEAPPL           ((ProtectionReturnType)2U)
+#define PRO_TERMINATEAPPL_RESTART   ((ProtectionReturnType)3U)
+#define PRO_SHUTDOWN                ((ProtectionReturnType)4U)
 
 #define INVALID_OSAPPLICATION   ((ApplicationType)0xFFU)
 
@@ -28,6 +46,11 @@ AccessType CheckTaskMemoryAccess(TaskType TaskID, MemoryStartAddressType Address
                                  MemorySizeType Size);
 AccessType CheckISRMemoryAccess(ISRType ISRID, MemoryStartAddressType Address,
                                 MemorySizeType Size);
+StatusType ActivateTask(TaskType TaskID);
+StatusType GetTaskID(TaskRefType TaskID);
+ISRType GetISRID(void);
+/** Provided by the integrator, called by the OS [SWS_Os_00538]. */
+ProtectionReturnType ProtectionHook(StatusType Fatalerror);
 
 /* --- generated object identifiers of the example system ------------------- */
 #define OsApp_Safety            ((ApplicationType)0U)   /* core 0, ASIL D, non-trusted */
@@ -43,6 +66,11 @@ AccessType CheckISRMemoryAccess(ISRType ISRID, MemoryStartAddressType Address,
 #define Task_Bsw_10ms           ((TaskType)5U)
 #define Task_Safety_Background  ((TaskType)6U)
 #define Task_Ctrl_Background    ((TaskType)7U)
+/* one basic task per partition for the MPU trap test: higher priority than
+ * the task that starts the test, not preempted by other tasks of the partition */
+#define Task_Safety_MpuProbe    ((TaskType)8U)
+#define Task_Ctrl_MpuProbe      ((TaskType)9U)
+#define Task_Com_MpuProbe       ((TaskType)10U)
 
 #define Isr_Com_Gateway         ((ISRType)0U)
 

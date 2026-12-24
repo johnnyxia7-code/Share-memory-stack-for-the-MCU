@@ -16,24 +16,30 @@
 #define SHM_START_SEC_PRIVATE_SAFETY
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Safety;
+static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Safety;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
 #define SHM_START_SEC_PRIVATE_CTRL
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Ctrl;
+static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Ctrl;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
 #define SHM_START_SEC_PRIVATE_COM
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Com;
+static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Com;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
 #define SHM_START_SEC_PRIVILEGED
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Privileged;
+/* Target of the MPU trap test: no non-trusted OS-Application can read or
+ * write this section, and nothing uses the word. */
+static volatile uint32_t ShM_Tc3xx_ProbeTarget;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
@@ -45,19 +51,31 @@ static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Privileged;
  * Isr_Com_Gateway transmits through ShM_Transmit(): the COM partition either
  * gives it a channel of its own or suspends category 2 interrupts around the
  * ShM calls of Task_Com_5ms on the same channel (AoU-04). */
-static const TaskType ShM_Tc3xx_Tasks_Safety[] = { Task_Safety_1ms, Task_Safety_Background };
-static const TaskType ShM_Tc3xx_Tasks_Ctrl[] = { Task_Ctrl_1ms, Task_Ctrl_Background };
-static const TaskType ShM_Tc3xx_Tasks_Com[] = { Task_Com_5ms, Task_Com_Background };
+static const TaskType ShM_Tc3xx_Tasks_Safety[] =
+    { Task_Safety_1ms, Task_Safety_Background, Task_Safety_MpuProbe };
+static const TaskType ShM_Tc3xx_Tasks_Ctrl[] =
+    { Task_Ctrl_1ms, Task_Ctrl_Background, Task_Ctrl_MpuProbe };
+static const TaskType ShM_Tc3xx_Tasks_Com[] =
+    { Task_Com_5ms, Task_Com_Background, Task_Com_MpuProbe };
 static const ISRType ShM_Tc3xx_Isrs_Com[] = { Isr_Com_Gateway };
 
 static const ShM_Tc3xx_PartitionCfgType ShM_Tc3xx_Partitions[SHM_NUM_PARTITIONS] =
 {
     /* SHM_PARTITION_SAFETY */
-    { OsApp_Safety, ShM_Tc3xx_Tasks_Safety, 2U, NULL, 0U, &ShM_Tc3xx_Latch_Safety, true },
+    /* ASIL D: a violation of the memory protection stops the ECU */
+    { OsApp_Safety, ShM_Tc3xx_Tasks_Safety, 3U, NULL, 0U, &ShM_Tc3xx_Latch_Safety, true,
+      &ShM_Tc3xx_TrapTest_Safety, Task_Safety_MpuProbe, &ShM_Tc3xx_ProbeTarget, true,
+      PRO_SHUTDOWN },
     /* SHM_PARTITION_CTRL */
-    { OsApp_Ctrl, ShM_Tc3xx_Tasks_Ctrl, 2U, NULL, 0U, &ShM_Tc3xx_Latch_Ctrl, true },
+    { OsApp_Ctrl, ShM_Tc3xx_Tasks_Ctrl, 3U, NULL, 0U, &ShM_Tc3xx_Latch_Ctrl, true,
+      &ShM_Tc3xx_TrapTest_Ctrl, Task_Ctrl_MpuProbe, &ShM_Tc3xx_ProbeTarget, true,
+      PRO_SHUTDOWN },
     /* SHM_PARTITION_COM */
-    { OsApp_Com, ShM_Tc3xx_Tasks_Com, 2U, ShM_Tc3xx_Isrs_Com, 1U, &ShM_Tc3xx_Latch_Com, true }
+    /* QM: a violation ends the OS-Application only, the ASIL partitions see
+     * the timeout of its channels */
+    { OsApp_Com, ShM_Tc3xx_Tasks_Com, 3U, ShM_Tc3xx_Isrs_Com, 1U, &ShM_Tc3xx_Latch_Com, true,
+      &ShM_Tc3xx_TrapTest_Com, Task_Com_MpuProbe, &ShM_Tc3xx_ProbeTarget, true,
+      PRO_TERMINATEAPPL }
 };
 
 /* ------------------------------------------------------------------------- */
@@ -112,5 +130,9 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
     .tickRegister = SHM_TC3XX_SFR(SHM_TC3XX_STM0_TIM4),
     .segmentMask = SHM_TC3XX_SEGMENTS_DEFAULT,
     .readIsolation = true,
-    .privilegedLatch = &ShM_Tc3xx_Latch_Privileged
+    .privilegedLatch = &ShM_Tc3xx_Latch_Privileged,
+    /* lost memory protection and a partition that became silent */
+    .safeStateEvents = SHM_TC3XX_EVENT_BIT(SHM_EVT_MEMPROT) |
+                       SHM_TC3XX_EVENT_BIT(SHM_EVT_INTERNAL_FAULT),
+    .otherReaction = PRO_SHUTDOWN
 };

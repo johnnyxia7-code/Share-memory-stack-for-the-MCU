@@ -68,11 +68,13 @@ level safety and security analyses have to show why it is not needed.
    the host and is not suitable for a target. For AURIX TC3xx with AUTOSAR Classic use
    `port/tc3xx/` and `bsw/` and follow
    [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), which adds the assumptions
-   AoU-T01 … AoU-T14.
+   AoU-T01 … AoU-T18.
 5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels.
 6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
 7. **Map the events** to Dem and IdsM (chapter 3).
-8. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
+8. **Define the safe state reaction** (chapter 3.1): `memProtReaction` of every partition, and
+   what the ECU does when a partition becomes silent.
+9. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
    stack measurements, the complete test suite of `tests/` compiled for the target, and the
    concurrency stress test on real cores.
 
@@ -96,6 +98,28 @@ level safety and security analyses have to show why it is not needed.
 ShM reports every occurrence; de-bouncing and healing are done in Dem / IdsM. `SHM_EVT_TIMEOUT` is
 reported once per transition into the timeout state.
 
+### 3.1 Safe state reaction
+
+An event is information. Two reactions are part of ShM itself:
+
+| Situation | Reaction of ShM | To be defined by the integrator |
+|---|---|---|
+| Internal inconsistency of a partition (`SHM_EVT_INTERNAL_FAULT`) | The partition is in `SHM_STATE_FAULT`: it publishes and delivers nothing until `ShM_Init` is called again. | Reaction of the ECU to a silent partition. |
+| The effective memory protection of a partition deviates (`SHM_EVT_MEMPROT` from `ShM_MainFunction`; on TC3xx also from the register check and the trap test) | As configured per partition with `memProtReaction`: `SHM_REACTION_FAIL_SILENT` puts the partition into `SHM_STATE_FAULT` in the same call, `SHM_REACTION_REPORT` only reports. | The choice per partition, and the time the vehicle may continue with a reported deviation. |
+| A supervision of the project finds that a partition must stop exchanging data (for example a failed self test) | `ShM_EnterSafeState()`, called by that partition, puts it into `SHM_STATE_FAULT`. | When to call it. |
+
+Rules:
+
+- Use `SHM_REACTION_FAIL_SILENT` for every partition with safety functions. `SHM_REACTION_REPORT`
+  is for partitions whose data no safety function relies on.
+- The peers of a silent partition are not informed by ShM. Their readers get `SHM_E_TIMEOUT`
+  after the configured timeout and apply their substitute values (AoU-08).
+- ShM cannot bring the vehicle function to its safe state. The port for TC3xx offers a callout
+  for that, called at the moment a configured event is detected
+  ([07](07_TC3xx_AUTOSAR_Integration.md), chapter 3.6). With another port the integrator
+  provides the equivalent in `ShM_Port_ReportEvent`, within the limits of AoU-11.
+- `SHM_STATE_FAULT` ends only with `ShM_Init`, which restarts all partitions (AoU-14).
+
 ## 4 Configuration rules checked by `ShM_Init`
 
 - 2 … 16 partitions, each with its own state object; 1 … 64 channels.
@@ -108,6 +132,7 @@ reported once per transition into the timeout state.
   not wrap.
 - No two areas overlap. No two endpoints share a context object.
 - No module state object and no endpoint context overlaps a shared area.
+- `memProtReaction` of every partition is `SHM_REACTION_REPORT` or `SHM_REACTION_FAIL_SILENT`.
 
 If a rule is violated `ShM_Init` returns `SHM_E_CONFIG`, touches no shared memory and leaves all
 partitions in `SHM_STATE_UNINIT`.
@@ -137,7 +162,7 @@ as errors with GCC and Clang.
 |---|---|---|---|
 | DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 12 places (address ranges of the areas and of the private objects, signature); `ShM_Port_Tc3xx.c`, 2 places (alignment and address segment of an area, address argument of the OS service); on the target also `SHM_TC3XX_ADDRESS` (address of an object for the comparison with the MPU ranges), which the screening on the host does not see | Address ranges of areas must be compared for overlap and included in the configuration signature. The integer is never converted back to a pointer. |
 | DEV-02 | 1.3: a data race is undefined behaviour in C11 | `ShM_Proto_LoadHeader`, `ShM_Proto_LoadPayload`, `ShM_Proto_StoreSlot` | A reader may copy a slot through `volatile` lvalues while the writer core modifies it. This is inherent to a sequence lock. The copy is discarded unless index and lock are unchanged afterwards and is additionally CRC checked; no decision is taken on the data before that. Requires AoU-10. |
-| DEV-03 | 11.8 as reported by cppcheck, 21 places | `ShM.c`, `ShM_Chan.c`, `ShM_Port_Tc3xx.c`, `ShM_PduR.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
+| DEV-03 | 11.8 as reported by cppcheck, 30 places | `ShM.c`, `ShM_Chan.c`, `ShM_Port_Tc3xx.c`, `ShM_PduR.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
 | DEV-04 | 2.5 (advisory): unused macro, 20 places | `ShM.h` version macros, `SHM_EVT_COUNT`, symbolic names of PDUs, memory mapping keywords, `SHM_TC3XX_MFCR` | Part of the public interface for users of the stack, consumed by `ShM_MemMap.h`, or used only in the register access that is compiled for the target. |
 | DEV-05 | 20.1 (advisory), 20.5 (advisory): `#include` after code, `#undef` | every use of `ShM_MemMap.h` in `bsw/` and `config/example_tc3xx/` | AUTOSAR memory mapping mechanism. The header contains only section pragmas. |
 | DEV-06 | 8.7 (advisory): external linkage, used in one translation unit | `ShM_Tc3xx_TakeEvent` | Service for the integrator. |

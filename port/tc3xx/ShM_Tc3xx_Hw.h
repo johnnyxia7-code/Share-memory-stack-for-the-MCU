@@ -57,6 +57,11 @@
 #define SHM_TC3XX_SFR(address)  ((const volatile uint32_t *)(address))
 #define SHM_TC3XX_SEGMENT(ptr)  ((uint32_t)((uintptr_t)(ptr) >> 28U))
 #define SHM_TC3XX_ADDRESS(ptr)  ((uint32_t)(uintptr_t)(ptr))
+/* The deliberate illegal accesses of the MPU trap test. A memory protection
+ * trap is synchronous: with a working MPU the instruction after the access
+ * is not reached. */
+#define SHM_TC3XX_PROBE_WRITE(target, value)    (*(target) = (value))
+#define SHM_TC3XX_PROBE_READ(target)            (*(target))
 #define SHM_TC3XX_MFCR(value, offset)    ((value) = (uint32_t)__mfcr(offset))
 
 #elif defined(__GNUC__)
@@ -65,6 +70,11 @@
 #define SHM_TC3XX_SFR(address)  ((const volatile uint32_t *)(address))
 #define SHM_TC3XX_SEGMENT(ptr)  ((uint32_t)((uintptr_t)(ptr) >> 28U))
 #define SHM_TC3XX_ADDRESS(ptr)  ((uint32_t)(uintptr_t)(ptr))
+/* The deliberate illegal accesses of the MPU trap test. A memory protection
+ * trap is synchronous: with a working MPU the instruction after the access
+ * is not reached. */
+#define SHM_TC3XX_PROBE_WRITE(target, value)    (*(target) = (value))
+#define SHM_TC3XX_PROBE_READ(target)            (*(target))
 #define SHM_TC3XX_MFCR(value, offset)    \
     __asm__ volatile ("mfcr %0,%1" : "=d" (value) : "i" (offset) : "memory")
 

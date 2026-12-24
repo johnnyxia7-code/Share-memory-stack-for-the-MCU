@@ -24,11 +24,19 @@ uint32_t ShM_HwSim_Segment(const volatile void *pointer);
 uint32_t ShM_HwSim_ReadCsfr(uint32_t offset);
 uint32_t ShM_HwSim_Address(const volatile void *pointer);
 
+/* An access that the simulated MPU judges: if the protection registers do
+ * not allow it, the OS is entered as for a memory protection trap and the
+ * call does not return to the running task. */
+void ShM_HwSim_ProbeWrite(volatile uint32_t *target, uint32_t value);
+uint32_t ShM_HwSim_ProbeRead(const volatile uint32_t *target);
+
 #define SHM_TC3XX_READ_PSW()    (ShM_HwSim_ReadPsw())
 #define SHM_TC3XX_DSYNC()       ShM_HwSim_Dsync()
 #define SHM_TC3XX_SFR(address)  (&ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_INDEX(address)])
 #define SHM_TC3XX_SEGMENT(ptr)  (ShM_HwSim_Segment(ptr))
 #define SHM_TC3XX_READ_CSFR(offset) (ShM_HwSim_ReadCsfr(offset))
 #define SHM_TC3XX_ADDRESS(ptr)  (ShM_HwSim_Address(ptr))
+#define SHM_TC3XX_PROBE_WRITE(target, value)    ShM_HwSim_ProbeWrite((target), (value))
+#define SHM_TC3XX_PROBE_READ(target)            (ShM_HwSim_ProbeRead(target))
 
 #endif /* SHM_TC3XX_HWSIM_H */

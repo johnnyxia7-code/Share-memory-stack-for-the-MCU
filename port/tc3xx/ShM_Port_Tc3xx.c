@@ -9,6 +9,7 @@
 #include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_Port.h"
+#include "ShM.h"
 #include "ShM_CfgTypes.h"
 #include "ShM_FvM.h"
 #include "Csm.h"
@@ -52,20 +53,43 @@ static ShM_PartitionIdType ShM_Tc3xx_CallerPartition(void)
     return partition;
 }
 
-static void ShM_Tc3xx_Latch(ShM_Tc3xx_EventLatchType *latch, ShM_ChannelIdType channel,
-                            ShM_EventType event)
+/* Stores an event in @p latch (if there is one) and asks the integrator for
+ * the safe state if the event is configured for that. */
+static void ShM_Tc3xx_Raise(ShM_Tc3xx_EventLatchType *latch, ShM_PartitionIdType partition,
+                            ShM_ChannelIdType channel, ShM_EventType event)
 {
-    if ((latch != NULL) && ((uint32_t)event < SHM_EVT_COUNT))
+    if ((uint32_t)event < SHM_EVT_COUNT)
     {
-        /* single word stores: an interruption between them cannot produce an
-         * inconsistent latch, at worst a statistics count is lost */
-        if (latch->count[event] < 0xFFFFFFFFU)
+        if (latch != NULL)
         {
-            latch->count[event]++;
+            /* single word stores: an interruption between them cannot produce
+             * an inconsistent latch, at worst a statistics count is lost */
+            if (latch->count[event] < 0xFFFFFFFFU)
+            {
+                latch->count[event]++;
+            }
+
+            latch->pending[event] = SHM_TC3XX_EVT_PENDING | (uint32_t)channel;
         }
 
-        latch->pending[event] = SHM_TC3XX_EVT_PENDING | (uint32_t)channel;
+        if ((ShM_Tc3xx_Config.safeStateEvents & SHM_TC3XX_EVENT_BIT(event)) != 0U)
+        {
+            ShM_Tc3xx_Cbk_SafeState(partition, channel, event);
+        }
     }
+}
+
+/* Trap test state: a value and its complement. Anything else reads as 0,
+ * which is none of the states. */
+static void ShM_Tc3xx_TrapSet(ShM_Tc3xx_TrapTestType *test, uint32_t state)
+{
+    test->state = state;
+    test->stateInv = ~state;
+}
+
+static uint32_t ShM_Tc3xx_TrapGet(const ShM_Tc3xx_TrapTestType *test)
+{
+    return (test->state == ~test->stateInv) ? test->state : 0U;
 }
 
 static void ShM_Tc3xx_Dispatch(ShM_Tc3xx_EventLatchType *latch, ShM_PartitionIdType partition)
@@ -709,17 +733,47 @@ void ShM_Port_ReportEvent(ShM_ChannelIdType channel, ShM_EventType event)
      * StartOS. */
     if (ShM_Tc3xx_IsSupervisor())
     {
-        ShM_Tc3xx_Latch(ShM_Tc3xx_Config.privilegedLatch, channel, event);
+        ShM_Tc3xx_Raise(ShM_Tc3xx_Config.privilegedLatch, SHM_PARTITION_INVALID, channel, event);
     }
     else
     {
         const ShM_PartitionIdType partition = ShM_Tc3xx_CallerPartition();
 
+        /* A caller that is neither trusted nor a partition has no latch,
+         * and it shall not be able to ask for the safe state of the ECU. */
         if (partition != SHM_PARTITION_INVALID)
         {
-            ShM_Tc3xx_Latch(ShM_Tc3xx_Config.partitions[partition].latch, channel, event);
+            ShM_Tc3xx_Raise(ShM_Tc3xx_Config.partitions[partition].latch, partition, channel,
+                            event);
         }
     }
+}
+
+/* The calling partition found that its own memory protection is not what
+ * the configuration requires: it reacts as the main function of ShM does. */
+static void ShM_Tc3xx_OwnProtectionLost(ShM_PartitionIdType partition)
+{
+    if (ShM_Config.partitions[partition].memProtReaction == SHM_REACTION_FAIL_SILENT)
+    {
+        (void)ShM_EnterSafeState();
+    }
+}
+
+/* One illegal access of the trap test: asks the probe task for it and looks
+ * at what became of it. The probe task has the higher priority, so it has
+ * run when ActivateTask returns. */
+static bool ShM_Tc3xx_TrapRun(const ShM_Tc3xx_PartitionCfgType *pc, uint32_t request)
+{
+    bool trapped = false;
+
+    ShM_Tc3xx_TrapSet(pc->trapTest, request);
+
+    if (ActivateTask(pc->probeTask) == E_OK)
+    {
+        trapped = (ShM_Tc3xx_TrapGet(pc->trapTest) == SHM_TC3XX_TRAP_TRAPPED);
+    }
+
+    return trapped;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -828,10 +882,181 @@ ShM_ReturnType ShM_Tc3xx_CheckMpu(void)
             {
                 ret = SHM_E_OK;
             }
+            else
+            {
+                ShM_Tc3xx_OwnProtectionLost(partition);
+            }
         }
     }
 
     return ret;
+}
+
+ShM_ReturnType ShM_Tc3xx_MpuTrapTest(void)
+{
+    ShM_ReturnType ret = SHM_E_FAULT;
+
+    if (ShM_Tc3xx_IsSupervisor())
+    {
+        /* in supervisor mode there is no confinement to test */
+        ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+    }
+    else
+    {
+        const ShM_PartitionIdType partition = ShM_Tc3xx_CallerPartition();
+        const ShM_Tc3xx_PartitionCfgType *pc =
+            (partition != SHM_PARTITION_INVALID) ? &ShM_Tc3xx_Config.partitions[partition] : NULL;
+
+        if ((pc == NULL) || (!pc->userMode) || (pc->trapTest == NULL))
+        {
+            ret = SHM_E_ACCESS;
+        }
+        else
+        {
+            bool ok = ShM_Tc3xx_TrapRun(pc, SHM_TC3XX_TRAP_REQ_WRITE);
+
+            if (pc->probeRead && (!ShM_Tc3xx_TrapRun(pc, SHM_TC3XX_TRAP_REQ_READ)))
+            {
+                ok = false;
+            }
+
+            ShM_Tc3xx_TrapSet(pc->trapTest, SHM_TC3XX_TRAP_IDLE);
+
+            if (ok)
+            {
+                if (pc->trapTest->passes < 0xFFFFFFFFU)
+                {
+                    pc->trapTest->passes++;
+                }
+
+                ret = SHM_E_OK;
+            }
+            else
+            {
+                ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+                ShM_Tc3xx_OwnProtectionLost(partition);
+            }
+        }
+    }
+
+    return ret;
+}
+
+void ShM_Tc3xx_MpuTrapProbe(void)
+{
+    if (!ShM_Tc3xx_IsSupervisor())
+    {
+        const ShM_PartitionIdType partition = ShM_Tc3xx_CallerPartition();
+        const ShM_Tc3xx_PartitionCfgType *pc =
+            (partition != SHM_PARTITION_INVALID) ? &ShM_Tc3xx_Config.partitions[partition] : NULL;
+
+        if ((pc != NULL) && (pc->trapTest != NULL) && (pc->probeTarget != NULL))
+        {
+            const uint32_t request = ShM_Tc3xx_TrapGet(pc->trapTest);
+
+            /* Without a request nothing is accessed. With a working MPU the
+             * statement after the access is not reached. */
+            if (request == SHM_TC3XX_TRAP_REQ_WRITE)
+            {
+                ShM_Tc3xx_TrapSet(pc->trapTest, SHM_TC3XX_TRAP_ARMED);
+                SHM_TC3XX_PROBE_WRITE(pc->probeTarget, SHM_TC3XX_TRAP_ESCAPED);
+                ShM_Tc3xx_TrapSet(pc->trapTest, SHM_TC3XX_TRAP_ESCAPED);
+            }
+            else if (request == SHM_TC3XX_TRAP_REQ_READ)
+            {
+                ShM_Tc3xx_TrapSet(pc->trapTest, SHM_TC3XX_TRAP_ARMED);
+                (void)SHM_TC3XX_PROBE_READ(pc->probeTarget);
+                ShM_Tc3xx_TrapSet(pc->trapTest, SHM_TC3XX_TRAP_ESCAPED);
+            }
+            else
+            {
+                /* not requested */
+            }
+        }
+    }
+}
+
+/* Partition whose task list holds @p task, or whose ISR list holds @p isr
+ * if that is an ISR. */
+static ShM_PartitionIdType ShM_Tc3xx_PartitionOf(ISRType isr, TaskType task)
+{
+    ShM_PartitionIdType partition = SHM_PARTITION_INVALID;
+    uint32_t i;
+    uint32_t k;
+
+    for (i = 0U; i < ShM_Tc3xx_Config.numPartitions; i++)
+    {
+        const ShM_Tc3xx_PartitionCfgType *pc = &ShM_Tc3xx_Config.partitions[i];
+
+        if (isr != INVALID_ISR)
+        {
+            for (k = 0U; k < pc->numIsrs; k++)
+            {
+                if (pc->isrs[k] == isr)
+                {
+                    partition = (ShM_PartitionIdType)i;
+                }
+            }
+        }
+        else
+        {
+            for (k = 0U; k < pc->numTasks; k++)
+            {
+                if (pc->tasks[k] == task)
+                {
+                    partition = (ShM_PartitionIdType)i;
+                }
+            }
+        }
+    }
+
+    return partition;
+}
+
+ProtectionReturnType ShM_Tc3xx_ProtectionHook(StatusType fatalError)
+{
+    ProtectionReturnType reaction = ShM_Tc3xx_Config.otherReaction;
+
+    if (fatalError == E_OS_PROTECTION_MEMORY)
+    {
+        /* Inside the hook the OS names the ISR or the task in which the
+         * error occurred. The ISR is asked for first: in an ISR, GetTaskID
+         * names the interrupted task. */
+        const ISRType isr = GetISRID();
+        TaskType task = INVALID_TASK;
+        ShM_PartitionIdType partition = SHM_PARTITION_INVALID;
+        bool expected = false;
+
+        if ((isr != INVALID_ISR) || ((GetTaskID(&task) == E_OK) && (task != INVALID_TASK)))
+        {
+            partition = ShM_Tc3xx_PartitionOf(isr, task);
+        }
+
+        if (partition != SHM_PARTITION_INVALID)
+        {
+            const ShM_Tc3xx_PartitionCfgType *pc = &ShM_Tc3xx_Config.partitions[partition];
+
+            reaction = pc->violationReaction;
+
+            if ((isr == INVALID_ISR) && (pc->trapTest != NULL) && (task == pc->probeTask) &&
+                (ShM_Tc3xx_TrapGet(pc->trapTest) == SHM_TC3XX_TRAP_ARMED))
+            {
+                /* the access of the trap test: only the probe task ends */
+                ShM_Tc3xx_TrapSet(pc->trapTest, SHM_TC3XX_TRAP_TRAPPED);
+                reaction = PRO_TERMINATETASKISR;
+                expected = true;
+            }
+        }
+
+        if (!expected)
+        {
+            /* a real violation: the MPU did its work, the software did not */
+            ShM_Tc3xx_Raise(ShM_Tc3xx_Config.privilegedLatch, partition, SHM_CHANNEL_NONE,
+                            SHM_EVT_MEMPROT);
+        }
+    }
+
+    return reaction;
 }
 
 bool ShM_Tc3xx_TakeEvent(ShM_Tc3xx_EventLatchType *latch, ShM_EventType event,

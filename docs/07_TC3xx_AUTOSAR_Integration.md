@@ -79,7 +79,7 @@ The ShM core in `src/` is unchanged. Nothing in the core depends on AUTOSAR or o
 | `ShM_Port_MacGenerate` / `MacVerify` | `Csm_MacGenerate` / `Csm_MacVerify` in streaming mode with the job that is configured for key, calling partition and direction | SWS Csm 8.3.3, chapter 5 | IR-005 |
 | `ShM_Port_MemProtApply` | Nothing is programmed: the MPU belongs to the OS and is configured statically. Checks the address of the area and the protection registers. | chapter 3 | IR-006 |
 | `ShM_Port_MemProtVerify` | `CheckTaskMemoryAccess` / `CheckISRMemoryAccess` for every task and ISR of the partition, plus the checks of `MemProtApply`. If the partition itself calls from user mode: also the MPU registers of the core (3.4) | SWS_Os_00513, SWS_Os_00512, TC1.6.2 memory protection system | IR-006, IR-007, IR-020 |
-| `ShM_Port_ReportEvent` | stores the event in a latch in the private RAM of the caller; no call into Dem or IdsM | chapter 6 | IR-009 |
+| `ShM_Port_ReportEvent` | stores the event in a latch in the private RAM of the caller; no call into Dem or IdsM. For the events configured for it: safe state callout | chapters 3.6, 6 | IR-009, IR-023 |
 
 Additional services of the port (`port/tc3xx/ShM_Tc3xx.h`):
 
@@ -87,10 +87,14 @@ Additional services of the port (`port/tc3xx/ShM_Tc3xx.h`):
 |---|---|
 | `ShM_Tc3xx_CheckIsolation()` | checks the complete access matrix in the tables of the OS, see 3.3 |
 | `ShM_Tc3xx_CheckMpu()` | checks the MPU registers of the core for the calling partition against the configuration, see 3.4 |
+| `ShM_Tc3xx_MpuTrapTest()`, `ShM_Tc3xx_MpuTrapProbe()` | show that the MPU refuses an illegal access of the calling partition, see 3.5 |
+| `ShM_Tc3xx_ProtectionHook()` | to be called from the ProtectionHook of the OS: separates the trap test from a violation and returns the reaction, see 3.6 |
+| `ShM_Tc3xx_Cbk_SafeState()` | callout of the integrator: request for the safe state of the ECU, see 3.6 |
 | `ShM_Tc3xx_DispatchEvents()` | hands latched events to the callout `ShM_Tc3xx_Cbk_Event` (Dem / IdsM) |
 | `ShM_Tc3xx_TakeEvent()` | reads and clears one latched event |
 
-The port has no variables of its own. Its configuration `ShM_Tc3xx_Config` is a constant in flash.
+The port has no variables of its own. Its configuration `ShM_Tc3xx_Config` is a constant in flash;
+the event latches and the state of the trap test are objects of the integrator named in it.
 
 ## 3 Memory and protection
 
@@ -140,11 +144,13 @@ confidentiality between partitions is not needed, areas of one owner can share o
 | private objects of the stack (module state of every partition, context of every endpoint) × every task and ISR: the owner can write, no other partition can. Read access of others is not checked, the objects hold no payload | `ShM_Tc3xx_CheckIsolation` | as above |
 | MPU registers of the core for the areas of the calling partition (3.4) | `ShM_Port_MemProtVerify` | every `ShM_MainFunction` of a partition with `userMode` |
 | MPU registers of the core for every area and every private object, as the calling partition sees them; memory protection enabled; user mode (3.4) | `ShM_Tc3xx_CheckMpu` | in every partition with `userMode`: once after `StartOS` before data is exchanged, then cyclically at a low rate |
+| the MPU refuses a write and a read access of the calling partition to a word outside its ranges, and the OS reaches the ProtectionHook (3.5) | `ShM_Tc3xx_MpuTrapTest` | in every partition with a trap test: once after `StartOS`, then cyclically at a low rate |
 
 A partition for which no task and no ISR is configured cannot be verified; that is reported as a
 fault, not as a pass (IR-007). The checks of the first five rows use the access rights the OS has
 in its tables. They find configuration errors and corruption of those tables, for every task and
-ISR, from one place. The last two rows read the registers of the MPU itself (3.4).
+ISR, from one place. The next two rows read the registers of the MPU itself (3.4). The last row
+is the only one that makes the MPU act (3.5).
 
 Second layer (recommended): the bus level protection of DSPR and DLMU limits write access per
 master tag, independent of the CPU MPU. It is set by the start-up code under Safety ENDINIT. List
@@ -194,15 +200,115 @@ Limits:
 - A partition configured with `userMode = false` (trusted OS-Application) is not confined by the
   MPU and has nothing to compare; the service returns `SHM_E_ACCESS` for it.
 - It is a comparison of register contents. It does not show that the MPU traps an illegal access;
-  that needs a fault injection test on the target (chapter 10).
+  that is the purpose of the trap test (3.5).
 - Cost: 3 register reads plus 2 per enabled range, then a comparison per object. With the
   example (3 to 5 ranges per partition, 19 objects) this is small against the HSM round trip of
   one authenticated message, but it is not measured (chapter 10).
 
 Reaction: a deviation is latched as `SHM_EVT_MEMPROT` with the channel and forwarded to Dem and
-IdsM. The data path does not depend on it, because every message is still verified end to end
-(safety concept, chapter 5). The fault is a latent one: the integrator decides how long the
-vehicle may continue with it (AoU-T13).
+IdsM, and the partition reacts as described in 3.6. Every message is still verified end to end
+(safety concept, chapter 5), but the private data of a partition without intact protection is no
+longer trustworthy.
+
+### 3.5 Trap test of the MPU
+
+The read-back of 3.4 compares register contents. `ShM_Tc3xx_MpuTrapTest` shows that the MPU acts
+on them: it performs an access that must be refused and passes only if it was.
+
+```
+task of the partition (user mode)             probe task (same partition, higher priority)
+  ShM_Tc3xx_MpuTrapTest()
+    state := REQ_WRITE
+    ActivateTask(probeTask) ----------------->  ShM_Tc3xx_MpuTrapProbe()
+                                                  state := ARMED
+                                                  write to probeTarget
+                                                        |  memory protection trap
+                                                OS: ProtectionHook(E_OS_PROTECTION_MEMORY)
+                                                  ShM_Tc3xx_ProtectionHook()
+                                                    probe task of a partition whose state is ARMED
+                                                    state := TRAPPED
+                                                    return PRO_TERMINATETASKISR
+    <---------------- probe task terminated by the OS
+    state == TRAPPED ?   then the same with a read access (probeRead)
+    state := IDLE
+```
+
+Configuration per partition (`ShM_Tc3xx_PartitionCfgType`):
+
+| Member | Content |
+|---|---|
+| `trapTest` | state of the test, in the private section of the partition. No initialisation needed. `NULL`: no trap test |
+| `probeTask` | a basic task of the OS-Application whose only content is `ShM_Tc3xx_MpuTrapProbe()`. Higher priority than every task that calls the test, so that it has run when `ActivateTask` returns. It is listed in `tasks` like every task of the partition |
+| `probeTarget` | a word that the partition can neither write nor (with `probeRead`) read and that nothing else uses. The example uses one word in the privileged section for all partitions |
+| `probeRead` | also test a read access. Set it unless the target is in a section the partition may read |
+
+The test fails, and is reported, in every case in which the expected trap is not confirmed:
+
+| Situation | Result |
+|---|---|
+| the access is carried out (MPU does not trap, protection switched off, target inside an enabled range) | the probe task continues and stores ESCAPED; the target holds the pattern `SHM_TC3XX_TRAP_ESCAPED` |
+| `ActivateTask` fails, or the probe task has not run when it returns (priority too low, caller not preemptable) | the state is still the request |
+| the hook is not reached, cannot name the task, or the probe task is not in the task list of the partition | the state is still ARMED; the hook treats the access as a violation (3.6) |
+| the state is not stored consistently (value and complement) | no valid state |
+| no target configured | nothing is accessed, the test fails |
+| called in supervisor mode | fails without an access: nothing confines the caller |
+
+For a caller that is no partition, a partition with `userMode = false` or one without `trapTest`
+the service returns `SHM_E_ACCESS`: nothing was tested.
+
+Limits:
+
+- One address per partition and access type is tested. A fault of the MPU that concerns only
+  other ranges is not found. The test shows that the protection is active for the protection set
+  of the caller and that the path from trap to hook works.
+- As in 3.4, a task sees its own protection set only. If ISRs of a partition run with another
+  set, they are not covered.
+- Cost per call: two task activations and two traps. Not measured (chapter 10).
+- The hook cannot see which address was accessed. It recognises the test by the task and by the
+  announcement, both of which the partition itself controls. A compromised partition can
+  therefore let its own probe task perform one refused access per announcement without being
+  stopped for it. The access is still refused. See the residual risk in chapter 9.
+
+### 3.6 Reaction: safe state
+
+Three levels, from the inside out:
+
+| Level | What happens | Configured by |
+|---|---|---|
+| Partition of ShM | `ShM_MainFunction`, `ShM_Tc3xx_CheckMpu` or `ShM_Tc3xx_MpuTrapTest` finds the memory protection of the calling partition deviating: the partition enters `SHM_STATE_FAULT` before the service returns and exchanges no data until the next `ShM_Init`. Its readers get `SHM_E_TIMEOUT`. | `memProtReaction` of the partition in `ShM_Lcfg.c` (`SHM_REACTION_FAIL_SILENT` / `SHM_REACTION_REPORT`) |
+| OS | A task or ISR violates the memory protection: the OS calls the ProtectionHook, `ShM_Tc3xx_ProtectionHook` returns the reaction for the partition it belongs to. | `violationReaction` per partition, `otherReaction` for everything else |
+| ECU | For every event listed in `safeStateEvents` the port calls `ShM_Tc3xx_Cbk_SafeState(partition, channel, event)` when the event is detected. | `safeStateEvents`, and the callout itself |
+
+The callout runs where the event is detected: inside a safety function of a partition in user
+mode, in start-up code, in a trusted task, or in the ProtectionHook. It therefore only stores the
+request in memory that context may write, and returns. It does not call ShM, Dem or IdsM and does
+not block. The slow path through `ShM_Tc3xx_DispatchEvents` to Dem and IdsM stays as it is.
+
+The example (`config/example_tc3xx/ShM_Tc3xx_Cbk.c`) keeps one request word per partition in its
+private section and one in the privileged section for requests without partition.
+`ShM_Integration_SafeStateRequested(partition)` is meant to be asked by each partition before it
+gives its alive indication to the watchdog manager; `ShM_Integration_EcuSafeStateRequested()` by a
+trusted task. What follows (SMU software alarm, safety manager, external watchdog not served) is
+project specific and not part of this repository.
+
+`ShM_Tc3xx_ProtectionHook(Fatalerror)` is called from the `ProtectionHook` of the project:
+
+| Error | Cause, as the OS names it with `GetISRID` and `GetTaskID` | Return value | Further reaction |
+|---|---|---|---|
+| `E_OS_PROTECTION_MEMORY` | probe task of a partition whose trap test announced the access, not an ISR | `PRO_TERMINATETASKISR` | test marked as trapped; no event |
+| `E_OS_PROTECTION_MEMORY` | any other task or ISR in the lists of a partition | `violationReaction` of that partition | `SHM_EVT_MEMPROT` in the privileged latch; callout with the partition |
+| `E_OS_PROTECTION_MEMORY` | a task or ISR in no list, or not known | `otherReaction` | `SHM_EVT_MEMPROT` in the privileged latch; callout without partition |
+| any other | – | `otherReaction` | none: timing, stack and other errors are handled by the project before or after this call |
+
+Choice of `violationReaction`: `PRO_SHUTDOWN` for partitions with safety functions.
+`PRO_TERMINATEAPPL` for a partition whose loss the others tolerate; they see the timeout of its
+channels. `PRO_TERMINATEAPPL_RESTART` only together with a re-initialisation of ShM, because a
+single partition is not restarted on its own (AoU-14). `PRO_TERMINATETASKISR` leaves a partition
+running after a violation and is not suitable.
+
+Events of untrusted callers that are no partition are neither latched nor passed to the callout:
+such code cannot ask for the safe state of the ECU.
+
 
 ## 4 Freshness: trip counter in Fee
 
@@ -389,13 +495,16 @@ CPU0, supervisor mode, before the other cores run
 StartOS
   NvM_ReadAll                   NvM uses Fee from here on
   first task: ShM_Tc3xx_CheckIsolation()
-  first task of every partition: ShM_Tc3xx_CheckMpu()
+  first task of every partition: ShM_Tc3xx_CheckMpu(), ShM_Tc3xx_MpuTrapTest()
+
+ProtectionHook(Fatalerror)      return ShM_Tc3xx_ProtectionHook(Fatalerror)
 ```
 
 `config/example_tc3xx/ShM_Integration.c` contains this sequence. The result of `ShM_FvM_Init` is
 not evaluated by the caller on purpose: `ShM_Init` is always called and fails closed if there is no
-trip counter. If `ShM_Init`, the first `ShM_Tc3xx_CheckIsolation` or the first `ShM_Tc3xx_CheckMpu`
-of a partition does not return `SHM_E_OK`, the ECU stays in its safe state.
+trip counter. If `ShM_Init`, the first `ShM_Tc3xx_CheckIsolation`, or the first `ShM_Tc3xx_CheckMpu`
+or `ShM_Tc3xx_MpuTrapTest` of a partition does not return `SHM_E_OK`, the ECU stays in its safe
+state. `ShM_Integration_InitPreOs` also withdraws the safe state requests of the example callout.
 
 | Function | Context | Period |
 |---|---|---|
@@ -404,6 +513,9 @@ of a partition does not return `SHM_E_OK`, the ECU stays in its safe state.
 | `ShM_Tc3xx_DispatchEvents` | QM task of **each** partition (it forwards the events of its caller only); one trusted task for the privileged latch. May preempt and be preempted by the ShM services: the latch is written with single word accesses | 10 … 100 ms |
 | `ShM_Tc3xx_CheckIsolation` | any task. Checks the shared areas and the private objects of the stack (module states, endpoint contexts) for every configured task and ISR | after `StartOS`, then e.g. 100 ms … 1 s |
 | `ShM_Tc3xx_CheckMpu` | a task of **each** partition with `userMode`, in user mode. The example calls it in the background task of each partition, before `ShM_Tc3xx_DispatchEvents` | after `StartOS`, then e.g. 100 ms … 1 s |
+| `ShM_Tc3xx_MpuTrapTest` | a preemptable task of **each** partition with a trap test, in user mode, holding no resource. The example calls it in the background task after `ShM_Tc3xx_CheckMpu` | after `StartOS`, then within the time allowed for a latent fault of the MPU (AoU-T15) |
+| `ShM_Tc3xx_MpuTrapProbe` | the probe task of each partition: a basic task, activated only by the trap test, priority above every task that calls the test | – |
+| `ShM_Tc3xx_ProtectionHook` | `ProtectionHook` of the OS | on a protection error |
 
 ## 9 Assumptions of use of this port
 
@@ -423,8 +535,12 @@ They refine the assumptions of the [safety and security manual](05_Safety_and_Se
 | AoU-T10 | On the TC1.6.2 core an aligned 32-bit load or store is a single access, and DSYNC completes all earlier data accesses of the core before the next instruction. The integrator confirms this, and the absence of contrary errata, for the derivative and stepping in use. | AoU-10 |
 | AoU-T11 | Data that needs an integrity above that of the PduR partition is not passed through the PduR adapter without end-to-end protection. | AoU-08 |
 | AoU-T12 | The expected values of the protection registers in `regChecks` are derived from the user manual of the derivative and reviewed. | AoU-18 |
-| AoU-T13 | `userMode` is set for every non-trusted OS-Application. Each such partition calls `ShM_Tc3xx_CheckMpu` after `StartOS` and then cyclically, from every kind of context (task, category 2 ISR) that runs with a protection set of its own. The integrator defines the reaction to `SHM_E_FAULT` and to the event `SHM_EVT_MEMPROT` within the time allowed for a latent fault of the MPU. | AoU-03 |
+| AoU-T13 | `userMode` is set for every non-trusted OS-Application. Each such partition calls `ShM_Tc3xx_CheckMpu` after `StartOS` and then cyclically, from every kind of context (task, category 2 ISR) that runs with a protection set of its own. | AoU-03 |
 | AoU-T14 | Every linker section of chapter 3.2 starts and ends on a multiple of 8 bytes and holds only the objects named there, so that one data protection range covers exactly one section. | AoU-03 |
+| AoU-T15 | Each partition with `userMode` has a trap test (3.5) and calls `ShM_Tc3xx_MpuTrapTest` after `StartOS` and then with a period that fits the time allowed for a latent fault of the MPU. The probe task is a basic task of the same OS-Application with a priority above every caller of the test, it is activated by nothing else, and it is in the task list of the partition. The probe target is a word that no non-trusted OS-Application can write or read and that nothing else uses. | AoU-02, AoU-03 |
+| AoU-T16 | The `ProtectionHook` of the project calls `ShM_Tc3xx_ProtectionHook` for every error and returns its value, or a stronger reaction. Inside the ProtectionHook the OS returns the task or ISR that caused the error from `GetTaskID` and `GetISRID`. `PRO_TERMINATETASKISR` ends the probe task and lets the task that activated it continue. | AoU-02 |
+| AoU-T17 | `ShM_Tc3xx_Cbk_SafeState` only stores the request in memory the detecting context may write, returns without blocking and calls no ShM, Dem or IdsM service. The integrator defines what the ECU does with the request and within which time, and makes sure the request is evaluated by a context that keeps running when the partition concerned is stopped. `safeStateEvents` contains at least `SHM_EVT_MEMPROT` and `SHM_EVT_INTERNAL_FAULT`. | AoU-08, AoU-11 |
+| AoU-T18 | `memProtReaction` is `SHM_REACTION_FAIL_SILENT` and `violationReaction` is `PRO_SHUTDOWN` (or a reaction that leads to a re-initialisation of ShM) for every partition with safety functions. `PRO_TERMINATETASKISR` is not used as `violationReaction`. | AoU-14 |
 
 Residual security risk (threat T17 of the cybersecurity concept): an attacker who can rewrite the
 data flash can set the trip counter back. To replay messages recorded in an earlier trip the same
@@ -433,15 +549,29 @@ first step in the field. Where that is not sufficient, keep the trip counter
 in the HSM (secure storage or monotonic counter of the HSM firmware) and return it from
 `ShM_Port_GetEpoch`; nothing else changes.
 
+Residual security risk of the trap test: the ProtectionHook recognises the test by the task and
+by the announcement in the private memory of the partition, both under control of that partition.
+An attacker who controls a partition can announce a test and let the probe task perform an
+access of the attacker's choice. The MPU refuses the access, but the partition is not stopped and
+no event is raised for it. The attacker gains one refused access per announcement, and thereby
+the knowledge whether an address is accessible, which the partition can also get from its MPU
+registers. Where that is not acceptable, compare the address of the trapping instruction (return
+address in the context the OS saved) with the address of the access in `ShM_Tc3xx_MpuTrapProbe`
+inside the hook; that needs an interface of the OS in use and is not implemented here.
+
 ## 10 Verification status
 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
-- Test cases TC-24 … TC-36 and TC-38 … TC-40 against mocks of Os, Csm, Fee, PduR, Dem, IdsM and a
-  simulation of PSW, DSYNC, the memory protection registers, other registers and address
-  segments: 650 checks, all pass.
-- The tests of the MPU read-back were checked with six deliberate defects in the check (mutants);
-  each one makes at least one test case fail.
+- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-45 against mocks of Os, Csm, Fee, PduR,
+  Dem, IdsM and a simulation of PSW, DSYNC, the memory protection registers, other registers and
+  address segments: 853 checks, all pass.
+- The trap is simulated: the mock decides from the simulated MPU registers whether an access
+  traps, calls the ProtectionHook and ends the probe task. No real trap was taken.
+- The tests of the MPU read-back were checked with six deliberate defects in the check (mutants),
+  the tests of the safe state reaction, the trap test and the hook with twelve; each one makes at
+  least one test case fail, except one that changes nothing with a valid configuration (the hook
+  ignoring that an ISR is the cause; the task is unknown then anyway).
 - 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_FvM.c` and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
   as a 32-bit program in which, as on TriCore, `uint32` and `uint32_t` are different types.
@@ -454,7 +584,9 @@ Open:
 | Compile with the target compiler (TASKING, HighTec or other); the intrinsics in `ShM_Tc3xx_Hw.h` and the pragmas in `ShM_MemMap.h` are written from the Infineon iLLD and compiler conventions and are untested | the port is not proven to build |
 | Run the test suite on a TC3xx (or an instruction set simulator), including multi-core stress on real cores | host tests cannot show the memory ordering of the TriCore, AoU-T10 |
 | Integration test with the real OS, crypto stack, HSM firmware, Fee and PduR of the project | the mocks implement the specifications as I read them; vendor implementations differ in details (e.g. `MemoryStartAddressType`, Csm parameter checks, Fee behaviour for never written blocks) |
-| MPU fault injection on target: write from a reader partition must trap | proves the OS configuration, not only the OS tables |
+| Trap test, ProtectionHook and safe state callout on the target with the real OS: trap class and error code for a refused data access, what `GetTaskID` / `GetISRID` return inside the hook, `PRO_TERMINATETASKISR` for the probe task, priorities | the sequence of 3.5 is tested against a mock of the OS only (AoU-T16) |
+| MPU fault injection on target for the areas themselves: write from a reader partition must trap | the trap test uses one address per partition; it does not replace a test per area |
+| Reaction of the ECU to a safe state request, and its timing | project specific, not part of this repository (AoU-T17) |
 | WCET and stack of `ShM_Write` / `ShM_Read` including the HSM round trip; duration of `ShM_FvM_Init` (data flash write) in the start-up budget | timing requirements of the item |
 | Review of register addresses, segment list and bus protection values against the user manual of the derivative | values here are from the TC39x register files |
 | `ShM_Sections.lsl` is an illustration and has not been linked | memory placement is essential for the isolation argument |

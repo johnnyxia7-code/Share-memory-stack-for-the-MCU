@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "tc3xx_mpu_model.h"
 #include "ShM_CfgTypes.h"
+#include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "Stubs.h"
 
@@ -96,6 +97,24 @@ static void model_collect(void)
                 model_add(ch->readerArea.base, ch->readerArea.words * 4U,
                           MODEL_READ(reader) | MODEL_WRITE(reader) | MODEL_READ(ch->writer));
             }
+        }
+    }
+
+    /* private data of the port; the target of the trap test is in a section
+     * no partition can access */
+    for (i = 0U; i < ShM_Tc3xx_Config.numPartitions; i++)
+    {
+        const ShM_Tc3xx_PartitionCfgType *pc = &ShM_Tc3xx_Config.partitions[i];
+
+        if (pc->trapTest != NULL)
+        {
+            model_add(pc->trapTest, (uint32_t)sizeof(ShM_Tc3xx_TrapTestType),
+                      MODEL_READ(i) | MODEL_WRITE(i));
+        }
+
+        if (pc->probeTarget != NULL)
+        {
+            model_add(pc->probeTarget, 4U, 0U);
         }
     }
 }

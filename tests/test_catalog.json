@@ -3,12 +3,12 @@
   "project": "ShM - Shared Memory Manager for multi-core automotive MCUs",
   "name": "ShM stack, AURIX TC3xx port, freshness value manager, PduR adapter",
   "doc_id": "SHM-TCC-001",
-  "revision": "1.1",
+  "revision": "1.2",
   "asil": "ASIL D (target of the design, not a compliance claim)",
   "environment": "host PC (x86-64 Linux): GCC 13 and Clang 18, release, ASan + UBSan and -m32 builds; no target hardware",
   "tool": "CTest with the harness tests/test_util.h; GitHub Actions workflow .github/workflows/ci.yml",
   "pass_rule": "A test case passes if every check of its function passes: the harness prints PASS for the test case and the test program ends with exit code 0. Expected values are exact (return codes, states, counters, tick counts); no tolerance is applied.",
-  "automation_date": "2026-12-22",
+  "automation_date": "2026-12-24",
   "not_covered": "No test on target hardware (TC3xx) or with the real OS, crypto stack, HSM, Fee and PduR; no resource usage test (WCET, stack); no back-to-back test; MC/DC not measured; no penetration or fuzz test. See docs/06_Verification_Report.md, chapter 6.",
   "history": [
    {
@@ -21,6 +21,12 @@
     "revision": "1.1",
     "date": "2026-12-24",
     "change": "TC-38 to TC-40 added for the read-back of the memory protection registers of the core (IR-019 to IR-021); TC-35 extended by a trusted partition and by the register check without read isolation. Added after the review of revision 1.0; not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.2",
+    "date": "2026-12-24",
+    "change": "TC-41 to TC-45 added for the safe state reaction, the MPU trap test and the ProtectionHook handler (SSR-019, IR-022 to IR-025); TC-05, TC-21, TC-27, TC-35, TC-36, TC-39 and TC-40 updated for the configured reaction. Added after the review of revision 1.0; not reviewed.",
     "status": "Draft, not independently reviewed"
    }
   ],
@@ -133,8 +139,8 @@
     "fault injection"
    ],
    "precondition": "mutable copy of the example configuration",
-   "inputs": "each rule violated once: counts, ids, kinds, lengths, readers, depth (0, 3, > max, not a power of two), retries, area base / size / alignment / wrap, overlapping areas (4 combinations), shared contexts, private object inside / at the first and last byte of / directly beside a shared area; 8 parameters changed one at a time for the signature (timeoutTicks, maxDeltaCounter, keyId, sec, writer, reader context, module state object, reader area base)",
-   "expected": "SHM_E_CONFIG for every violated rule, SHM_E_OK for the valid neighbours (depth 1 and 2, object adjacent to an area); each of the 8 changed parameters changes the signature",
+   "inputs": "each rule violated once: counts, ids, kinds, lengths, readers, depth (0, 3, > max, not a power of two), retries, area base / size / alignment / wrap, overlapping areas (4 combinations), shared contexts, private object inside / at the first and last byte of / directly beside a shared area, reaction code of a partition that is none of the two defined ones (0, 0x97); 9 parameters changed one at a time for the signature (timeoutTicks, maxDeltaCounter, keyId, sec, writer, reader context, module state object, reaction of a partition, reader area base)",
+   "expected": "SHM_E_CONFIG for every violated rule, SHM_E_OK for the valid neighbours (depth 1 and 2, object adjacent to an area); each of the 9 changed parameters changes the signature",
    "priority": "Must-run",
    "rationale": "systematic configuration faults must not reach run time (SM-08, SM-09)"
   },
@@ -390,10 +396,10 @@
     "fault injection"
    ],
    "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
-   "inputs": "every guard word of every writer and reader area destroyed, one at a time (different bit each); each of the 13 MPU grants of the example changed; grants cannot be applied at ShM_Init",
-   "expected": "exactly one event GUARD naming the channel per destroyed guard word and no other event; exactly one event MEMPROT per changed grant, raised by the main function of the partition concerned; if the grants cannot be applied ShM_Init returns SHM_E_FAULT with one MEMPROT event per channel and every partition is in FAULT",
+   "inputs": "every guard word of every writer and reader area destroyed, one at a time (different bit each); each of the 13 MPU grants of the example changed, with a new start of the stack before each; grants cannot be applied at ShM_Init",
+   "expected": "exactly one event GUARD naming the channel per destroyed guard word and no other event; exactly one event MEMPROT per changed grant, raised by the main function of the partition concerned; that partition is in FAULT with one event INTERNAL_FAULT if it is configured to become silent (SAFETY, CTRL), and stays in RUN without further event if it is configured to report (COM); the other two partitions stay in RUN; if the grants cannot be applied ShM_Init returns SHM_E_FAULT with one MEMPROT event per channel and every partition is in FAULT",
    "priority": "Must-run",
-   "rationale": "detection of lost isolation (SM-01, SM-10)"
+   "rationale": "detection of lost isolation and the configured reaction of the partition concerned (SM-01, SM-10, SM-15)"
   },
   {
    "id": "TC-22",
@@ -492,7 +498,7 @@
    ],
    "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0 (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
    "inputs": "all areas in each of the 7 allowed segments; one area in each of 11 other segments (cached view, core local view, flash, peripherals); a protection register deviating at start-up and changed at run time; ShM_Port_MemProtApply / Verify with unknown partition, invalid access value, 0 words, null and unaligned address, wrong role, range one word too long; one task or ISR of the caller with more and one task with fewer rights than its role",
-   "expected": "SHM_E_OK for the correct set-up and no event from the cyclic supervision; SHM_E_FAULT from the start-up and from the port functions for every deviation (event MEMPROT with the channel and every partition in FAULT for a wrong segment); event MEMPROT with the channel from the main function of the caller for deviating rights or a changed register",
+   "expected": "SHM_E_OK for the correct set-up and no event from the cyclic supervision; SHM_E_FAULT from the start-up and from the port functions for every deviation (event MEMPROT with the channel and every partition in FAULT for a wrong segment); event MEMPROT with the channel from the main function of the caller for deviating rights or a changed register; the caller then is in FAULT (SAFETY, CTRL) or stays in RUN (COM) as configured",
    "priority": "Must-run",
    "rationale": "the stack must find a wrong OS or linker configuration (IR-006, IR-007)"
   },
@@ -626,11 +632,11 @@
     "fault injection",
     "equivalence classes"
    ],
-   "precondition": "stubs reset; OS tables as configured; ShM not initialised; port configuration without read isolation, without register checks, without Csm jobs, with one task for SAFETY and CTRL, COM served by an ISR only, CTRL without latch; CTRL configured as confined by the MPU (userMode), SAFETY and COM as trusted; memory protection registers programmed as configured",
-   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init; register check called by the trusted partition, also with the memory protection switched off; register check called by CTRL with correct registers, with read access to an area without relation, with write access to it",
-   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT; for the trusted partition SHM_E_ACCESS and no register comparison in ShM_Port_MemProtVerify; for CTRL SHM_E_OK with correct registers and with the foreign read access, SHM_E_FAULT with the foreign write access",
+   "precondition": "stubs reset; OS tables as configured; ShM not initialised; port configuration without read isolation, without register checks, without Csm jobs, with one task for SAFETY and one task plus the probe task for CTRL, COM served by an ISR; no event asks for the safe state; SAFETY trusted and without trap test, CTRL with a trap test that only writes, COM with a trap test without target; different ProtectionHook reactions per partition only, CTRL without latch; CTRL configured as confined by the MPU (userMode), SAFETY and COM as trusted; memory protection registers programmed as configured",
+   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init; register check called by the trusted partition, also with the memory protection switched off; register check called by CTRL with correct registers, with read access to an area without relation, with write access to it; trap test of CTRL with correct registers, with a readable target, with a writable target; trap test and probe function called by SAFETY; register check of COM with the memory protection switched off; trap test of COM; memory protection errors of a task of SAFETY, of CTRL, of the ISR of COM and of a task in no task list, and a timing error",
+   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT; for the trusted partition SHM_E_ACCESS and no register comparison in ShM_Port_MemProtVerify; for CTRL SHM_E_OK with correct registers and with the foreign read access, SHM_E_FAULT with the foreign write access, after which CTRL is in FAULT as ShM is configured and no safe state is requested; the trap test of CTRL passes with exactly one trap, also with the readable target, and fails with the writable target (target overwritten, pass counter unchanged); SHM_E_ACCESS and no access for SAFETY; COM reports MEMPROT and stays out of FAULT as configured; its trap test without target returns SHM_E_FAULT with event MEMPROT and without an access; the hook returns the reaction of the partition concerned and the default reaction for the unknown task and for the timing error; 4 memory protection events in the privileged latch; no safe state request at any time",
    "priority": "Must-run",
-   "rationale": "branches of the port that the example configuration does not reach; IR-021"
+   "rationale": "branches of the port that the example configuration does not reach; IR-021 to IR-025"
   },
   {
    "id": "TC-36",
@@ -643,10 +649,10 @@
     "fault injection"
    ],
    "precondition": "port configuration in which one partition has no task and no ISR",
-   "inputs": "ShM_Port_MemProtVerify for that partition; ShM_Tc3xx_CheckIsolation",
-   "expected": "SHM_E_FAULT and event MEMPROT: what cannot be checked is reported as a fault",
+   "inputs": "ShM_Port_MemProtVerify for that partition; ShM_Tc3xx_CheckIsolation; trap test of that partition, whose probe task is in no task list; trap test and probe function called by a confined partition without trap test",
+   "expected": "SHM_E_FAULT and event MEMPROT: what cannot be checked is reported as a fault; the trap test returns SHM_E_FAULT after one trap that the hook answers with the default reaction and reports in the privileged latch, pass counter 0; SHM_E_ACCESS and no further trap for the partition without trap test",
    "priority": "Must-run",
-   "rationale": "no silent pass of an unverifiable configuration (IR-007)"
+   "rationale": "no silent pass of an unverifiable configuration (IR-007, IR-024)"
   },
   {
    "id": "TC-37",
@@ -696,7 +702,7 @@
    ],
    "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK",
    "inputs": "one deviation at a time, registers restored after each: memory protection switched off; protection set 6; partition in supervisor mode; reader can write the whole area or 8 bytes of it; reader cannot read the area; range of an area ends 8 bytes early or begins 8 bytes late; owner cannot write its area; writer of a queue can write the acknowledge area; unrelated partition can write or read an area; foreign module state writable; own module state not writable; foreign reader context and writer context writable; foreign writer context readable; an area mapped to the end of the address space; all objects without address",
-   "expected": "SHM_E_FAULT and event MEMPROT in the latch of the calling partition, naming the channel (no channel for module states and for the protection as a whole; privileged latch for the supervisor mode call), nothing else pending; SHM_E_OK for the readable foreign writer context; SHM_E_OK for all three partitions after the last repair",
+   "expected": "SHM_E_FAULT and event MEMPROT in the latch of the calling partition, naming the channel (no channel for module states and for the protection as a whole; privileged latch for the supervisor mode call), the calling partition reacts as configured (FAULT with event INTERNAL_FAULT for SAFETY and CTRL, RUN for COM), nothing else pending; SHM_E_OK for the readable foreign writer context; SHM_E_OK for all three partitions after the last repair",
    "rationale": "every kind of deviation the registers can show is found and attributed (IR-019, IR-021)"
   },
   {
@@ -712,8 +718,89 @@
    ],
    "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK; ShM_Integration_CheckAfterStartOs returned SHM_E_OK",
    "inputs": "1 ms task of CTRL with correct registers; ShM_Port_MemProtVerify for an area with 0 words; write enable bit of CTRL for the area of VEHICLE_STATE set while the OS tables stay correct; ShM_Port_MemProtVerify for CTRL called by CTRL, by SAFETY and in supervisor mode; 1 ms task and background task of CTRL; ShM_GetChannelState; tasks of SAFETY and COM",
-   "expected": "the main function reads core registers and reports nothing; SHM_E_FAULT for 0 words; with the flipped bit ShM_Tc3xx_CheckIsolation still returns SHM_E_OK, ShM_Port_MemProtVerify returns SHM_E_FAULT when CTRL calls and SHM_E_OK from the other contexts; the 1 ms task of CTRL latches MEMPROT for VEHICLE_STATE, the background task forwards exactly one memory protection event to Dem; ShM_GetChannelState returns SHM_E_OK; SAFETY and COM report nothing",
-   "rationale": "a register upset that the OS tables do not show is found by the cyclic functions of the affected partition and reaches the diagnostic (IR-020, SSR-013)"
+   "expected": "the main function reads core registers and reports nothing; SHM_E_FAULT for 0 words; with the flipped bit ShM_Tc3xx_CheckIsolation still returns SHM_E_OK, ShM_Port_MemProtVerify returns SHM_E_FAULT when CTRL calls and SHM_E_OK from the other contexts; the 1 ms task of CTRL latches MEMPROT for VEHICLE_STATE, the background task forwards exactly one memory protection event to Dem; CTRL is in FAULT, ShM_GetChannelState returns SHM_E_FAULT, and the safe state is requested for CTRL only; SAFETY and COM report nothing",
+   "rationale": "a register upset that the OS tables do not show is found by the cyclic functions of the affected partition and reaches the diagnostic, and the partition reacts as configured (IR-020, SSR-013)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-41",
+   "title": "Safe state of a partition: configured reaction to lost memory protection, ShM_EnterSafeState",
+   "level": "SW integration",
+   "object": "stack (src/) with the simulation port: ShM_MainFunction, ShM_EnterSafeState",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; SAFETY and CTRL configured to become silent, COM to report",
+   "inputs": "one message VEHICLE_STATE written and read; one MPU grant of SAFETY changed, main function of SAFETY; grant repaired, main function again; tick advanced to the timeout of VEHICLE_STATE and one tick beyond, main function of CTRL; ShM_Init; one grant of COM changed, main function of COM; ShM_EnterSafeState called by CTRL (twice), by a caller that is no partition, and by CTRL after ShM_DeInit",
+   "expected": "SAFETY: events MEMPROT and INTERNAL_FAULT, state FAULT, ShM_Write, ShM_Read and ShM_GetChannelState return SHM_E_FAULT with length 0; the state stays FAULT after the repair; CTRL stays in RUN and gets VALID at the timeout tick, TIMEOUT and SHM_E_TIMEOUT one tick later; after ShM_Init SAFETY is in RUN and can write. COM: one event MEMPROT only, state RUN, data still exchanged. ShM_EnterSafeState: SHM_E_OK, one event INTERNAL_FAULT, state FAULT, unchanged by the main function and by a second call, the other partitions in RUN; SHM_E_ACCESS and event ACCESS_VIOLATION for the caller that is no partition; from UNINIT the state becomes FAULT and ShM_Init restores RUN",
+   "rationale": "a partition that can no longer rely on its memory protection stops exchanging data at once, its peers detect that by timeout, and only a new initialisation ends the state (SSR-019, SM-15)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-42",
+   "title": "TC3xx port: safe state callout and reaction to a failed register check",
+   "level": "SW integration",
+   "object": "ShM_Port_ReportEvent, ShM_Tc3xx_CheckMpu, ShM_Tc3xx_Cbk_SafeState of the example, ShM_EnterSafeState",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access; MEMPROT and INTERNAL_FAULT configured to ask for the safe state",
+   "inputs": "event TIMEOUT reported by COM; event MEMPROT reported by CTRL; task of the basic software; new start-up; event INTERNAL_FAULT reported by start-up code; event MEMPROT reported by an untrusted caller that is no partition; an event number that does not exist; one message VEHICLE_STATE written and read, then the write enable bit of CTRL for that area set and the register check called by CTRL; registers repaired, register check and 1 ms task of CTRL; write by SAFETY; new start-up; the same register fault for COM",
+   "expected": "no request after start-up and for TIMEOUT; for MEMPROT of CTRL the request is set for CTRL only, before the events are forwarded and without a Dem call, and is still set after the basic software task; the start-up withdraws it; the event of the start-up code sets a request without partition; no request and no latched event for the untrusted caller and for the unknown event number. Register check of CTRL: SHM_E_FAULT, CTRL in FAULT in the same call, ShM_Read and ShM_Write return SHM_E_FAULT, request set for CTRL, events MEMPROT (VEHICLE_STATE) and INTERNAL_FAULT, nothing else; after the repair the check returns SHM_E_OK but CTRL stays in FAULT; SAFETY in RUN, can write, no request for SAFETY; RUN again after the start-up. COM: SHM_E_FAULT, one event MEMPROT, state RUN, request set for COM",
+   "rationale": "the reaction to lost memory protection is taken where the fault is detected: the partition is silent as configured and the ECU is asked for its safe state without waiting for the diagnostic path (IR-022, IR-023, SSR-019)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-43",
+   "title": "TC3xx port: MPU trap test with a working MPU",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_MpuTrapTest, ShM_Tc3xx_MpuTrapProbe, ShM_Tc3xx_ProtectionHook, example integration",
+   "methods": [
+    "requirements-based",
+    "interface"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access; ShM_Integration_CheckAfterStartOs returned SHM_E_OK; target = 0",
+   "inputs": "trap test called by each of the three partitions; two more calls by CTRL with the pass counter at 0xFFFFFFFE; background task of every partition; probe task of CTRL activated without a request, probe function called directly, in supervisor mode and by a caller that is no partition while a request is stored; trap test called by SAFETY in supervisor mode and by a caller that is no partition",
+   "expected": "SHM_E_OK for every partition with exactly 2 traps and 2 activations of the probe task, the hook answers PRO_TERMINATETASKISR, test state idle, pass counter + 1, partition in RUN, target still 0, no event, no safe state request; the pass counter saturates at 0xFFFFFFFF; 6 traps and no Dem or IdsM call for the three background tasks; no trap and no access for the probe without request or from a context without test, the stored request unchanged; SHM_E_FAULT, event MEMPROT in the privileged latch and a safe state request for the supervisor mode call; SHM_E_ACCESS without trap or event for the caller that is no partition",
+   "rationale": "with a correct MPU the test passes in every partition, changes nothing and is not mistaken for a violation (IR-024)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-44",
+   "title": "TC3xx port: MPU trap test finds an MPU that does not trap",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_MpuTrapTest, ShM_Tc3xx_MpuTrapProbe, ShM_Tc3xx_ProtectionHook",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access; target = 0",
+   "inputs": "one fault at a time, repaired and the stack started again after each: the simulated MPU lets every access pass although its registers are correct (register check called first); target writable for CTRL; target readable for COM; memory protection switched off; ActivateTask of the probe task fails; the probe task is only made ready; a probe task that does nothing; a probe task that stores the result without its redundant copy; the hook cannot get the task from the OS; then the trap test of every partition without fault; background task of COM with the MPU that does not trap",
+   "expected": "for the MPU that does not trap: the register check returns SHM_E_OK, the trap test SHM_E_FAULT without a trap, the target holds the escape pattern, event MEMPROT without channel, SAFETY in FAULT with event INTERNAL_FAULT, safe state requested for SAFETY only, pass counter unchanged. For every fault: SHM_E_FAULT, event MEMPROT without channel in the latch of the caller, test state idle, safe state requested for the caller, FAULT for SAFETY and CTRL and RUN for COM; exactly one trap for the readable target; for the hook without task also PRO_SHUTDOWN and event MEMPROT in the privileged latch. After the repairs SHM_E_OK for all three, nothing pending, target 0. The background task of COM forwards one memory protection event to Dem and COM stays in RUN",
+   "rationale": "the trap test finds what the comparison of register contents cannot, and every way in which the test itself can fail to run counts as a failed test (IR-024, IR-022)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-45",
+   "title": "TC3xx port: ProtectionHook separates the trap test from a real violation",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_ProtectionHook, ProtectionHook and safe state callout of the example",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access",
+   "inputs": "timing protection error of a task of CTRL; memory protection error of a task of CTRL, of SAFETY and of COM; of the ISR of COM that interrupted a task of SAFETY; of an unknown ISR, of a task of the basic software, without a task, and with GetTaskID failing; of the probe task of COM with the test idle, requested but not announced, and announced; with the test of COM announced: error of another task of COM, of the ISR of COM that interrupted the probe task, of the probe task of CTRL, of the probe task with the announcement damaged, and a timing error of the probe task; a second error of the probe task after the accepted one; basic software task after a violation of CTRL",
+   "expected": "PRO_SHUTDOWN without event or request for the timing errors, the announcement unchanged; for every memory protection error that is not the announced access of the probe task: the reaction of the partition concerned (PRO_SHUTDOWN for SAFETY and CTRL, PRO_TERMINATEAPPL for COM, PRO_SHUTDOWN without partition), one event MEMPROT without channel in the privileged latch, nothing else pending, the safe state requested for exactly that partition (without partition for unknown causes), the test state unchanged; for the announced access of the probe task of COM: PRO_TERMINATETASKISR, test state trapped, no event, no request; the second error is a violation again; the basic software task forwards one memory protection event to Dem",
+   "rationale": "the trap test must not hide a real violation, and a real violation is reported, answered as configured and leads to the safe state request (IR-025)"
   }
  ]
 }

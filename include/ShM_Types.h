@@ -103,6 +103,17 @@ typedef uint8_t ShM_AccessType;
 #define SHM_ACCESS_RO       ((ShM_AccessType)0x5AU)
 #define SHM_ACCESS_RW       ((ShM_AccessType)0xA5U)
 
+/** Reaction of a partition when the cyclic read-back finds that its memory
+ *  protection deviates from the configuration. */
+typedef uint8_t ShM_ReactionType;
+/** The deviation is reported; the partition keeps exchanging data, which is
+ *  still verified end to end. */
+#define SHM_REACTION_REPORT         ((ShM_ReactionType)0x69U)
+/** The deviation is reported and the partition enters SHM_STATE_FAULT: it
+ *  neither sends nor receives until the stack is initialised again. Its
+ *  readers see a timeout and use their substitute values. */
+#define SHM_REACTION_FAIL_SILENT    ((ShM_ReactionType)0x96U)
+
 /* ------------------------------------------------------------------------- */
 /* Events reported through ShM_Port_ReportEvent()                            */
 /* The integrator maps them to Dem events and / or IdsM security events,     */

@@ -38,7 +38,7 @@ static const ShM_ChannelCfgType g_channels[] =
     }
 };
 
-static const ShM_PartitionCfgType g_partitions[] = { { &g_state0 }, { &g_state1 } };
+static const ShM_PartitionCfgType g_partitions[] = { { &g_state0, SHM_REACTION_REPORT }, { &g_state1, SHM_REACTION_REPORT } };
 
 const ShM_ConfigType ShM_Config = { g_channels, 1U, g_partitions, 2U };
 

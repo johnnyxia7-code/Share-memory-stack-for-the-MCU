@@ -126,6 +126,12 @@ static void os_config(void)
     Stub_Os_SetTaskApplication(Task_Com_5ms, OsApp_Com);
     Stub_Os_SetTaskApplication(Task_Com_Background, OsApp_Com);
     Stub_Os_SetTaskApplication(Task_Bsw_10ms, OsApp_Bsw);
+    Stub_Os_SetTaskApplication(Task_Safety_MpuProbe, OsApp_Safety);
+    Stub_Os_SetTaskApplication(Task_Ctrl_MpuProbe, OsApp_Ctrl);
+    Stub_Os_SetTaskApplication(Task_Com_MpuProbe, OsApp_Com);
+    Stub_Os_SetTaskBody(Task_Safety_MpuProbe, ShM_Integration_Task_MpuProbe);
+    Stub_Os_SetTaskBody(Task_Ctrl_MpuProbe, ShM_Integration_Task_MpuProbe);
+    Stub_Os_SetTaskBody(Task_Com_MpuProbe, ShM_Integration_Task_MpuProbe);
     Stub_Os_SetIsrApplication(Isr_Com_Gateway, OsApp_Com);
     Stub_Os_ClearGrants();
 
@@ -280,6 +286,29 @@ static uint32_t pending_all(void)
     }
 
     return total;
+}
+
+/* A partition whose memory protection failed reacts as configured: it is
+ * silent and reports that, or it goes on. Takes the event of the reaction
+ * and starts the stack again, as only that ends the safe state. */
+static bool reacted(ShM_PartitionIdType partition)
+{
+    const bool silent = (ShM_Config.partitions[partition].memProtReaction == SHM_REACTION_FAIL_SILENT);
+    bool ok;
+
+    as(partition);
+    ok = (ShM_GetState() == (silent ? SHM_STATE_FAULT : SHM_STATE_RUN));
+
+    if (silent)
+    {
+        ok = took_any(latch(partition), SHM_EVT_INTERNAL_FAULT) && ok;
+    }
+
+    as_startup();
+    ok = (ShM_Integration_InitPreOs() == SHM_E_OK) && ok;
+    as(partition);
+
+    return ok;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -590,6 +619,7 @@ static void test_port_memprot(void)
     ShM_MainFunction();
     CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CH_COM_COMMAND));
     Stub_Os_OverrideTask(Task_Safety_Background, false, 0U);
+    CHECK(reacted(SHM_PARTITION_SAFETY));
     clear_latches();
 
     /* a reader can write the area of the writer */
@@ -597,18 +627,22 @@ static void test_port_memprot(void)
     as(SHM_PARTITION_CTRL);
     ShM_MainFunction();
     CHECK(took(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT, SHM_CH_VEHICLE_STATE));
-    CHECK_EQ(pending_all(), 0U);
     Stub_Os_OverrideTask(Task_Ctrl_1ms, false, 0U);
+    CHECK(reacted(SHM_PARTITION_CTRL));
+    CHECK_EQ(pending_all(), 0U);
     clear_latches();
 
     /* a reader cannot read, a writer can only write */
     Stub_Os_OverrideTask(Task_Ctrl_1ms, true, 0U);
     ShM_MainFunction();
     CHECK(took(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT, SHM_CH_TORQUE_REQUEST));
+    Stub_Os_OverrideTask(Task_Ctrl_1ms, false, 0U);
+    CHECK(reacted(SHM_PARTITION_CTRL));
     Stub_Os_OverrideTask(Task_Ctrl_1ms, true, ACCESS_W);
     ShM_MainFunction();
     CHECK(took(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT, SHM_CH_TORQUE_REQUEST));
     Stub_Os_OverrideTask(Task_Ctrl_1ms, false, 0U);
+    CHECK(reacted(SHM_PARTITION_CTRL));
     clear_latches();
 
     /* an ISR of the partition with too many rights */
@@ -617,6 +651,8 @@ static void test_port_memprot(void)
     ShM_MainFunction();
     CHECK(took(latch(SHM_PARTITION_COM), SHM_EVT_MEMPROT, SHM_CH_COM_COMMAND));
     Stub_Os_OverrideIsr(Isr_Com_Gateway, false, 0U);
+    /* the QM partition is configured to report and to go on */
+    CHECK(reacted(SHM_PARTITION_COM));
     clear_latches();
 
     /* a protection register changes at run time */
@@ -625,6 +661,7 @@ static void test_port_memprot(void)
     ShM_MainFunction();
     CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CH_COM_COMMAND));
     *Stub_Hw_Sfr(DLMU_ACCEN) = DLMU_ACCEN_VALUE;
+    CHECK(reacted(SHM_PARTITION_SAFETY));
     clear_latches();
     ShM_MainFunction();
     CHECK_EQ(pending_all(), 0U);
@@ -646,7 +683,7 @@ static void test_port_isolation(void)
     as(SHM_PARTITION_SAFETY);
     checks = Stub_Os_MemoryCheckCount();
     CHECK_EQ(ShM_Integration_CheckAfterStartOs(), SHM_E_OK);
-    CHECK_EQ(Stub_Os_MemoryCheckCount() - checks, 126U);
+    CHECK_EQ(Stub_Os_MemoryCheckCount() - checks, 180U);
     CHECK_EQ(pending_all(), 0U);
 
     /* --- private objects: counters of the replay protection, ring positions,
@@ -1539,8 +1576,9 @@ static bool mpu_fault(ShM_PartitionIdType partition, ShM_ChannelIdType channel)
 
     as(partition);
     found = (ShM_Tc3xx_CheckMpu() == SHM_E_FAULT) &&
-            took(latch(partition), SHM_EVT_MEMPROT, channel) && (pending_all() == 0U);
+            took(latch(partition), SHM_EVT_MEMPROT, channel);
     os_config();
+    found = reacted(partition) && found && (pending_all() == 0U);
 
     return found;
 }
@@ -1633,6 +1671,7 @@ static void test_mpu_registers(void)
     CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
     CHECK(took_any(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT));
     os_config();
+    CHECK(reacted(SHM_PARTITION_CTRL));
 
     /* a caller that is no partition has no setting to check */
     Stub_Os_SetContext(OsApp_Bsw, false);
@@ -1657,11 +1696,13 @@ static void test_mpu_register_faults(void)
     CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
     CHECK(took_any(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT));
     os_config();
+    CHECK(reacted(SHM_PARTITION_SAFETY));
 
     /* a protection set that does not exist */
     Stub_Hw_SetProtectionSet(6U);
     CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
     CHECK(took_any(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT));
+    CHECK(reacted(SHM_PARTITION_SAFETY));
 
     /* the partition runs in supervisor mode: it could reprogram the MPU */
     as(SHM_PARTITION_SAFETY);
@@ -1729,6 +1770,7 @@ static void test_mpu_register_faults(void)
     CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
     CHECK(took_any(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT));
     os_config();
+    CHECK(reacted(SHM_PARTITION_CTRL));
 
     /* the untrusted writer of COM_COMMAND can write the context of its
      * reader: the counters of the replay protection */
@@ -1759,6 +1801,7 @@ static void test_mpu_register_faults(void)
     CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
     CHECK(took_any(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT));
     os_config();
+    CHECK(reacted(SHM_PARTITION_SAFETY));
 
     /* after every repair the check passes again */
     as(SHM_PARTITION_SAFETY);
@@ -1819,8 +1862,11 @@ static void test_mpu_registers_cyclic(void)
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection), memprot + 1U);
     CHECK_EQ(pending_all(), 0U);
 
-    /* the data path does not depend on it: the end-to-end checks still hold */
-    CHECK_EQ(ShM_GetChannelState(SHM_CH_VEHICLE_STATE, &state), SHM_E_OK);
+    /* CTRL is configured to become silent: it exchanges nothing any more */
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK_EQ(ShM_GetChannelState(SHM_CH_VEHICLE_STATE, &state), SHM_E_FAULT);
+    CHECK(ShM_Integration_SafeStateRequested(SHM_PARTITION_CTRL));
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_SAFETY));
 
     /* the other partitions are not affected */
     as(SHM_PARTITION_SAFETY);
@@ -1830,6 +1876,478 @@ static void test_mpu_registers_cyclic(void)
     ShM_Integration_Task_Com_5ms();
     ShM_Integration_Task_Com_Background();
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection), memprot + 1U);
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-42 .. TC-45 safe state reaction, MPU trap test, ProtectionHook          */
+/* ------------------------------------------------------------------------- */
+static ShM_Tc3xx_TrapTestType *trap(ShM_PartitionIdType partition)
+{
+    return ShM_Tc3xx_Config.partitions[partition].trapTest;
+}
+
+static volatile uint32_t *probe_target(void)
+{
+    return ShM_Tc3xx_Config.partitions[SHM_PARTITION_SAFETY].probeTarget;
+}
+
+static bool trap_is(ShM_PartitionIdType partition, uint32_t state)
+{
+    return (trap(partition)->state == state) && (trap(partition)->stateInv == ~state);
+}
+
+static void trap_set(ShM_PartitionIdType partition, uint32_t state)
+{
+    trap(partition)->state = state;
+    trap(partition)->stateInv = ~state;
+}
+
+static void restart(void)
+{
+    as_startup();
+    CHECK_EQ(ShM_Integration_InitPreOs(), SHM_E_OK);
+    clear_latches();
+}
+
+static bool no_request(void)
+{
+    return (!ShM_Integration_EcuSafeStateRequested()) &&
+           (!ShM_Integration_SafeStateRequested(SHM_PARTITION_SAFETY)) &&
+           (!ShM_Integration_SafeStateRequested(SHM_PARTITION_CTRL)) &&
+           (!ShM_Integration_SafeStateRequested(SHM_PARTITION_COM));
+}
+
+static void test_safe_state_reaction(void)
+{
+    const ShM_ChannelCfgType *vehicle = cfg(SHM_CH_VEHICLE_STATE);
+    uint8_t data[SHM_LEN_VEHICLE_STATE];
+    uint8_t buffer[64];
+    uint32_t length = 0U;
+    uint32_t dem;
+
+    setup();
+    fill(data, sizeof(data), 7U);
+    CHECK(no_request());
+    /* a partition that does not exist is never "not requested" */
+    CHECK(ShM_Integration_SafeStateRequested((ShM_PartitionIdType)SHM_NUM_PARTITIONS));
+
+    /* --- the callout ---------------------------------------------------------- */
+    /* an event that is not configured for it is reported only */
+    as(SHM_PARTITION_COM);
+    ShM_Port_ReportEvent(SHM_CH_COM_COMMAND, SHM_EVT_TIMEOUT);
+    CHECK(took(latch(SHM_PARTITION_COM), SHM_EVT_TIMEOUT, SHM_CH_COM_COMMAND));
+    CHECK(no_request());
+
+    /* a configured event: requested where it is detected, not when the
+     * events are forwarded, and without a call into Dem */
+    dem = Stub_Dem_Total();
+    as(SHM_PARTITION_CTRL);
+    ShM_Port_ReportEvent(SHM_CH_VEHICLE_STATE, SHM_EVT_MEMPROT);
+    CHECK(ShM_Integration_SafeStateRequested(SHM_PARTITION_CTRL));
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_SAFETY));
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_COM));
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    CHECK_EQ(Stub_Dem_Total(), dem);
+    CHECK(took(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT, SHM_CH_VEHICLE_STATE));
+
+    /* the task of the basic software sees it; the start-up withdraws it */
+    as_bsw();
+    ShM_Integration_Task_Bsw_10ms();
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    restart();
+    CHECK(no_request());
+
+    /* trusted code without partition: the request has no partition */
+    as_startup();
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_INTERNAL_FAULT);
+    CHECK(took(ShM_Tc3xx_Config.privilegedLatch, SHM_EVT_INTERNAL_FAULT, SHM_CHANNEL_NONE));
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_SAFETY));
+    restart();
+
+    /* untrusted code that is no partition cannot ask for the safe state */
+    Stub_Os_SetContext(OsApp_Bsw, false);
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+    CHECK(no_request());
+    CHECK_EQ(pending_all(), 0U);
+
+    /* an event number that does not exist */
+    as(SHM_PARTITION_CTRL);
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, (ShM_EventType)SHM_EVT_COUNT);
+    CHECK(no_request());
+    CHECK_EQ(pending_all(), 0U);
+
+    /* --- the register check of an ASIL partition fails ------------------------ */
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, sizeof(buffer), &length), SHM_E_OK);
+
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_CTRL),
+                    csfr(dpwe(SHM_PARTITION_CTRL)) | bit_of(vehicle->writerArea.base));
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+
+    /* silent at once, in the same call, and the ECU is asked for its safe state */
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, sizeof(buffer), &length), SHM_E_FAULT);
+    CHECK_EQ(ShM_Write(SHM_CH_TORQUE_REQUEST, data, SHM_LEN_TORQUE_REQUEST), SHM_E_FAULT);
+    CHECK(ShM_Integration_SafeStateRequested(SHM_PARTITION_CTRL));
+    CHECK(took(latch(SHM_PARTITION_CTRL), SHM_EVT_MEMPROT, SHM_CH_VEHICLE_STATE));
+    CHECK(took(latch(SHM_PARTITION_CTRL), SHM_EVT_INTERNAL_FAULT, SHM_CHANNEL_NONE));
+    CHECK_EQ(pending_all(), 0U);
+
+    /* the repaired register does not bring it back */
+    os_config();
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    ShM_Integration_Task_Ctrl_1ms();
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+
+    /* the others go on; SAFETY loses TORQUE_REQUEST by timeout */
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_SAFETY));
+    restart();
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+
+    /* --- the QM partition is configured to report only ------------------------- */
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_COM),
+                    csfr(dpwe(SHM_PARTITION_COM)) | bit_of(vehicle->writerArea.base));
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    CHECK(took(latch(SHM_PARTITION_COM), SHM_EVT_MEMPROT, SHM_CH_VEHICLE_STATE));
+    CHECK_EQ(pending_all(), 0U);
+    /* the request to the ECU is made all the same */
+    CHECK(ShM_Integration_SafeStateRequested(SHM_PARTITION_COM));
+}
+
+static void test_mpu_trap_test(void)
+{
+    uint32_t traps;
+    uint32_t activations;
+    uint32_t passes;
+    uint32_t p;
+
+    setup();
+    CHECK_EQ(ShM_Integration_CheckAfterStartOs(), SHM_E_OK);
+    *probe_target() = 0U;
+
+    /* every partition: the write and the read access end in the hook, the
+     * probe task is terminated, nothing is written, nothing is reported */
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        as((ShM_PartitionIdType)p);
+        traps = Stub_Os_TrapCount();
+        activations = Stub_Os_ActivationCount();
+        passes = trap((ShM_PartitionIdType)p)->passes;
+        CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+        CHECK_EQ(Stub_Os_TrapCount() - traps, 2U);
+        CHECK_EQ(Stub_Os_ActivationCount() - activations, 2U);
+        CHECK_EQ(Stub_Os_LastProtectionReturn(), PRO_TERMINATETASKISR);
+        CHECK(trap_is((ShM_PartitionIdType)p, SHM_TC3XX_TRAP_IDLE));
+        CHECK_EQ(trap((ShM_PartitionIdType)p)->passes, passes + 1U);
+        CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    }
+
+    CHECK_EQ(*probe_target(), 0U);
+    CHECK_EQ(pending_all(), 0U);
+    CHECK(no_request());
+
+    /* the counter of passed tests saturates */
+    as(SHM_PARTITION_CTRL);
+    trap(SHM_PARTITION_CTRL)->passes = 0xFFFFFFFEU;
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    CHECK_EQ(trap(SHM_PARTITION_CTRL)->passes, 0xFFFFFFFFU);
+
+    /* in the task schedule of the example: every background task runs it */
+    traps = Stub_Os_TrapCount();
+    as(SHM_PARTITION_SAFETY);
+    ShM_Integration_Task_Safety_Background();
+    as(SHM_PARTITION_CTRL);
+    ShM_Integration_Task_Ctrl_Background();
+    as(SHM_PARTITION_COM);
+    ShM_Integration_Task_Com_Background();
+    CHECK_EQ(Stub_Os_TrapCount() - traps, 6U);
+    CHECK_EQ(Stub_Dem_Total() + Stub_IdsM_Total(), 0U);
+
+    /* the probe task without a request does not access anything */
+    traps = Stub_Os_TrapCount();
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ActivateTask(Task_Ctrl_MpuProbe), E_OK);
+    ShM_Tc3xx_MpuTrapProbe();
+    /* nor from a context that has no test */
+    trap_set(SHM_PARTITION_CTRL, SHM_TC3XX_TRAP_REQ_WRITE);
+    Stub_Os_SetContext(OsApp_Ctrl, true);
+    ShM_Tc3xx_MpuTrapProbe();
+    Stub_Os_SetContext(OsApp_Bsw, false);
+    ShM_Tc3xx_MpuTrapProbe();
+    CHECK(trap_is(SHM_PARTITION_CTRL, SHM_TC3XX_TRAP_REQ_WRITE));
+    trap_set(SHM_PARTITION_CTRL, SHM_TC3XX_TRAP_IDLE);
+    CHECK_EQ(Stub_Os_TrapCount(), traps);
+    CHECK_EQ(*probe_target(), 0U);
+
+    /* --- callers that cannot run the test ----------------------------------- */
+    /* supervisor mode: nothing confines the caller, that is the finding */
+    as(SHM_PARTITION_SAFETY);
+    Stub_Os_SetContext(OsApp_Safety, true);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_FAULT);
+    CHECK(took(ShM_Tc3xx_Config.privilegedLatch, SHM_EVT_MEMPROT, SHM_CHANNEL_NONE));
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    restart();
+
+    /* no partition */
+    Stub_Os_SetContext(OsApp_Bsw, false);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_ACCESS);
+    CHECK_EQ(Stub_Os_TrapCount(), traps);
+    CHECK_EQ(pending_all(), 0U);
+    CHECK(no_request());
+}
+
+/* probe task bodies that do not behave like the real one */
+static void probe_does_nothing(void)
+{
+}
+
+static void probe_claims_trap(void)
+{
+    /* writes the result without the redundant copy */
+    trap(SHM_PARTITION_CTRL)->state = SHM_TC3XX_TRAP_TRAPPED;
+}
+
+/* The trap test of @p partition fails, is reported and the partition reacts
+ * as configured. Repairs the environment afterwards. */
+static bool trap_fault(ShM_PartitionIdType partition)
+{
+    bool found;
+
+    as(partition);
+    found = (ShM_Tc3xx_MpuTrapTest() == SHM_E_FAULT) &&
+            took(latch(partition), SHM_EVT_MEMPROT, SHM_CHANNEL_NONE) &&
+            trap_is(partition, SHM_TC3XX_TRAP_IDLE) &&
+            ShM_Integration_SafeStateRequested(partition);
+
+    Stub_Hw_DisableTraps(false);
+    Stub_Os_DeferActivation(false);
+    Stub_Os_SetActivateResult(E_OK);
+    Stub_Os_FailGetTaskId(false);
+    os_config();
+    *probe_target() = 0U;
+    found = reacted(partition) && found;
+
+    return found;
+}
+
+static void test_mpu_trap_faults(void)
+{
+    uint32_t traps;
+    uint32_t passes;
+
+    setup();
+    *probe_target() = 0U;
+    passes = trap(SHM_PARTITION_SAFETY)->passes;
+
+    /* the MPU lets the accesses pass although its registers are correct:
+     * the fault a comparison of register contents cannot find */
+    Stub_Hw_DisableTraps(true);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_OK);
+    traps = Stub_Os_TrapCount();
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_FAULT);
+    CHECK_EQ(Stub_Os_TrapCount(), traps);
+    CHECK_EQ(*probe_target(), SHM_TC3XX_TRAP_ESCAPED);
+    CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_MEMPROT, SHM_CHANNEL_NONE));
+    /* SAFETY is silent and the ECU is asked for its safe state */
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK(ShM_Integration_SafeStateRequested(SHM_PARTITION_SAFETY));
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_CTRL));
+    CHECK(took(latch(SHM_PARTITION_SAFETY), SHM_EVT_INTERNAL_FAULT, SHM_CHANNEL_NONE));
+    CHECK_EQ(pending_all(), 0U);
+    CHECK_EQ(trap(SHM_PARTITION_SAFETY)->passes, passes);
+    CHECK(trap_fault(SHM_PARTITION_SAFETY));
+    CHECK_EQ(pending_all(), 0U);
+
+    /* the partition may write the target */
+    Stub_Hw_SetCsfr(dpwe(SHM_PARTITION_CTRL),
+                    csfr(dpwe(SHM_PARTITION_CTRL)) | bit_of(probe_target()));
+    CHECK(trap_fault(SHM_PARTITION_CTRL));
+
+    /* it may only read it: the write access traps, the read access does not */
+    Stub_Hw_SetCsfr(dpre(SHM_PARTITION_COM),
+                    csfr(dpre(SHM_PARTITION_COM)) | bit_of(probe_target()));
+    traps = Stub_Os_TrapCount();
+    CHECK(trap_fault(SHM_PARTITION_COM));
+    CHECK_EQ(Stub_Os_TrapCount() - traps, 1U);
+    CHECK_EQ(pending_all(), 0U);
+
+    /* memory protection switched off */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_SYSCON, 0U);
+    CHECK(trap_fault(SHM_PARTITION_CTRL));
+
+    /* the probe task cannot be activated */
+    Stub_Os_SetActivateResult(E_OS_LIMIT);
+    CHECK(trap_fault(SHM_PARTITION_SAFETY));
+
+    /* it does not run before the result is looked at: wrong priority */
+    Stub_Os_DeferActivation(true);
+    CHECK(trap_fault(SHM_PARTITION_CTRL));
+
+    /* a task with another content is configured as probe task */
+    Stub_Os_SetTaskBody(Task_Ctrl_MpuProbe, probe_does_nothing);
+    CHECK(trap_fault(SHM_PARTITION_CTRL));
+
+    /* the result is in memory only once: not accepted */
+    Stub_Os_SetTaskBody(Task_Ctrl_MpuProbe, probe_claims_trap);
+    CHECK(trap_fault(SHM_PARTITION_CTRL));
+
+    /* The hook cannot tell which task trapped: it treats the access as a
+     * real violation, and the test does not pass. */
+    Stub_Os_FailGetTaskId(true);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_FAULT);
+    CHECK_EQ(Stub_Os_LastProtectionReturn(), PRO_SHUTDOWN);
+    CHECK(took(ShM_Tc3xx_Config.privilegedLatch, SHM_EVT_MEMPROT, SHM_CHANNEL_NONE));
+    CHECK(trap_fault(SHM_PARTITION_SAFETY));
+    clear_latches();
+
+    /* after every repair the test passes again */
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    CHECK_EQ(pending_all(), 0U);
+    CHECK_EQ(*probe_target(), 0U);
+
+    /* reported like every event: Dem and IdsM from the background task */
+    Stub_Hw_DisableTraps(true);
+    as(SHM_PARTITION_COM);
+    traps = Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection);
+    ShM_Integration_Task_Com_Background();
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection), traps + 1U);
+    /* the QM partition goes on */
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    Stub_Hw_DisableTraps(false);
+}
+
+/* A memory protection error that is no trap test: reported for the trusted
+ * context, the safe state is requested for @p partition (or without
+ * partition), the hook answers @p reaction. */
+static bool violation(ProtectionReturnType answer, ProtectionReturnType reaction,
+                      ShM_PartitionIdType partition)
+{
+    uint32_t p;
+    bool ok = (answer == reaction) &&
+              took(ShM_Tc3xx_Config.privilegedLatch, SHM_EVT_MEMPROT, SHM_CHANNEL_NONE) &&
+              (pending_all() == 0U) && ShM_Integration_EcuSafeStateRequested();
+
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        if (ShM_Integration_SafeStateRequested((ShM_PartitionIdType)p) != (p == (uint32_t)partition))
+        {
+            ok = false;
+        }
+    }
+
+    ShM_Integration_ClearSafeStateRequests();
+
+    return ok;
+}
+
+static void test_protection_hook(void)
+{
+    setup();
+
+    /* an error that is no memory protection error: not a matter of ShM */
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_TIME, Task_Ctrl_1ms), PRO_SHUTDOWN);
+    CHECK_EQ(pending_all(), 0U);
+    CHECK(no_request());
+
+    /* a task of an ASIL partition violates the memory protection */
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_1ms),
+                    PRO_SHUTDOWN, SHM_PARTITION_CTRL));
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Safety_Background),
+                    PRO_SHUTDOWN, SHM_PARTITION_SAFETY));
+
+    /* a task of the QM partition: only its OS-Application ends */
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_5ms),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+
+    /* an ISR of COM that interrupted a task of SAFETY: the ISR is the cause */
+    CHECK(violation(Stub_Os_RaiseProtectionIsr(E_OS_PROTECTION_MEMORY, Isr_Com_Gateway,
+                                               Task_Safety_1ms),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+
+    /* an ISR, a task or a context that belongs to no partition */
+    CHECK(violation(Stub_Os_RaiseProtectionIsr(E_OS_PROTECTION_MEMORY, (ISRType)9U,
+                                               Task_Safety_1ms),
+                    PRO_SHUTDOWN, SHM_PARTITION_INVALID));
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Bsw_10ms),
+                    PRO_SHUTDOWN, SHM_PARTITION_INVALID));
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, INVALID_TASK),
+                    PRO_SHUTDOWN, SHM_PARTITION_INVALID));
+    Stub_Os_FailGetTaskId(true);
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_1ms),
+                    PRO_SHUTDOWN, SHM_PARTITION_INVALID));
+    Stub_Os_FailGetTaskId(false);
+
+    /* --- the trap test must not hide a real violation ------------------------- */
+    /* the probe task, but no test is running */
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_MpuProbe),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+    CHECK(trap_is(SHM_PARTITION_COM, SHM_TC3XX_TRAP_IDLE));
+
+    /* a test is requested, the access is not announced yet */
+    trap_set(SHM_PARTITION_COM, SHM_TC3XX_TRAP_REQ_WRITE);
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_MpuProbe),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+
+    /* the access is announced, but another task of the partition traps */
+    trap_set(SHM_PARTITION_COM, SHM_TC3XX_TRAP_ARMED);
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_5ms),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+    /* ... or an ISR that interrupted the probe task */
+    CHECK(violation(Stub_Os_RaiseProtectionIsr(E_OS_PROTECTION_MEMORY, Isr_Com_Gateway,
+                                               Task_Com_MpuProbe),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+    /* ... or the probe task of another partition, which is not armed */
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_MpuProbe),
+                    PRO_SHUTDOWN, SHM_PARTITION_CTRL));
+    CHECK(trap_is(SHM_PARTITION_COM, SHM_TC3XX_TRAP_ARMED));
+
+    /* the announcement is damaged */
+    trap(SHM_PARTITION_COM)->stateInv ^= 1U;
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_MpuProbe),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+
+    /* another error of the armed probe task */
+    trap_set(SHM_PARTITION_COM, SHM_TC3XX_TRAP_ARMED);
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_TIME, Task_Com_MpuProbe), PRO_SHUTDOWN);
+    CHECK(trap_is(SHM_PARTITION_COM, SHM_TC3XX_TRAP_ARMED));
+
+    /* only this is the trap test: the probe task ends, nothing is reported */
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_MpuProbe),
+             PRO_TERMINATETASKISR);
+    CHECK(trap_is(SHM_PARTITION_COM, SHM_TC3XX_TRAP_TRAPPED));
+    CHECK_EQ(pending_all(), 0U);
+    CHECK(no_request());
+
+    /* a second trap in the same test is not expected any more */
+    CHECK(violation(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_MpuProbe),
+                    PRO_TERMINATEAPPL, SHM_PARTITION_COM));
+    trap_set(SHM_PARTITION_COM, SHM_TC3XX_TRAP_IDLE);
+
+    /* reported by the trusted background function */
+    (void)Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_1ms);
+    as_bsw();
+    ShM_Integration_Task_Bsw_10ms();
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_MemoryProtection), 1U);
+    CHECK_EQ(pending_all(), 0U);
 }
 
 int main(void)
@@ -1848,6 +2366,10 @@ int main(void)
     RUN("TC-38", "IR-019", test_mpu_registers);
     RUN("TC-39", "IR-019 IR-021", test_mpu_register_faults);
     RUN("TC-40", "IR-020 SSR-013", test_mpu_registers_cyclic);
+    RUN("TC-42", "IR-022 IR-023 SSR-019", test_safe_state_reaction);
+    RUN("TC-43", "IR-024", test_mpu_trap_test);
+    RUN("TC-44", "IR-022 IR-024", test_mpu_trap_faults);
+    RUN("TC-45", "IR-025", test_protection_hook);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

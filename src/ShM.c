@@ -798,6 +798,8 @@ void ShM_MainFunction(void)
         }
         else
         {
+            ShM_ChannelIdType unprotected = SHM_CHANNEL_NONE;
+            bool protectionLost = false;
             uint32_t i;
 
             for (i = 0U; i < ShM_Config.numChannels; i++)
@@ -821,8 +823,37 @@ void ShM_MainFunction(void)
                     (ShM_Prv_MemProt(ch, partition, false) != SHM_E_OK))
                 {
                     ShM_Port_ReportEvent(channel, SHM_EVT_MEMPROT);
+                    unprotected = channel;
+                    protectionLost = true;
                 }
+            }
+
+            /* Without the configured memory protection the freedom from
+             * interference of this partition is no longer shown: it stops
+             * exchanging data if it is configured to (SM-15). */
+            if (protectionLost &&
+                (ShM_Config.partitions[partition].memProtReaction == SHM_REACTION_FAIL_SILENT))
+            {
+                ShM_Prv_EnterFault(partition, unprotected);
             }
         }
     }
+}
+
+ShM_ReturnType ShM_EnterSafeState(void)
+{
+    ShM_ReturnType ret = SHM_E_ACCESS;
+    const ShM_PartitionIdType caller = ShM_Port_GetCallerPartition();
+
+    if ((uint32_t)caller < ShM_Config.numPartitions)
+    {
+        ShM_Prv_EnterFault(caller, SHM_CHANNEL_NONE);
+        ret = SHM_E_OK;
+    }
+    else
+    {
+        ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_ACCESS_VIOLATION);
+    }
+
+    return ret;
 }

@@ -43,6 +43,8 @@ void ShM_PortPosix_FailMemProtApply(bool fail);
 /** Fault injection: flips the access right of grant @p index (MPU register upset). */
 void ShM_PortPosix_CorruptGrant(uint32_t index);
 uint32_t ShM_PortPosix_GrantCount(void);
+/** Partition the grant @p index was applied for. */
+ShM_PartitionIdType ShM_PortPosix_GrantPartition(uint32_t index);
 
 /**
  * Test hook called before every ShM_Port_AtomicLoad32. It lets a single

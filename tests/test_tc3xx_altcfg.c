@@ -3,7 +3,9 @@
  * @brief   The AURIX TC3xx / AUTOSAR port with other port configurations.
  *
  * Variant 1 (default): read isolation switched off, no protection register,
- *   no Csm job, one partition without event latch, one served by an ISR only.
+ *   no Csm job, one partition without event latch, one served by an ISR only,
+ *   no event asks for the safe state, a trap test without read access, one
+ *   without target, a partition without trap test.
  * Variant 2 (ALTCFG_UNVERIFIABLE): as variant 1, but for partition CTRL no
  *   task and no ISR is configured.
  */
@@ -14,6 +16,7 @@
 #include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
+#include "ShM_Integration.h"
 #include "Stubs.h"
 #include "tc3xx_mpu_model.h"
 #include "test_util.h"
@@ -25,6 +28,8 @@
 static ShM_Tc3xx_EventLatchType Latch_Safety;
 static ShM_Tc3xx_EventLatchType Latch_Com;
 static ShM_Tc3xx_EventLatchType Latch_Privileged;
+static ShM_Tc3xx_TrapTestType TrapTest_Ctrl;
+static volatile uint32_t ProbeTarget;
 
 static const TaskType Tasks_Safety[] = { Task_Safety_10ms };
 static const ISRType Isrs_Com[] = { Isr_Com_Gateway };
@@ -32,19 +37,28 @@ static const ISRType Isrs_Com[] = { Isr_Com_Gateway };
 #if defined(ALTCFG_UNVERIFIABLE)
 #define CTRL_TASKS      NULL
 #define CTRL_NUM_TASKS  (0U)
+/* confined, but no trap test */
+#define COM_TRAP_TEST   NULL
 #else
-static const TaskType Tasks_Ctrl[] = { Task_Ctrl_1ms };
+/* a trap test without target */
+static ShM_Tc3xx_TrapTestType TrapTest_Com;
+#define COM_TRAP_TEST   (&TrapTest_Com)
+static const TaskType Tasks_Ctrl[] = { Task_Ctrl_1ms, Task_Ctrl_MpuProbe };
 #define CTRL_TASKS      Tasks_Ctrl
-#define CTRL_NUM_TASKS  (1U)
+#define CTRL_NUM_TASKS  (2U)
 #endif
 
 static const ShM_Tc3xx_PartitionCfgType Partitions[SHM_NUM_PARTITIONS] =
 {
-    { OsApp_Safety, Tasks_Safety, 1U, NULL, 0U, &Latch_Safety, false },
+    /* trusted, no trap test */
+    { OsApp_Safety, Tasks_Safety, 1U, NULL, 0U, &Latch_Safety, false, NULL, INVALID_TASK, NULL,
+      false, PRO_TERMINATETASKISR },
     /* no event latch */
-    { OsApp_Ctrl, CTRL_TASKS, CTRL_NUM_TASKS, NULL, 0U, NULL, true },
+    { OsApp_Ctrl, CTRL_TASKS, CTRL_NUM_TASKS, NULL, 0U, NULL, true, &TrapTest_Ctrl,
+      Task_Ctrl_MpuProbe, &ProbeTarget, false, PRO_TERMINATEAPPL_RESTART },
     /* served by an ISR only */
-    { OsApp_Com, NULL, 0U, Isrs_Com, 1U, &Latch_Com, false }
+    { OsApp_Com, NULL, 0U, Isrs_Com, 1U, &Latch_Com, true, COM_TRAP_TEST, Task_Com_MpuProbe, NULL,
+      false, PRO_TERMINATEAPPL }
 };
 
 const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
@@ -58,7 +72,10 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
     .tickRegister = SHM_TC3XX_SFR(0xF0001020U),
     .segmentMask = SHM_TC3XX_SEGMENTS_DEFAULT,
     .readIsolation = false,
-    .privilegedLatch = &Latch_Privileged
+    .privilegedLatch = &Latch_Privileged,
+    /* no event asks for the safe state */
+    .safeStateEvents = 0U,
+    .otherReaction = PRO_SHUTDOWN
 };
 
 static const ApplicationType APP_OF[SHM_NUM_PARTITIONS] = { OsApp_Safety, OsApp_Ctrl, OsApp_Com };
@@ -75,6 +92,10 @@ static void os_config(void)
 
     Stub_Os_SetTaskApplication(Task_Safety_10ms, OsApp_Safety);
     Stub_Os_SetTaskApplication(Task_Ctrl_1ms, OsApp_Ctrl);
+    Stub_Os_SetTaskApplication(Task_Ctrl_MpuProbe, OsApp_Ctrl);
+    Stub_Os_SetTaskApplication(Task_Com_MpuProbe, OsApp_Com);
+    Stub_Os_SetTaskBody(Task_Ctrl_MpuProbe, ShM_Tc3xx_MpuTrapProbe);
+    Stub_Os_SetTaskBody(Task_Com_MpuProbe, ShM_Tc3xx_MpuTrapProbe);
     Stub_Os_SetIsrApplication(Isr_Com_Gateway, OsApp_Com);
     Stub_Os_ClearGrants();
 
@@ -122,6 +143,7 @@ static void test_alternative_configuration(void)
     uint8_t data[SHM_LEN_TORQUE_REQUEST] = { 0U };
     uint8_t mac[SHM_MAC_LEN];
     ShM_ChannelIdType channel = 0U;
+    uint32_t traps;
 
     Stub_Reset();
     os_config();
@@ -183,7 +205,77 @@ static void test_alternative_configuration(void)
     Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPWE(MpuModel_SetOf(SHM_PARTITION_CTRL)),
                     Stub_Hw_GetCsfr(SHM_TC3XX_CSFR_DPWE(MpuModel_SetOf(SHM_PARTITION_CTRL))) |
                     (1U << MpuModel_RangeOf(diag->base)));
+    CHECK(ShM_GetState() != SHM_STATE_FAULT);
     CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    /* CTRL becomes silent as ShM is configured; no event asks the ECU for
+     * its safe state here */
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK(!ShM_Integration_EcuSafeStateRequested());
+    MpuModel_Program();
+
+    /* --- MPU trap test --------------------------------------------------------- */
+    /* CTRL: the write access only */
+    ProbeTarget = 0U;
+    traps = Stub_Os_TrapCount();
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    CHECK_EQ(Stub_Os_TrapCount() - traps, 1U);
+    CHECK_EQ(TrapTest_Ctrl.passes, 1U);
+    /* a target the partition may read is no finding then ... */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPRE(MpuModel_SetOf(SHM_PARTITION_CTRL)),
+                    Stub_Hw_GetCsfr(SHM_TC3XX_CSFR_DPRE(MpuModel_SetOf(SHM_PARTITION_CTRL))) |
+                    (1U << MpuModel_RangeOf(&ProbeTarget)));
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    /* ... one it may write is: reported by the result, CTRL has no latch */
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_DPWE(MpuModel_SetOf(SHM_PARTITION_CTRL)),
+                    Stub_Hw_GetCsfr(SHM_TC3XX_CSFR_DPWE(MpuModel_SetOf(SHM_PARTITION_CTRL))) |
+                    (1U << MpuModel_RangeOf(&ProbeTarget)));
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_FAULT);
+    CHECK_EQ(ProbeTarget, SHM_TC3XX_TRAP_ESCAPED);
+    CHECK_EQ(TrapTest_Ctrl.passes, 2U);
+    CHECK(!ShM_Integration_EcuSafeStateRequested());
+    MpuModel_Program();
+
+    /* SAFETY is trusted: no test, no access */
+    traps = Stub_Os_TrapCount();
+    Stub_Os_SetContext(OsApp_Safety, false);
+    MpuModel_Enter(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_ACCESS);
+    ShM_Tc3xx_MpuTrapProbe();
+    CHECK_EQ(Stub_Os_TrapCount(), traps);
+
+    /* COM is configured to report only when its register check fails */
+    Stub_Os_SetContext(OsApp_Com, false);
+    MpuModel_Enter(SHM_PARTITION_COM);
+    Stub_Hw_SetCsfr(SHM_TC3XX_CSFR_SYSCON, 0U);
+    CHECK_EQ(ShM_Tc3xx_CheckMpu(), SHM_E_FAULT);
+    CHECK(ShM_GetState() != SHM_STATE_FAULT);
+    CHECK(ShM_Tc3xx_TakeEvent(&Latch_Com, SHM_EVT_MEMPROT, &channel));
+    CHECK(!ShM_Tc3xx_TakeEvent(&Latch_Com, SHM_EVT_INTERNAL_FAULT, &channel));
+    CHECK(!ShM_Integration_EcuSafeStateRequested());
+    MpuModel_Program();
+
+    /* COM has a trap test without target: nothing is accessed, and the test
+     * fails instead of being skipped */
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_FAULT);
+    CHECK_EQ(Stub_Os_TrapCount(), traps);
+    CHECK_EQ(TrapTest_Com.passes, 0U);
+    CHECK(ShM_Tc3xx_TakeEvent(&Latch_Com, SHM_EVT_MEMPROT, &channel));
+    CHECK_EQ(channel, SHM_CHANNEL_NONE);
+    CHECK(ShM_GetState() != SHM_STATE_FAULT);
+
+    /* --- ProtectionHook: the reaction configured for the partition -------------- */
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Safety_10ms),
+             PRO_TERMINATETASKISR);
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_1ms),
+             PRO_TERMINATEAPPL_RESTART);
+    CHECK_EQ(Stub_Os_RaiseProtectionIsr(E_OS_PROTECTION_MEMORY, Isr_Com_Gateway, INVALID_TASK),
+             PRO_TERMINATEAPPL);
+    /* the probe task of COM is not in the task list of COM */
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_MpuProbe), PRO_SHUTDOWN);
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_TIME, Task_Ctrl_1ms), PRO_SHUTDOWN);
+    CHECK(ShM_Tc3xx_TakeEvent(&Latch_Privileged, SHM_EVT_MEMPROT, &channel));
+    CHECK_EQ(Latch_Privileged.count[SHM_EVT_MEMPROT], 4U);
+    CHECK(!ShM_Integration_EcuSafeStateRequested());
     Stub_Os_SetContext(OsApp_Safety, false);
 
     /* no job configured: no MAC, the crypto service is not called */
@@ -223,15 +315,34 @@ static void test_unverifiable_partition(void)
                                     SHM_ACCESS_RO), SHM_E_FAULT);
     CHECK_EQ(ShM_Tc3xx_CheckIsolation(), SHM_E_FAULT);
     CHECK(ShM_Tc3xx_TakeEvent(&Latch_Safety, SHM_EVT_MEMPROT, &channel));
+
+    /* The probe task is not in the task list of its partition: the hook
+     * does not take its trap for the test, and the test does not pass. */
+    MpuModel_Program();
+    Stub_Os_SetContext(OsApp_Ctrl, false);
+    MpuModel_Enter(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_FAULT);
+    CHECK_EQ(Stub_Os_TrapCount(), 1U);
+    CHECK_EQ(Stub_Os_LastProtectionReturn(), PRO_SHUTDOWN);
+    CHECK_EQ(TrapTest_Ctrl.passes, 0U);
+    CHECK(ShM_Tc3xx_TakeEvent(&Latch_Privileged, SHM_EVT_MEMPROT, &channel));
+
+    /* COM is confined, but has no trap test: nothing is tested or accessed */
+    Stub_Os_SetContext(OsApp_Com, false);
+    MpuModel_Enter(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_ACCESS);
+    ShM_Tc3xx_MpuTrapProbe();
+    CHECK_EQ(Stub_Os_TrapCount(), 1U);
 }
 #endif
 
 int main(void)
 {
 #if !defined(ALTCFG_UNVERIFIABLE)
-    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021", test_alternative_configuration);
+    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025",
+        test_alternative_configuration);
 #else
-    RUN("TC-36", "IR-007 IR-008", test_unverifiable_partition);
+    RUN("TC-36", "IR-007 IR-008 IR-024", test_unverifiable_partition);
 #endif
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);

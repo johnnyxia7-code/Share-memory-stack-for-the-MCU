@@ -91,4 +91,19 @@ ShM_StateType ShM_GetState(void);
  */
 void ShM_MainFunction(void);
 
+/**
+ * @brief  Puts the calling partition into SHM_STATE_FAULT: from now on it
+ *         neither sends nor receives (fail-silent). Its readers see a timeout
+ *         after the configured time and use their substitute values. Only
+ *         ShM_Init() ends the state.
+ *
+ *         For a supervision outside the stack that finds the partition no
+ *         longer trustworthy, e.g. the memory protection checks of the port.
+ *         ShM_MainFunction() does the same on its own when the read-back of
+ *         the memory protection fails and the partition is configured with
+ *         SHM_REACTION_FAIL_SILENT.
+ * @return SHM_E_OK, SHM_E_ACCESS (caller is no partition)
+ */
+ShM_ReturnType ShM_EnterSafeState(void);
+
 #endif /* SHM_H */

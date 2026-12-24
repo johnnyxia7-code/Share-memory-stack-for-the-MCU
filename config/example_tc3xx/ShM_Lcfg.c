@@ -183,9 +183,11 @@ static const ShM_ChannelCfgType ShM_Channels[SHM_NUM_CHANNELS] =
 
 static const ShM_PartitionCfgType ShM_Partitions[SHM_NUM_PARTITIONS] =
 {
-    { &ShM_State_Safety },
-    { &ShM_State_Ctrl   },
-    { &ShM_State_Com    }
+    /* the ASIL D partitions stop exchanging data when their memory
+     * protection deviates; the QM partition reports it */
+    { &ShM_State_Safety, SHM_REACTION_FAIL_SILENT },
+    { &ShM_State_Ctrl,   SHM_REACTION_FAIL_SILENT },
+    { &ShM_State_Com,    SHM_REACTION_REPORT      }
 };
 
 const ShM_ConfigType ShM_Config =

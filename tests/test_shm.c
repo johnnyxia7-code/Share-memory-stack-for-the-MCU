@@ -430,6 +430,8 @@ static void test_config_validation(void)
     EXPECT_CONFIG_REJECTED(g_cfg.numPartitions = SHM_MAX_PARTITIONS + 1U);
     EXPECT_CONFIG_REJECTED(g_partitions[1].state = NULL);
     EXPECT_CONFIG_REJECTED(g_partitions[2].state = g_partitions[0].state);
+    EXPECT_CONFIG_REJECTED(g_partitions[0].memProtReaction = (ShM_ReactionType)0U);
+    EXPECT_CONFIG_REJECTED(g_partitions[2].memProtReaction = (ShM_ReactionType)0x97U);
 
     /* common channel parameters */
     EXPECT_CONFIG_REJECTED(st->dataId = 0U);
@@ -555,6 +557,8 @@ static void test_config_validation(void)
     mutable_config(); g_readers[0].ctx = qu->readers[0].ctx;
     CHECK(ShM_CfgChk_Signature(&g_cfg) != reference);
     mutable_config(); g_partitions[0].state = g_partitions[1].state;
+    CHECK(ShM_CfgChk_Signature(&g_cfg) != reference);
+    mutable_config(); g_partitions[2].memProtReaction = SHM_REACTION_FAIL_SILENT;
     CHECK(ShM_CfgChk_Signature(&g_cfg) != reference);
     mutable_config(); qu->readerArea.base = st->writerArea.base;
     CHECK(ShM_CfgChk_Signature(&g_cfg) != reference);
@@ -1820,6 +1824,7 @@ static void test_guards_and_memprot(void)
 {
     const ShM_AreaType *wArea = &cfg(SHM_CH_DIAG_EVENT)->writerArea;
     const ShM_AreaType *rArea = &cfg(SHM_CH_DIAG_EVENT)->readerArea;
+    uint32_t grants;
     uint32_t i;
 
     /* neighbour overflow into an area destroys a guard word */
@@ -1876,13 +1881,17 @@ static void test_guards_and_memprot(void)
         }
     }
 
-    /* every single MPU grant is supervised by the partition it belongs to */
+    /* every single MPU grant is supervised by the partition it belongs to,
+     * which reacts as configured; the other partitions are not affected */
     setup();
-    for (i = 0U; i < ShM_PortPosix_GrantCount(); i++)
+    grants = ShM_PortPosix_GrantCount();
+    for (i = 0U; i < grants; i++)
     {
+        const ShM_PartitionIdType owner = ShM_PortPosix_GrantPartition(i);
+        const bool silent = (ShM_Config.partitions[owner].memProtReaction == SHM_REACTION_FAIL_SILENT);
         uint32_t p;
 
-        ShM_PortPosix_ClearEvents();
+        setup();
         ShM_PortPosix_CorruptGrant(i);
 
         for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
@@ -1892,8 +1901,15 @@ static void test_guards_and_memprot(void)
         }
 
         CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_MEMPROT), 1U);
-        CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
-        ShM_PortPosix_CorruptGrant(i);
+        CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_INTERNAL_FAULT), silent ? 1U : 0U);
+        CHECK_EQ(ShM_PortPosix_EventTotal(), silent ? 2U : 1U);
+
+        for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+        {
+            as((ShM_PartitionIdType)p);
+            CHECK_EQ(ShM_GetState(), (silent && (p == (uint32_t)owner)) ? SHM_STATE_FAULT
+                                                                         : SHM_STATE_RUN);
+        }
     }
 
     /* the protection cannot be established: the stack does not start */
@@ -1914,6 +1930,140 @@ static void test_guards_and_memprot(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- */
+/* TC-41: safe state of a partition                                          */
+/* ------------------------------------------------------------------------- */
+/* first memory protection grant that belongs to @p partition */
+static uint32_t grant_of(ShM_PartitionIdType partition)
+{
+    uint32_t index = 0U;
+
+    while ((index < ShM_PortPosix_GrantCount()) &&
+           (ShM_PortPosix_GrantPartition(index) != partition))
+    {
+        index++;
+    }
+
+    return index;
+}
+
+static void test_safe_state(void)
+{
+    uint8_t data[SHM_LEN_VEHICLE_STATE];
+    uint8_t buffer[BUF_SIZE];
+    ShM_ChannelStateType state = 0U;
+    uint32_t length = 0U;
+    uint32_t i;
+
+    for (i = 0U; i < sizeof(data); i++)
+    {
+        data[i] = (uint8_t)(0x40U + i);
+    }
+
+    /* --- the memory protection of an ASIL partition deviates --------------- */
+    setup();
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, BUF_SIZE, &length), SHM_E_OK);
+
+    CHECK(grant_of(SHM_PARTITION_SAFETY) < ShM_PortPosix_GrantCount());
+    ShM_PortPosix_CorruptGrant(grant_of(SHM_PARTITION_SAFETY));
+    as(SHM_PARTITION_SAFETY);
+    ShM_MainFunction();
+
+    /* it is reported and the partition is silent: nothing out, nothing in */
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_MEMPROT), 1U);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_INTERNAL_FAULT), 1U);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_FAULT);
+    (void)memset(buffer, 0xEE, BUF_SIZE);
+    CHECK_EQ(ShM_Read(SHM_CH_TORQUE_REQUEST, buffer, BUF_SIZE, &length), SHM_E_FAULT);
+    CHECK_EQ(length, 0U);
+    CHECK_EQ(ShM_GetChannelState(SHM_CH_TORQUE_REQUEST, &state), SHM_E_FAULT);
+
+    /* the state is kept: the main function does not leave it */
+    ShM_PortPosix_CorruptGrant(grant_of(SHM_PARTITION_SAFETY));
+    ShM_MainFunction();
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_FAULT);
+
+    /* its reader keeps running and sees the timeout after the configured time */
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    ShM_PortPosix_AdvanceTick(cfg(SHM_CH_VEHICLE_STATE)->timeoutTicks);
+    ShM_MainFunction();
+    CHECK_EQ(ShM_GetChannelState(SHM_CH_VEHICLE_STATE, &state), SHM_E_OK);
+    CHECK_EQ(state, SHM_CH_VALID);
+    ShM_PortPosix_AdvanceTick(1U);
+    ShM_MainFunction();
+    CHECK_EQ(ShM_GetChannelState(SHM_CH_VEHICLE_STATE, &state), SHM_E_OK);
+    CHECK_EQ(state, SHM_CH_TIMEOUT);
+    CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, BUF_SIZE, &length), SHM_E_TIMEOUT);
+
+    /* only a new initialisation ends the state */
+    CHECK_EQ(trusted_init(), SHM_E_OK);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+
+    /* --- a partition configured to report only ------------------------------ */
+    setup();
+    CHECK(grant_of(SHM_PARTITION_COM) < ShM_PortPosix_GrantCount());
+    ShM_PortPosix_CorruptGrant(grant_of(SHM_PARTITION_COM));
+    as(SHM_PARTITION_COM);
+    ShM_MainFunction();
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_MEMPROT), 1U);
+    CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, BUF_SIZE, &length), SHM_E_OK);
+    CHECK_EQ(memcmp(buffer, data, sizeof(data)), 0);
+
+    /* --- safe state requested by a supervision outside the stack ------------ */
+    setup();
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_EnterSafeState(), SHM_E_OK);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_INTERNAL_FAULT), 1U);
+    CHECK_EQ(ShM_PortPosix_EventTotal(), 1U);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, BUF_SIZE, &length), SHM_E_FAULT);
+    ShM_MainFunction();
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+
+    /* asking again changes nothing */
+    CHECK_EQ(ShM_EnterSafeState(), SHM_E_OK);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+
+    /* the other partitions go on */
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, BUF_SIZE, &length), SHM_E_OK);
+
+    /* a caller that is no partition has no state to change */
+    ShM_PortPosix_ClearEvents();
+    as(SHM_PARTITION_INVALID);
+    CHECK_EQ(ShM_EnterSafeState(), SHM_E_ACCESS);
+    CHECK_EQ(ShM_PortPosix_EventCount(SHM_EVT_ACCESS_VIOLATION), 1U);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+
+    /* requested before the stack is started: the start-up decides */
+    ShM_PortPosix_SetTrusted(true);
+    CHECK_EQ(ShM_DeInit(), SHM_E_OK);
+    ShM_PortPosix_SetTrusted(false);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_UNINIT);
+    CHECK_EQ(ShM_EnterSafeState(), SHM_E_OK);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_FAULT);
+    CHECK_EQ(trusted_init(), SHM_E_OK);
+    CHECK_EQ(ShM_GetState(), SHM_STATE_RUN);
+}
+
 int main(void)
 {
     RUN("TC-01", "SSR-002", test_crc);
@@ -1936,7 +2086,8 @@ int main(void)
     RUN("TC-18", "SSR-002 SSR-004 CSR-003", test_queue_corruption);
     RUN("TC-19", "SSR-009 SSR-013 CSR-005 CSR-007 CSR-012", test_queue_index_attacks);
     RUN("TC-20", "SSR-011 SSR-012 SSR-014 SSR-018", test_private_context_faults);
-    RUN("TC-21", "SSR-001 SSR-013 CSR-002", test_guards_and_memprot);
+    RUN("TC-21", "SSR-001 SSR-013 SSR-019 CSR-002", test_guards_and_memprot);
+    RUN("TC-41", "SSR-013 SSR-019", test_safe_state);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

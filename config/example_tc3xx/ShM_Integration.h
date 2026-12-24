@@ -21,6 +21,7 @@
 #ifndef SHM_INTEGRATION_H
 #define SHM_INTEGRATION_H
 
+#include <stdbool.h>
 #include "ShM_Types.h"
 
 ShM_ReturnType ShM_Integration_InitPreOs(void);
@@ -44,5 +45,22 @@ void ShM_Integration_Task_Ctrl_Background(void);
 void ShM_Integration_Task_Com_5ms(void);
 void ShM_Integration_Task_Com_Background(void);
 void ShM_Integration_Task_Bsw_10ms(void);
+
+/** Body of the probe task of every partition (Task_Safety_MpuProbe,
+ *  Task_Ctrl_MpuProbe, Task_Com_MpuProbe): the illegal access of the MPU trap
+ *  test. The OS terminates the task in that access. */
+void ShM_Integration_Task_MpuProbe(void);
+
+/** Safe state request of the example callout ShM_Tc3xx_Cbk_SafeState().
+ *
+ *  ShM itself reacts by making the affected partition silent. What the ECU
+ *  does is the decision of the integrator: here every partition asks before
+ *  it gives its alive indication to the watchdog manager, and stops giving
+ *  it once the safe state is requested. */
+bool ShM_Integration_SafeStateRequested(ShM_PartitionIdType partition);
+/** Any request, also one without partition (trusted callers only). */
+bool ShM_Integration_EcuSafeStateRequested(void);
+/** Start-up code only. */
+void ShM_Integration_ClearSafeStateRequests(void);
 
 #endif /* SHM_INTEGRATION_H */

@@ -25,11 +25,11 @@ None of these tools is qualified according to ISO 26262-8 clause 11.
 
 | Suite | Content | Result |
 |---|---|---|
-| `test_shm` | TC-01 … TC-21: requirement based, interface, boundary and fault injection tests, 4994 checks | all passed (GCC release, Clang release, GCC with sanitizers) |
+| `test_shm` | TC-01 … TC-21, TC-41: requirement based, interface, boundary and fault injection tests, 5113 checks | all passed (GCC release, Clang release, GCC with sanitizers) |
 | `test_badcfg` | TC-22: start-up with a configuration that violates a rule, 36 checks | passed |
 | `test_limits` | TC-37: the stack at the upper limits of its configuration (16 partitions, 64 channels, 8 readers, 4000 byte payload, queue of 1024 slots, authenticated), 4426 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
-| `test_tc3xx` | TC-24 … TC-34, TC-38 … TC-40: TC3xx port including the read-back of the memory protection registers, freshness value manager, PduR adapter and their interaction with the stack, against mocks; 624 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
-| `test_tc3xx_altcfg1`, `test_tc3xx_altcfg2` | TC-35, TC-36: the port with other port configurations (no read isolation, optional items absent, trusted partition, partition that cannot be verified); 26 checks | passed |
+| `test_tc3xx` | TC-24 … TC-34, TC-38 … TC-40, TC-42 … TC-45: TC3xx port including the read-back of the memory protection registers, the safe state reaction, the MPU trap test and the ProtectionHook handler, freshness value manager, PduR adapter and their interaction with the stack, against mocks; 788 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
+| `test_tc3xx_altcfg1`, `test_tc3xx_altcfg2` | TC-35, TC-36: the port with other port configurations (no read isolation, optional items absent, trusted partition, partition that cannot be verified, trap test without read access, without target and with a probe task the port does not know, no safe state event); 65 checks | passed |
 | `test_stress` | TC-23: 7 threads acting as partitions; 400 000 state writes read by two readers, 200 000 queue messages, 20 000 authenticated queue messages; every payload is self-checking | passed in all runs (more than 40 runs), no event raised |
 
 How to reproduce:
@@ -84,6 +84,12 @@ ctest --test-dir build --output-on-failure
 | corrupted message on a routed channel; more messages than the limit per cycle | TC-33 | not indicated; bounded number of indications |
 | memory protection registers of the core, one deviation at a time: protection switched off, protection set that does not exist, partition in supervisor mode, foreign area or private object writable (whole or 8 bytes), unrelated area readable, own area or private object not completely writable, peer area not readable, range bound moved by 8 bytes | TC-39 | `SHM_E_FAULT`, event `MEMPROT` naming the channel |
 | write enable bit of one partition flipped while the tables of the OS stay correct | TC-40 | not seen by the check of the OS tables; found by `ShM_MainFunction` of the affected partition and forwarded to Dem once; other partitions report nothing |
+| one MPU grant of a partition changed, for a partition configured to become silent and for one configured to report; `ShM_EnterSafeState` by a partition, by a caller that is no partition, before the start | TC-21, TC-41 | silent partition: FAULT in the same main function call, nothing published or delivered, its reader gets the timeout one tick after the configured time, only `ShM_Init` ends it; reporting partition: event only; the other partitions are not affected |
+| register check of a partition fails (write enable bit set) | TC-42 | partition in FAULT before the service returns if configured so, safe state requested for that partition at once and without a Dem call; the repaired register does not end the state |
+| MPU that does not trap although its registers are correct; probe target writable; probe target readable; protection switched off | TC-44 | the register check passes for the first, the trap test fails for all four; the target holds the escape pattern; partition reacts as configured; safe state requested |
+| the trap test itself cannot run: `ActivateTask` fails, the probe task does not preempt, a wrong task body, result stored without its complement, the hook cannot name the task, probe task not in the task list, no target | TC-35, TC-36, TC-44 | test fails in every case; never a pass without a confirmed trap |
+| memory protection error that is not the trap test: other task, ISR that interrupted the probe task, probe task of another partition, probe task without or with a damaged announcement, second trap in one test, unknown task or ISR | TC-45 | reported, answered with the reaction of the partition concerned, safe state requested for it; only the announced access of the probe task ends with `PRO_TERMINATETASKISR` and without event |
+| event of an untrusted caller that is no partition; event number that does not exist | TC-42 | not latched, no safe state request |
 
 ### 2.2 Defects found by verification
 
@@ -118,8 +124,8 @@ entry, an entry is incomplete or a requirement has no verification.
 `reports/ShM_Test_Case_Catalog_Review.xlsx` is the review of the catalog against the 28
 confirmation measures of the test case catalog checklist (ISO 26262, IEEE 1012): 24 fully, 3
 largely and 1 partially compliant, none not compliant. It is not an independent review. It covers
-revision 1.0 of the catalog (TC-01 … TC-37); TC-38 … TC-40 of revision 1.1 were added afterwards and
-are not reviewed.
+revision 1.0 of the catalog (TC-01 … TC-37); TC-38 … TC-40 of revision 1.1 and TC-41 … TC-45 of
+revision 1.2 were added afterwards and are not reviewed.
 
 | Finding | Status |
 |---|---|
@@ -155,12 +161,13 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | SSR-010 | TC-05, TC-22, TC-37 |  |
 | SSR-011 | TC-05, TC-20 |  |
 | SSR-012 | TC-02, TC-20 |  |
-| SSR-013 | TC-11, TC-19, TC-21, TC-40 |  |
+| SSR-013 | TC-11, TC-19, TC-21, TC-40, TC-41 |  |
 | SSR-014 | TC-04, TC-20, TC-22 |  |
 | SSR-015 | – | analysis and inspection; fault injection on target is open |
 | SSR-016 | TC-07, TC-14 |  |
 | SSR-017 | TC-04, TC-06 |  |
 | SSR-018 | TC-20 |  |
+| SSR-019 | TC-21, TC-41, TC-42 |  |
 | CSR-001 | TC-07 |  |
 | CSR-002 | TC-21 |  |
 | CSR-003 | TC-03, TC-15, TC-16, TC-18 |  |
@@ -195,6 +202,10 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | IR-019 | TC-38, TC-39 |  |
 | IR-020 | TC-40 |  |
 | IR-021 | TC-35, TC-39 |  |
+| IR-022 | TC-35, TC-42, TC-44 |  |
+| IR-023 | TC-35, TC-42 |  |
+| IR-024 | TC-35, TC-36, TC-43, TC-44 |  |
+| IR-025 | TC-35, TC-45 |  |
 
 | Test case | Function | Requirements |
 |---|---|---|
@@ -218,7 +229,7 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | TC-18 | `test_queue_corruption` | CSR-003, SSR-002, SSR-004 |
 | TC-19 | `test_queue_index_attacks` | CSR-005, CSR-007, CSR-012, SSR-009, SSR-013 |
 | TC-20 | `test_private_context_faults` | SSR-011, SSR-012, SSR-014, SSR-018 |
-| TC-21 | `test_guards_and_memprot` | CSR-002, SSR-001, SSR-013 |
+| TC-21 | `test_guards_and_memprot` | CSR-002, SSR-001, SSR-013, SSR-019 |
 | TC-22 | `test_invalid_configuration` | SSR-010, SSR-014 |
 | TC-23 | `test_concurrency` | FR-001, FR-002, FR-004, SSR-006, SSR-008 |
 | TC-24 | `test_port_identity` | IR-001, IR-002 |
@@ -232,12 +243,17 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | TC-32 | `test_pdur_tx` | IR-015, IR-017 |
 | TC-33 | `test_pdur_rx` | IR-016 |
 | TC-34 | `test_system_restart_replay` | IR-010, IR-012, IR-018 |
-| TC-35 | `test_alternative_configuration` | IR-005, IR-008, IR-009, IR-021 |
-| TC-36 | `test_unverifiable_partition` | IR-007, IR-008 |
+| TC-35 | `test_alternative_configuration` | IR-005, IR-008, IR-009, IR-021, IR-022, IR-023, IR-024, IR-025 |
+| TC-36 | `test_unverifiable_partition` | IR-007, IR-008, IR-024 |
 | TC-37 | `test_configuration_limits` | FR-001, FR-002, SSR-009, SSR-010 |
 | TC-38 | `test_mpu_registers` | IR-019 |
 | TC-39 | `test_mpu_register_faults` | IR-019, IR-021 |
 | TC-40 | `test_mpu_registers_cyclic` | IR-020, SSR-013 |
+| TC-41 | `test_safe_state` | SSR-013, SSR-019 |
+| TC-42 | `test_safe_state_reaction` | IR-022, IR-023, SSR-019 |
+| TC-43 | `test_mpu_trap_test` | IR-024 |
+| TC-44 | `test_mpu_trap_faults` | IR-022, IR-024 |
+| TC-45 | `test_protection_hook` | IR-025 |
 
 ## 4 Structural coverage (ISO 26262-6 Table 9)
 
@@ -246,10 +262,10 @@ Measured with the requirement based tests only, not with the stress test. Stack 
 
 | Metric | Result | Target ASIL D |
 |---|---|---|
-| Statement coverage | 676 / 678 = 99.71 % | 100 % or rationale |
-| Branch coverage | 532 / 534 = 99.63 % | 100 % or rationale |
+| Statement coverage | 694 / 696 = 99.71 % | 100 % or rationale |
+| Branch coverage | 544 / 546 = 99.63 % | 100 % or rationale |
 | MC/DC | **not measured** (no suitable tool in this environment) | 100 % or rationale |
-| Function coverage | 63 / 63 | 100 % |
+| Function coverage | 64 / 64 | 100 % |
 
 Rationale for the code that is not covered (2 statements, 2 branches):
 
@@ -262,11 +278,12 @@ Port and adapters, tests `test_tc3xx`, `test_tc3xx_altcfg1`, `test_tc3xx_altcfg2
 
 | Unit | Statement coverage | Branch coverage |
 |---|---|---|
-| `port/tc3xx/ShM_Port_Tc3xx.c` | 315 / 315 = 100 % | 282 / 282 = 100 % |
+| `port/tc3xx/ShM_Port_Tc3xx.c` | 403 / 403 = 100 % | 354 / 354 = 100 % |
 | `bsw/ShM_FvM.c`, `bsw/ShM_PduR.c` | 179 / 179 = 100 % | 110 / 110 = 100 % |
 
-This is coverage of the host variant. The two compiler specific macros in `ShM_Tc3xx_Hw.h` (read of
-the processor status word, DSYNC) are replaced by the simulation and are not covered.
+This is coverage of the host variant. The compiler specific macros in `ShM_Tc3xx_Hw.h` (read of
+the core registers, DSYNC, the two accesses of the trap test) are replaced by the simulation and are
+not covered.
 
 The conditions in the stack are short (at most 7 operands, in the configuration checks). MC/DC has to
 be measured with the qualified tool chain of the project.
@@ -278,9 +295,9 @@ be measured with the qualified tool chain of the project.
 | GCC and Clang warning set of chapter 6 of the manual, as errors | 0 warnings |
 | clang-tidy (stack, port, adapters, example configuration) | 0 findings |
 | AddressSanitizer, UndefinedBehaviorSanitizer on all test suites | 0 findings |
-| cppcheck MISRA addon (screening, not qualified) on stack, port, adapters and example configuration | 89 messages, all with a recorded deviation: 14 × Rule 11.4 (DEV-01), 21 × Rule 11.8 (DEV-03, false positive), 20 × Rule 2.5 (DEV-04), 22 × Rule 20.1 and 11 × Rule 20.5 (DEV-05), 1 × Rule 8.7 (DEV-06) |
-| Functions / non-comment lines | stack 63 / about 1300; port and adapters 51 / about 860 |
-| Cyclomatic complexity | stack: average 4.8, maximum 15 (`ShM_Chan_FetchState`); port and adapters: average 4.2, maximum 13 (`ShM_Tc3xx_MpuAccessOk`). Not counted: `ShM_Tc3xx_ReadCsfr` in `ShM_Tc3xx_Hw.h`, compiled for the target only, a switch with one case for each of the 50 core registers the port reads |
+| cppcheck MISRA addon (screening, not qualified) on stack, port, adapters and example configuration | 105 messages, all with a recorded deviation: 14 × Rule 11.4 (DEV-01), 30 × Rule 11.8 (DEV-03, false positive), 20 × Rule 2.5 (DEV-04), 29 × Rule 20.1 and 11 × Rule 20.5 (DEV-05), 1 × Rule 8.7 (DEV-06) |
+| Functions / non-comment lines | stack 64 / about 1330; port and adapters 66 / about 1190 |
+| Cyclomatic complexity | stack: average 4.8, maximum 15 (`ShM_Chan_FetchState`); port and adapters: average 4.4, maximum 13 (`ShM_Tc3xx_MpuAccessOk`). Not counted: `ShM_Tc3xx_ReadCsfr` in `ShM_Tc3xx_Hw.h`, compiled for the target only, a switch with one case for each of the 50 core registers the port reads |
 | Recursion, dynamic memory, function pointers, `goto`, global variables in the stack | none |
 
 ## 6 Status against the standards and open work
@@ -302,7 +319,7 @@ be measured with the qualified tool chain of the project.
 | | Back-to-back comparison | not applicable (no model) |
 | 8 – test case derivation | Analysis of requirements, equivalence classes, boundary values, error guessing | done |
 | 9 – structural coverage | Statement, branch | done with rationale; MC/DC open |
-| 10 – integration verification | Tests in the target environment, with the real OS, MPU and HSM | open. The port for AURIX TC3xx and AUTOSAR is tested on a PC against mocks only (TC-24 … TC-36, TC-38 … TC-40); it was not compiled for TriCore. Open items: [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), chapter 10 |
+| 10 – integration verification | Tests in the target environment, with the real OS, MPU and HSM | open. The port for AURIX TC3xx and AUTOSAR is tested on a PC against mocks only (TC-24 … TC-36, TC-38 … TC-40, TC-42 … TC-45); it was not compiled for TriCore. The MPU trap test ran against a simulated trap only. Open items: [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), chapter 10 |
 
 ### 6.2 ISO/SAE 21434
 
@@ -310,7 +327,7 @@ be measured with the qualified tool chain of the project.
 |---|---|
 | Component level threat analysis, cybersecurity requirements, controls | done (04) – assumptions to be confirmed in the item TARA |
 | Verification that the requirements are implemented | done on host (TC-07, TC-12, TC-13, TC-15, TC-16, TC-18, TC-19; for the TC3xx integration TC-24, TC-26, TC-28, TC-30, TC-31, TC-34) |
-| Functional testing of security controls on the target (MPU traps, HSM key policy) | open |
+| Functional testing of security controls on the target (MPU traps, HSM key policy) | open. The trap test of the port (TC-43 … TC-45) is the means for the MPU part; it ran on a PC against a simulated trap only |
 | Vulnerability scanning, fuzzing of shared memory content, penetration test | open – the single-bit and index tests are a small, structured subset |
 | Fault injection (glitch) evaluation of the verification path | open |
 | Weakness analysis of the code | partly: design rules in chapter 6 of the concept, static analysis; independent review open |

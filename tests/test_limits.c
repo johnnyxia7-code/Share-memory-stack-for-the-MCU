@@ -90,6 +90,7 @@ static void build_configuration(void)
         g_states[i].cfgSignature.v = 0U;
         g_states[i].cfgSignature.n = ~0U;
         g_partitions[i].state = &g_states[i];
+        g_partitions[i].memProtReaction = SHM_REACTION_FAIL_SILENT;
     }
 
     /* state channel: largest payload, most readers, most read attempts */

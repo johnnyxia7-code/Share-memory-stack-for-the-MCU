@@ -31,6 +31,21 @@ void Stub_Os_ClearGrants(void);
 void Stub_Os_OverrideTask(TaskType task, bool enable, AccessType rights);
 void Stub_Os_OverrideIsr(ISRType isr, bool enable, AccessType rights);
 uint32_t Stub_Os_MemoryCheckCount(void);
+/** Task activation: the body runs inside ActivateTask(), as a task of higher
+ *  priority does. With @p defer the task is only made ready. */
+void Stub_Os_SetTaskBody(TaskType task, void (*body)(void));
+void Stub_Os_DeferActivation(bool defer);
+void Stub_Os_SetActivateResult(StatusType result);
+uint32_t Stub_Os_ActivationCount(void);
+void Stub_Os_FailGetTaskId(bool fail);
+/** The OS detects @p error in @p task of the running OS-Application and
+ *  calls the ProtectionHook; returns the answer of the hook. */
+ProtectionReturnType Stub_Os_RaiseProtection(StatusType error, TaskType task);
+/** The same for an error in a category 2 ISR that interrupted @p task. */
+ProtectionReturnType Stub_Os_RaiseProtectionIsr(StatusType error, ISRType isr, TaskType task);
+/** Memory protection traps taken, and the last answer of the ProtectionHook. */
+uint32_t Stub_Os_TrapCount(void);
+ProtectionReturnType Stub_Os_LastProtectionReturn(void);
 
 void Stub_Hw_SetPswRaw(bool enable, uint32_t psw);
 void Stub_Hw_SetSegment(uint32_t segment);
@@ -45,6 +60,8 @@ void Stub_Hw_SetProtectionSet(uint32_t set);
 void Stub_Hw_ClearObjects(void);
 void Stub_Hw_MapObject(const volatile void *object, uint32_t size, uint32_t address);
 uint32_t Stub_Hw_CsfrReadCount(void);
+/** Fault injection: the MPU lets every access pass, whatever its registers hold. */
+void Stub_Hw_DisableTraps(bool disable);
 
 /* --- Csm ------------------------------------------------------------------ */
 void Stub_Csm_SetJobKey(uint32 jobId, const uint8_t *key);

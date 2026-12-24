@@ -50,6 +50,22 @@ typedef struct
     uint32_t count[SHM_EVT_COUNT];      /**< saturating statistics counter            */
 } ShM_Tc3xx_EventLatchType;
 
+/** MPU trap test of one partition (private RAM of the partition). Needs no
+ *  initialisation. */
+typedef struct
+{
+    uint32_t state;         /**< SHM_TC3XX_TRAP_*                               */
+    uint32_t stateInv;      /**< ~state                                         */
+    uint32_t passes;        /**< passed tests, saturating                       */
+} ShM_Tc3xx_TrapTestType;
+
+#define SHM_TC3XX_TRAP_IDLE         (0x69965AA5U)   /**< no test running              */
+#define SHM_TC3XX_TRAP_REQ_WRITE    (0x5A3C9617U)   /**< probe task shall write       */
+#define SHM_TC3XX_TRAP_REQ_READ     (0xA5C369E8U)   /**< probe task shall read        */
+#define SHM_TC3XX_TRAP_ARMED        (0x3C5AC396U)   /**< illegal access is next       */
+#define SHM_TC3XX_TRAP_TRAPPED      (0xC3A53C69U)   /**< set by the ProtectionHook    */
+#define SHM_TC3XX_TRAP_ESCAPED      (0x9669A55AU)   /**< the access did not trap      */
+
 /** One ShM partition = one OS-Application. */
 typedef struct
 {
@@ -64,6 +80,17 @@ typedef struct
                                                  and its MPU registers are read back.
                                                  false: trusted OS-Application, which the
                                                  MPU does not confine                     */
+    ShM_Tc3xx_TrapTestType   *trapTest;     /**< private RAM of the partition; NULL: no
+                                                 trap test                                 */
+    TaskType                  probeTask;    /**< task of the partition whose only content
+                                                 is ShM_Tc3xx_MpuTrapProbe()               */
+    volatile uint32_t        *probeTarget;  /**< a word the partition must not be able to
+                                                 write, used by nothing else. Without it
+                                                 the trap test fails                       */
+    bool                      probeRead;    /**< true: reading probeTarget must trap too   */
+    ProtectionReturnType      violationReaction; /**< answer of the ProtectionHook to a
+                                                 memory protection error of this partition
+                                                 that is not the trap test                 */
 } ShM_Tc3xx_PartitionCfgType;
 
 #define SHM_TC3XX_JOB_GENERATE      ((uint8_t)0x6AU)
@@ -100,7 +127,14 @@ typedef struct
     uint32_t                          segmentMask;    /**< SHM_TC3XX_SEGMENTS_DEFAULT  */
     bool                              readIsolation;  /**< third parties must not read */
     ShM_Tc3xx_EventLatchType         *privilegedLatch;/**< supervisor mode callers     */
+    uint32_t                          safeStateEvents;/**< bit n: event n also calls
+                                                           ShM_Tc3xx_Cbk_SafeState()   */
+    ProtectionReturnType              otherReaction;  /**< answer of the ProtectionHook
+                                                           to every other error        */
 } ShM_Tc3xx_ConfigType;
+
+/** Bit of @p event in ShM_Tc3xx_ConfigType.safeStateEvents. */
+#define SHM_TC3XX_EVENT_BIT(event)  (1UL << (uint32_t)(event))
 
 /** The port configuration (provided by ShM_Tc3xx_Lcfg.c, located in ROM). */
 extern const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config;
@@ -148,6 +182,67 @@ ShM_ReturnType ShM_Tc3xx_CheckIsolation(void);
  *         SHM_E_ACCESS (caller is no partition with userMode)
  */
 ShM_ReturnType ShM_Tc3xx_CheckMpu(void);
+
+/**
+ * @brief  MPU trap test of the calling partition: shows that the MPU does
+ *         trap, which a comparison of register contents cannot. It activates
+ *         the probe task of the partition, which writes to probeTarget (and
+ *         reads it, if probeRead is set). The test passes if each access ends
+ *         in the ProtectionHook, i.e. ShM_Tc3xx_ProtectionHook() saw a memory
+ *         protection error of the probe task while the test was armed.
+ *
+ *         It fails if an access is carried out, if the probe task did not run
+ *         or if the hook was not reached. A failure is latched as
+ *         SHM_EVT_MEMPROT, and the partition enters the safe state of ShM if
+ *         its memProtReaction in the configuration of ShM says so.
+ *
+ * @pre    Called from a task of the partition in user mode that the probe
+ *         task preempts (lower priority, preemptable, no resource held).
+ * @return SHM_E_OK, SHM_E_FAULT (failed, or called in supervisor mode),
+ *         SHM_E_ACCESS (caller is no partition with userMode and trap test:
+ *         nothing was tested)
+ */
+ShM_ReturnType ShM_Tc3xx_MpuTrapTest(void);
+
+/**
+ * @brief  Content of the probe task: performs the illegal access that
+ *         ShM_Tc3xx_MpuTrapTest() requested. Without a request it does
+ *         nothing. With a working MPU it does not return from the access; the
+ *         OS terminates the task.
+ */
+void ShM_Tc3xx_MpuTrapProbe(void);
+
+/**
+ * @brief  To be called from the ProtectionHook of the OS with its argument.
+ *         - Memory protection error of a probe task while its trap test is
+ *           armed: the test is marked as trapped, PRO_TERMINATETASKISR.
+ *         - Any other memory protection error: latched as SHM_EVT_MEMPROT for
+ *           the privileged callers, ShM_Tc3xx_Cbk_SafeState() is called if
+ *           configured, and the violationReaction of the partition is
+ *           returned (otherReaction if the error is not in a partition).
+ *         - Any other error: otherReaction, nothing else.
+ * @return value for the OS
+ */
+ProtectionReturnType ShM_Tc3xx_ProtectionHook(StatusType fatalError);
+
+/**
+ * @brief  Callout, provided by the integrator: an event that is configured in
+ *         safeStateEvents occurred. Called when the event is detected, in the
+ *         context that detected it (a safety function of a partition in user
+ *         mode, start-up code, or the ProtectionHook). The integrator brings
+ *         the ECU to its safe state from here, e.g. by no longer serving the
+ *         watchdog of the partition.
+ *
+ *         It must return quickly, must not block, must not call ShM, Dem or
+ *         IdsM, and may be called again for the same cause.
+ * @param  partition  partition that reported the event; for the
+ *                    ProtectionHook the partition in which the error
+ *                    occurred; SHM_PARTITION_INVALID if there is none (the
+ *                    caller runs in supervisor mode then). Events of callers
+ *                    that are neither trusted nor a partition are not passed.
+ */
+void ShM_Tc3xx_Cbk_SafeState(ShM_PartitionIdType partition, ShM_ChannelIdType channel,
+                             ShM_EventType event);
 
 /**
  * @brief  Reads and clears the latched occurrence of @p event.

@@ -12,6 +12,8 @@
 
 ShM_ReturnType ShM_Integration_InitPreOs(void)
 {
+    ShM_Integration_ClearSafeStateRequests();
+
     /* A new trip counter must be in the data flash before the first message
      * is written. The result is not evaluated here on purpose: without a
      * trip counter the port delivers no epoch, ShM_Init() fails and puts
@@ -36,9 +38,11 @@ void ShM_Integration_Task_Safety_1ms(void)
 
 void ShM_Integration_Task_Safety_Background(void)
 {
-    /* the MPU registers as this partition sees them; a deviation is
-     * latched and forwarded below */
+    /* The MPU as this partition sees it: its registers, and that it
+     * traps. A failure is latched and forwarded below, the partition
+     * becomes silent if configured, and the safe state is requested. */
     (void)ShM_Tc3xx_CheckMpu();
+    (void)ShM_Tc3xx_MpuTrapTest();
     ShM_Tc3xx_DispatchEvents();
 }
 
@@ -49,9 +53,11 @@ void ShM_Integration_Task_Ctrl_1ms(void)
 
 void ShM_Integration_Task_Ctrl_Background(void)
 {
-    /* the MPU registers as this partition sees them; a deviation is
-     * latched and forwarded below */
+    /* The MPU as this partition sees it: its registers, and that it
+     * traps. A failure is latched and forwarded below, the partition
+     * becomes silent if configured, and the safe state is requested. */
     (void)ShM_Tc3xx_CheckMpu();
+    (void)ShM_Tc3xx_MpuTrapTest();
     ShM_Tc3xx_DispatchEvents();
 }
 
@@ -64,10 +70,25 @@ void ShM_Integration_Task_Com_5ms(void)
 
 void ShM_Integration_Task_Com_Background(void)
 {
-    /* the MPU registers as this partition sees them; a deviation is
-     * latched and forwarded below */
+    /* The MPU as this partition sees it: its registers, and that it
+     * traps. A failure is latched and forwarded below, the partition
+     * becomes silent if configured, and the safe state is requested. */
     (void)ShM_Tc3xx_CheckMpu();
+    (void)ShM_Tc3xx_MpuTrapTest();
     ShM_Tc3xx_DispatchEvents();
+}
+
+void ShM_Integration_Task_MpuProbe(void)
+{
+    ShM_Tc3xx_MpuTrapProbe();
+    /* reached only if no test was requested, or if the MPU did not trap */
+}
+
+/* The ProtectionHook of the OS [SWS_Os_00538]. A project that treats timing
+ * or stack errors in its own way does that before this call. */
+ProtectionReturnType ProtectionHook(StatusType Fatalerror)
+{
+    return ShM_Tc3xx_ProtectionHook(Fatalerror);
 }
 
 void ShM_Integration_Task_Bsw_10ms(void)
@@ -75,4 +96,12 @@ void ShM_Integration_Task_Bsw_10ms(void)
     /* trusted OS-Application: empties the latch of the privileged callers */
     ShM_Tc3xx_DispatchEvents();
     (void)ShM_Tc3xx_CheckIsolation();
+
+    if (ShM_Integration_EcuSafeStateRequested())
+    {
+        /* Project specific: bring the ECU to its safe state, e.g. report to
+         * the safety manager, raise an SMU software alarm, stop serving the
+         * external watchdog. Until then the affected partition is silent
+         * and its readers use their substitute values. */
+    }
 }

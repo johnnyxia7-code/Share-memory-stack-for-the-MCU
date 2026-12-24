@@ -4,6 +4,7 @@
  *          host tests of the TC3xx port, the freshness value manager and the
  *          PduR adapter. Test code, not part of the product.
  */
+#include <setjmp.h>
 #include <string.h>
 #include "Stubs.h"
 #include "PduR_ShM.h"
@@ -65,6 +66,21 @@ static uint32_t Stub_CsfrReads;
 static uint32_t Stub_ProtectionSet;
 static Stub_MappedType Stub_Mapped[STUB_MAX_MAPPED];
 static uint32_t Stub_NumMapped;
+
+typedef void (*Stub_TaskBodyType)(void);
+
+static Stub_TaskBodyType Stub_TaskBody[STUB_MAX_OBJECTS];
+static TaskType Stub_RunningTask;
+static ISRType Stub_RunningIsr;
+static bool Stub_TaskActive;
+static jmp_buf Stub_TaskExit;
+static bool Stub_ActivateDeferred;
+static StatusType Stub_ActivateResult;
+static uint32_t Stub_Activations;
+static bool Stub_GetTaskIdFails;
+static bool Stub_TrapsDisabled;
+static uint32_t Stub_Traps;
+static ProtectionReturnType Stub_LastProtection;
 
 volatile uint32_t ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_WORDS];
 
@@ -211,6 +227,204 @@ volatile uint32_t *Stub_Hw_Sfr(uint32_t address)
 uint32_t Stub_Hw_DsyncCount(void)
 {
     return Stub_Dsyncs;
+}
+
+void Stub_Os_SetTaskBody(TaskType task, void (*body)(void))
+{
+    Stub_TaskBody[task] = body;
+}
+
+void Stub_Os_DeferActivation(bool defer)
+{
+    Stub_ActivateDeferred = defer;
+}
+
+void Stub_Os_SetActivateResult(StatusType result)
+{
+    Stub_ActivateResult = result;
+}
+
+uint32_t Stub_Os_ActivationCount(void)
+{
+    return Stub_Activations;
+}
+
+void Stub_Os_FailGetTaskId(bool fail)
+{
+    Stub_GetTaskIdFails = fail;
+}
+
+uint32_t Stub_Os_TrapCount(void)
+{
+    return Stub_Traps;
+}
+
+ProtectionReturnType Stub_Os_LastProtectionReturn(void)
+{
+    return Stub_LastProtection;
+}
+
+void Stub_Hw_DisableTraps(bool disable)
+{
+    Stub_TrapsDisabled = disable;
+}
+
+/* The activated task has the higher priority: it runs to its end, or until
+ * the OS terminates it, before ActivateTask returns. */
+static void Stub_Os_RunTask(TaskType task)
+{
+    Stub_RunningTask = task;
+    Stub_TaskActive = true;
+
+    if (setjmp(Stub_TaskExit) == 0)
+    {
+        Stub_TaskBody[task]();
+    }
+
+    Stub_TaskActive = false;
+    Stub_RunningTask = INVALID_TASK;
+}
+
+StatusType ActivateTask(TaskType TaskID)
+{
+    StatusType result = Stub_ActivateResult;
+
+    if (result == E_OK)
+    {
+        if ((TaskID >= STUB_MAX_OBJECTS) || (Stub_TaskBody[TaskID] == NULL))
+        {
+            result = E_OS_ID;
+        }
+        else
+        {
+            Stub_Activations++;
+
+            if (!Stub_ActivateDeferred)
+            {
+                Stub_Os_RunTask(TaskID);
+            }
+        }
+    }
+
+    return result;
+}
+
+StatusType GetTaskID(TaskRefType TaskID)
+{
+    StatusType result = E_OS_ID;
+
+    if (!Stub_GetTaskIdFails)
+    {
+        *TaskID = Stub_RunningTask;
+        result = E_OK;
+    }
+
+    return result;
+}
+
+/* The OS part of a protection error: the hook runs in supervisor mode and
+ * sees the task and OS-Application in which the error occurred. */
+static void Stub_Os_CallProtectionHook(StatusType error)
+{
+    const bool supervisor = Stub_Supervisor;
+
+    Stub_Supervisor = true;
+    Stub_LastProtection = ProtectionHook(error);
+    Stub_Supervisor = supervisor;
+}
+
+ISRType GetISRID(void)
+{
+    return Stub_RunningIsr;
+}
+
+ProtectionReturnType Stub_Os_RaiseProtectionIsr(StatusType error, ISRType isr, TaskType task)
+{
+    const TaskType running = Stub_RunningTask;
+
+    Stub_RunningTask = task;
+    Stub_RunningIsr = isr;
+    Stub_Os_CallProtectionHook(error);
+    Stub_RunningIsr = INVALID_ISR;
+    Stub_RunningTask = running;
+
+    return Stub_LastProtection;
+}
+
+ProtectionReturnType Stub_Os_RaiseProtection(StatusType error, TaskType task)
+{
+    return Stub_Os_RaiseProtectionIsr(error, INVALID_ISR, task);
+}
+
+/* What the MPU of the core does with a data access of the running context:
+ * its own evaluation of the protection registers, independent of the port. */
+static bool Stub_Hw_MpuAllows(const volatile void *target, bool write)
+{
+    const uint32_t address = ShM_HwSim_Address(target);
+    const uint32_t set = Stub_ProtectionSet;
+    bool allowed = Stub_TrapsDisabled || ((Stub_Hw_GetCsfr(0xFE14U) & 0x2U) == 0U);
+
+    if ((!allowed) && (set < 6U))
+    {
+        const uint32_t enableBase = write ? 0xE020U : 0xE010U;
+        const uint32_t enable = Stub_Hw_GetCsfr((set < 4U) ? (enableBase + (4U * set))
+                                                           : (enableBase + 0x40U + (4U * (set - 4U))));
+        uint32_t range;
+
+        for (range = 0U; range < 18U; range++)
+        {
+            const uint32_t lower = Stub_Hw_GetCsfr(0xC000U + (8U * range)) & ~7U;
+            const uint32_t upper = Stub_Hw_GetCsfr(0xC004U + (8U * range)) & ~7U;
+
+            if ((((enable >> range) & 1U) != 0U) && (address >= lower) && (address < upper))
+            {
+                allowed = true;
+            }
+        }
+    }
+
+    return allowed;
+}
+
+/* Memory protection trap: the OS calls the hook; whatever it answers, the
+ * faulting task does not continue. */
+static void Stub_Hw_Trap(void)
+{
+    Stub_Traps++;
+    Stub_Os_CallProtectionHook(E_OS_PROTECTION_MEMORY);
+
+    if (Stub_TaskActive)
+    {
+        longjmp(Stub_TaskExit, 1);
+    }
+}
+
+void ShM_HwSim_ProbeWrite(volatile uint32_t *target, uint32_t value)
+{
+    if (Stub_Hw_MpuAllows(target, true))
+    {
+        *target = value;
+    }
+    else
+    {
+        Stub_Hw_Trap();
+    }
+}
+
+uint32_t ShM_HwSim_ProbeRead(const volatile uint32_t *target)
+{
+    uint32_t value = 0U;
+
+    if (Stub_Hw_MpuAllows(target, false))
+    {
+        value = *target;
+    }
+    else
+    {
+        Stub_Hw_Trap();
+    }
+
+    return value;
 }
 
 void Stub_Hw_SetCsfr(uint32_t offset, uint32_t value)
@@ -864,6 +1078,17 @@ void Stub_Reset(void)
     Stub_NumSegments = 0U;
     Stub_Dsyncs = 0U;
     Stub_CsfrReads = 0U;
+    Stub_RunningTask = INVALID_TASK;
+    Stub_RunningIsr = INVALID_ISR;
+    Stub_TaskActive = false;
+    Stub_ActivateDeferred = false;
+    Stub_ActivateResult = E_OK;
+    Stub_Activations = 0U;
+    Stub_GetTaskIdFails = false;
+    Stub_TrapsDisabled = false;
+    Stub_Traps = 0U;
+    Stub_LastProtection = PRO_IGNORE;
+    (void)memset(Stub_TaskBody, 0, sizeof(Stub_TaskBody));
     Stub_ProtectionSet = 0U;
     Stub_NumMapped = 0U;
     (void)memset(Stub_Csfr, 0, sizeof(Stub_Csfr));

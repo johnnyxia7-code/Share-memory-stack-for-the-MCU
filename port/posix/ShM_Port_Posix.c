@@ -137,6 +137,12 @@ uint32_t ShM_PortPosix_GrantCount(void)
     return ShM_PortPosix_NumGrants;
 }
 
+ShM_PartitionIdType ShM_PortPosix_GrantPartition(uint32_t index)
+{
+    return (index < ShM_PortPosix_NumGrants) ? ShM_PortPosix_Grants[index].partition
+                                             : SHM_PARTITION_INVALID;
+}
+
 uint32_t ShM_PortPosix_EventCount(ShM_EventType event)
 {
     uint32_t count = 0U;

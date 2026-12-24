@@ -155,7 +155,9 @@ static bool ShM_CfgChk_PartitionsOk(const ShM_ConfigType *cfg)
 
     for (i = 0U; ok && (i < cfg->numPartitions); i++)
     {
-        ok = (cfg->partitions[i].state != NULL);
+        ok = ((cfg->partitions[i].state != NULL) &&
+              ((cfg->partitions[i].memProtReaction == SHM_REACTION_REPORT) ||
+               (cfg->partitions[i].memProtReaction == SHM_REACTION_FAIL_SILENT)));
 
         for (k = 0U; ok && (k < i); k++)
         {
@@ -297,6 +299,7 @@ uint32_t ShM_CfgChk_Signature(const ShM_ConfigType *cfg)
     for (i = 0U; i < cfg->numPartitions; i++)
     {
         crc = ShM_CfgChk_AddAddr(crc, (uintptr_t)cfg->partitions[i].state);
+        crc = ShM_CfgChk_AddU32(crc, (uint32_t)cfg->partitions[i].memProtReaction);
     }
 
     for (i = 0U; i < cfg->numChannels; i++)

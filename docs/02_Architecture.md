@@ -148,13 +148,19 @@ stateDiagram-v2
     UNINIT --> RUN : ShM_Init() ok [trusted context]
     UNINIT --> FAULT : ShM_Init() memory protection failed or no valid epoch
     RUN --> FAULT : internal inconsistency detected
+    RUN --> FAULT : memory protection deviates [SHM_REACTION_FAIL_SILENT]
+    RUN --> FAULT : ShM_EnterSafeState()
+    UNINIT --> FAULT : ShM_EnterSafeState()
     RUN --> UNINIT : ShM_DeInit() [trusted context]
     FAULT --> RUN : ShM_Init() ok [trusted context]
     FAULT --> UNINIT : ShM_DeInit() [trusted context]
 ```
 
 `RUN → FAULT` is taken on a redundancy error of a private variable, an invalid state code, a
-configuration signature mismatch, a flow signature error or exhausted message numbers.
+configuration signature mismatch, a flow signature error or exhausted message numbers. A
+partition configured with `SHM_REACTION_FAIL_SILENT` also takes it when `ShM_MainFunction` (or, on
+TC3xx, the register check or the trap test of the port) finds its memory protection deviating,
+and any partition takes it for itself with `ShM_EnterSafeState()` (safety concept, chapter 4.1).
 
 In `UNINIT` and `FAULT` every service returns `SHM_E_UNINIT` / `SHM_E_FAULT` and neither reads nor
 writes shared memory. The state is kept per partition: a fault of partition A does not stop B.
@@ -285,6 +291,7 @@ sequenceDiagram
 | `ShM_Read(channel, buffer, bufferSize, &length)` | reader of the channel | fetch and verify |
 | `ShM_GetChannelState(channel, &state)` | reader of the channel | NO_DATA / VALID / TIMEOUT / ERROR |
 | `ShM_GetState(void)` | any partition | UNINIT / RUN / FAULT |
+| `ShM_EnterSafeState(void)` | any partition, for itself | latched FAULT: no data published or delivered until `ShM_Init` |
 | `ShM_MainFunction(void)` | every partition, cyclic | supervision |
 
 Return codes are listed in `include/ShM_Types.h`; the behaviour of the output buffer for each code

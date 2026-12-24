@@ -107,6 +107,7 @@ typedef struct
 typedef struct
 {
     ShM_PartitionStateType *state;
+    ShM_ReactionType        memProtReaction;  /**< SHM_REACTION_REPORT / _FAIL_SILENT */
 } ShM_PartitionCfgType;
 
 typedef struct

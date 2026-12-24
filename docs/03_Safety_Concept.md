@@ -50,7 +50,7 @@ per partition (latched `FAULT`).
 | Corruption of content | shared data: SM-03; private data: SM-12; configuration: SM-09 |
 | Inconsistent data (update during fetch) | SM-02 |
 | Stack overflow or underflow | no large locals, no recursion; stack monitoring by the OS (AoU-02) |
-| Read or write access to memory of another element | SM-01 MPU, SM-10 read-back, SM-11 guards, SM-13 range checks |
+| Read or write access to memory of another element | SM-01 MPU, SM-10 read-back, SM-16 trap test, SM-17 violation handling, SM-11 guards, SM-13 range checks; reaction SM-15 |
 
 ### 2.3 Timing and execution (Annex D.2.2)
 
@@ -79,6 +79,9 @@ per partition (latched `FAULT`).
 | SM-12 | Redundant inverse storage of private variables; state and result codes with Hamming distance ≥ 12; message number and ring position of a queue endpoint checked against each other | `ShM_Red32/64`, `ShM_Types.h`, `ShM_Prv_QueueSync` | bit flips in private RAM, register or flag upsets, service terminated between two updates | latched FAULT; a difference of one step is completed and reported |
 | SM-13 | Single fetch and range check of every shared control value; addresses derived from private data only | `ShM_Chan` | out-of-bounds access caused by shared memory content | `SHM_E_PROTOCOL`, event |
 | SM-14 | Fail-silent output: buffer erased and length 0 on every rejection; per-partition FAULT state | `ShM_Prv_Accept`, `ShM_Prv_EnterFault` | use of unverified data | no data |
+| SM-15 | Safe state reaction to lost memory protection. Per partition configured (`memProtReaction`): report only, or enter the latched FAULT state in the call that detects the deviation. `ShM_EnterSafeState` gives the same reaction to a supervision outside the stack. On TC3xx the configured events also call a safe state callout of the integrator in the detecting context | `ShM_MainFunction`, `ShM_EnterSafeState`, port (`ShM_Tc3xx_CheckMpu`, `ShM_Tc3xx_MpuTrapTest`, `ShM_Tc3xx_Cbk_SafeState`) | continued exchange of data by a partition that is no longer isolated | partition silent, peers see the timeout (SM-07); ECU safe state requested |
+| SM-16 | Trap test of the MPU (TC3xx): a probe task of each partition accesses a word the partition must not access; the test passes only if the access ended in the ProtectionHook | port (`ShM_Tc3xx_MpuTrapTest`, `ShM_Tc3xx_MpuTrapProbe`) | MPU that does not trap although its registers are correct (latent fault of SM-01); protection never switched on; target accessible | event, SM-15 |
+| SM-17 | Handling of a memory protection error in the ProtectionHook (TC3xx): only the announced access of a probe task is taken for the test; every other error is reported, answered with the OS reaction configured for the partition and leads to the safe state request | port (`ShM_Tc3xx_ProtectionHook`) | access violation by a partition; a violation hidden behind the trap test | OS-Application or ECU stopped as configured; event; ECU safe state requested |
 
 Diagnostic coverage claims for the individual mechanisms have to be made in the item level safety
 analysis. As orientation: CRC-32/P4 detects all errors of up to 5 bits in a protected block of up to
@@ -97,11 +100,34 @@ every single bit flip in a slot is either detected or does not alter the deliver
 | Inconsistent snapshot (interference by writer) | same call; persistent: as loss | 0 |
 | Private variable or state code corrupted | at next use, at the latest `T_main` | 0 – FAULT latched |
 | Configuration corrupted | ≤ `T_main` | 0 – FAULT latched |
-| MPU setting changed, guard word destroyed, published index corrupted | ≤ `T_main` | event; index repaired |
+| MPU setting changed | ≤ `T_main` (stack), period of `ShM_Tc3xx_CheckMpu` (all objects) | 0 – event; with `SHM_REACTION_FAIL_SILENT` the partition is in FAULT in the same call (SM-15); peers detect it within `T_to` + min(`T_rd`, `T_main`) |
+| MPU does not trap (TC3xx) | period of `ShM_Tc3xx_MpuTrapTest` | as above |
+| Access violation by a partition (TC3xx) | at the access (trap) | reaction of the OS in the ProtectionHook; safe state request in the hook |
+| Guard word destroyed, published index corrupted | ≤ `T_main` | event; index repaired |
 
 Example for assumption TSR-A3 (1 ms channel, 10 ms detection): `T_to` = 5 ms, `T_rd` = 1 ms,
 `T_main` = 2 ms gives a worst case detection of 6 ms. The integrator must add the reaction time of
 the application and compare the sum with the FTTI.
+
+### 4.1 Safe state
+
+ShM has one safe state per partition: the latched FAULT state, in which the partition neither
+publishes nor delivers data (SSR-014). Its peers are not told; they detect the silence by the
+reception timeout and apply their substitute values (AoU-08). What ShM cannot do is bring the
+vehicle function to a safe state. For that the port for TC3xx calls a callout of the integrator
+(SM-15) at the moment a configured event is detected.
+
+| Cause | Reaction of ShM | Request to the ECU (TC3xx) |
+|---|---|---|
+| internal inconsistency (SSR-014) | FAULT of the partition | callout, if `SHM_EVT_INTERNAL_FAULT` is configured for it |
+| effective memory protection deviates (SM-10), MPU does not trap (SM-16) | event; FAULT of the partition if configured with `SHM_REACTION_FAIL_SILENT` | callout, if `SHM_EVT_MEMPROT` is configured for it |
+| memory protection error of a partition (SM-17) | event | callout; reaction of the OS as configured per partition |
+| a supervision outside ShM calls `ShM_EnterSafeState` | FAULT of the calling partition | as for an internal inconsistency |
+
+`SHM_REACTION_REPORT` is meant for a partition whose data nobody relies on for safety (QM), so
+that a latent fault of its MPU setting does not take its function away. For a partition with
+safety functions `SHM_REACTION_FAIL_SILENT` is the choice: the data path is still protected end
+to end, but the partition can no longer claim freedom from interference for its private data.
 
 ## 5 Freedom from interference
 
@@ -121,6 +147,8 @@ The spatial part of the argument depends on the MPU (hardware) and its configura
 contributes the layout that makes a correct MPU configuration possible (one owner per area, D1),
 requests the grants, and supervises them (SM-10). If the MPU fails silently, SM-03 to SM-05 still
 detect the resulting corruption of channel data, and SM-11 detects overflows into an area.
+On TC3xx the trap test (SM-16) shows per partition that the MPU does refuse an access, and a
+partition whose protection is found deviating stops exchanging data if configured so (SM-15).
 
 ## 6 Software safety analysis (FMEA extract)
 
@@ -162,6 +190,10 @@ Effect is stated without the mechanism; "Residual" with it.
 | 32 | Fee / flash driver | job never ends | start-up blocked | bounded polling, cancel, memory error (IR-013) | start-up time budget on target |
 | 33 | PduR adapter | wrong PDU id mapping (configuration) | data on the wrong channel | data id and length are checked by ShM on the channel; routing configuration is reviewed (AoU-18) | assumption; ASIL data does not rely on the PduR (AoU-T11) |
 | 34 | PduR adapter | receive loop does not end with a fast writer | task overrun | at most `maxPerCycle` PDUs per channel and call (IR-016) | none |
+| 35 | MPU (hardware, OS configuration) | does not trap an illegal access although the registers read back correctly | private data of a partition can be corrupted unnoticed (latent fault of SM-01) | SM-16 trap test per partition; reaction SM-15 | detection time = period of the trap test; a fault limited to other addresses than the probe target is not found |
+| 36 | Partition | keeps publishing after its memory protection was found deviating | data computed from possibly corrupted private data reaches ASIL D readers with a valid CRC | SM-15: partition silent in the detecting call, readers detect the timeout; ECU safe state requested | reaction of the ECU is the integrator's (AoU-T16) |
+| 37 | ProtectionHook handler | takes a real violation for the trap test | violation not reported, partition not stopped | SM-17: only the probe task, only while its partition announced the access, never an ISR; the access itself is still refused by the MPU | a compromised partition can make its own probe task perform one refused access per announcement without being stopped (07, chapter 9) |
+| 38 | Trap test | does not run, or its result is wrong (probe task not activated or not preempting, hook not reached, state corrupted) | MPU fault stays latent | every such case fails the test (IR-024); result stored redundantly | none found on host |
 
 Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md)).
@@ -178,7 +210,7 @@ Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 | Shared areas | writer → reader | cascading | reader validates every input (chapter 5) |
 | Reader-owned tail | reader → writer | cascading | writer validates, never waits (chapter 5) |
 | Event sink | all partitions | cascading (blocking) | non-blocking port (AoU-11) |
-| MPU configuration | all partitions | cascading | SM-10 read-back, SM-11 guards, end-to-end checks independent of the MPU |
+| MPU configuration | all partitions | cascading | SM-10 read-back, SM-16 trap test, SM-15 reaction, SM-11 guards, end-to-end checks independent of the MPU |
 | Same OS answers the identity and the access right queries | access control and its supervision | common cause | OS developed to ASIL D (AoU-T02); MPU registers of the core and bus level protection registers read back independently of the OS; end-to-end checks |
 | Same data flash for both trip counter records | epoch | common cause | fail closed; availability only |
 
@@ -194,8 +226,8 @@ Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 | External monitoring facility | assumed: watchdog / program flow monitoring of the calling tasks (AoU-15) |
 | Temporal monitoring | SM-07 |
 | Diverse redundancy in the design | CRC and MAC on authenticated channels; table CRC verified against bit-wise CRC in test |
-| Access violation control | SM-01, SM-10, API access check |
-| Deactivation to reach a safe state | SM-14 |
+| Access violation control | SM-01, SM-10, SM-16, SM-17, API access check |
+| Deactivation to reach a safe state | SM-14, SM-15 |
 | Static recovery | scrubbing of published indices (SM-11); re-synchronisation of the counter |
 | Graceful degradation | per channel and per partition containment; decision by the application |
 | Access permission management | SM-01 |
