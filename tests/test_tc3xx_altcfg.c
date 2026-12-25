@@ -17,6 +17,7 @@
 #include "ShM_Tc3xx_SafeState.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
+#include "ShM_Crc.h"
 #include "ShM_Integration.h"
 #include "Stubs.h"
 #include "tc3xx_mpu_model.h"
@@ -84,6 +85,7 @@ static ShM_Tc3xx_SafeStateRequestType Request_Safety;
 static ShM_Tc3xx_SafeStateRequestType Request_Ctrl;
 static ShM_Tc3xx_SafeStateRequestType Request_Com;
 static ShM_Tc3xx_SafeStateMonitorType Monitor;
+static ShM_Tc3xx_SafeStateHistoryType History;
 
 #define ENTITY_CTRL     ((WdgM_SupervisedEntityIdType)2U)
 #define ENTITY_MONITOR  ((WdgM_SupervisedEntityIdType)4U)
@@ -108,13 +110,20 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     /* an alarm that does not exist */
     .smuAlarm = (uint8_t)(SHM_TC3XX_SAFESTATE_MAX_ALARM + 1U),
     .activateFsp = true,
-    .resetDelay = 0U
+    .resetDelay = 0U,
+    .history = &History,
+    .resetLimit = 1U,
+    .healCycles = 0U
 #else
     /* the last software alarm, no direct command of the fault signalling
      * protocol, no reset while the SMU confirms the alarm */
     .smuAlarm = (uint8_t)SHM_TC3XX_SAFESTATE_MAX_ALARM,
     .activateFsp = false,
-    .resetDelay = SHM_TC3XX_SAFESTATE_NO_RESET
+    .resetDelay = SHM_TC3XX_SAFESTATE_NO_RESET,
+    .history = &History,
+    /* starts are counted, but never locked and never forgotten */
+    .resetLimit = SHM_TC3XX_SAFESTATE_NO_LIMIT,
+    .healCycles = SHM_TC3XX_SAFESTATE_NO_HEALING
 #endif
 };
 
@@ -175,12 +184,83 @@ static void os_config(void)
     }
 }
 
+/* --- history of the ECU reaction ------------------------------------------- */
+#define HISTORY_MAGIC   (0x5348A5C3U)
+#define REQUESTED       (0xC3A55A3CU)
+
+static uint32_t record_crc(const ShM_Tc3xx_SafeStateRecordType *r)
+{
+    const uint32_t words[4] = { r->magic, r->count, r->cause, r->status };
+    uint8_t bytes[16];
+    uint32_t i;
+
+    for (i = 0U; i < 16U; i++)
+    {
+        bytes[i] = (uint8_t)(words[i / 4U] >> (8U * (i % 4U)));
+    }
+    return ShM_Crc_Finish(ShM_Crc_Update(ShM_Crc_Start(), bytes, 16U));
+}
+
+static void history_set(uint32_t count, uint32_t cause, uint32_t status)
+{
+    uint32_t copy;
+
+    for (copy = 0U; copy < 2U; copy++)
+    {
+        ShM_Tc3xx_SafeStateRecordType *r = &History.record[copy];
+
+        r->magic = HISTORY_MAGIC;
+        r->count = count;
+        r->cause = cause;
+        r->status = status;
+        r->crc = record_crc(r);
+    }
+}
+
+static bool history_is(uint32_t count, uint32_t cause, uint32_t status)
+{
+    bool ok = true;
+    uint32_t copy;
+
+    for (copy = 0U; copy < 2U; copy++)
+    {
+        const ShM_Tc3xx_SafeStateRecordType *r = &History.record[copy];
+
+        ok = ok && (r->magic == HISTORY_MAGIC) && (r->crc == record_crc(r)) &&
+             (r->count == count) && (r->cause == cause) && (r->status == status);
+    }
+    return ok;
+}
+
 #if !defined(ALTCFG_UNVERIFIABLE)
+/* a start after a watchdog reset: the monitor is cleared, the rest is kept */
+static ShM_ReturnType start_again(void)
+{
+    Stub_Mcu_Reset(MCU_WATCHDOG_RESET);
+    Stub_Smu_AlarmLeadsToFault(false);
+    (void)memset(&Monitor, 0, sizeof(Monitor));
+    return ShM_Tc3xx_SafeState_Init();
+}
+
+/* SAFETY asks in user mode and the monitor runs once */
+static void react_once(void)
+{
+    Stub_Os_SetContext(OsApp_Safety, false);
+    ShM_Tc3xx_SafeState_Request(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE,
+                                SHM_EVT_INTERNAL_FAULT);
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    ShM_Tc3xx_SafeState_MainFunction();
+}
+
 static void test_alternative_configuration(void)
 {
     static const uint8_t header[20] = { 0U };
     const ShM_AreaType *diag = warea(SHM_CH_DIAG_EVENT);
     uint8_t data[SHM_LEN_TORQUE_REQUEST] = { 0U };
+    const uint32_t why = ((uint32_t)SHM_EVT_INTERNAL_FAULT << 24U) |
+                         ((uint32_t)SHM_PARTITION_SAFETY << 16U) | (uint32_t)SHM_CH_VEHICLE_STATE;
+    const uint32_t reacting = SHM_TC3XX_SAFESTATE_REACTING | SHM_TC3XX_SAFESTATE_ALARM;
+    ShM_Tc3xx_SafeStateHistoryInfoType info = { 0U, 0U, 0U, true };
     uint8_t mac[SHM_MAC_LEN];
     ShM_ChannelIdType channel = 0U;
     uint32_t traps;
@@ -390,6 +470,59 @@ static void test_alternative_configuration(void)
              SHM_TC3XX_SAFESTATE_ALARM_FAILED | SHM_TC3XX_SAFESTATE_RESET);
     CHECK_EQ(Stub_Smu_IllegalWrites(), 0U);
 
+    /* --- history without limit and without healing ----------------------------- */
+    CHECK(history_is(1U, why, SHM_TC3XX_SAFESTATE_REACTING | SHM_TC3XX_SAFESTATE_ALARM_FAILED |
+                     SHM_TC3XX_SAFESTATE_RESET));
+    /* any number of starts in a row may end in the reaction */
+    for (i = 2U; i <= 6U; i++)
+    {
+        CHECK_EQ(start_again(), SHM_E_OK);
+        CHECK(history_is(i - 1U, why, 0U));
+        react_once();
+        CHECK(history_is(i, why, reacting));
+    }
+    /* and the count is not forgotten, however long a run without request is */
+    CHECK_EQ(start_again(), SHM_E_OK);
+    ShM_Tc3xx_SafeState_MainFunction();
+    Monitor.cycles = 0xFFFFFFFEU;
+    ShM_Tc3xx_SafeState_MainFunction();
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(Monitor.cycles, 0xFFFFFFFFU);
+    CHECK(history_is(6U, why, 0U));
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 3U);
+    /* the count does not wrap: in the monitor ... */
+    history_set(0xFFFFFFFFU, why, SHM_TC3XX_SAFESTATE_REACTING);
+    CHECK_EQ(start_again(), SHM_E_OK);
+    react_once();
+    CHECK(history_is(0xFFFFFFFFU, why, reacting));
+    /* ... and at a start that finds the request of the previous run */
+    history_set(0xFFFFFFFFU, why, 0U);
+    Request_Safety.state = REQUESTED;
+    Request_Safety.cause = 0x00001234U;
+    CHECK_EQ(start_again(), SHM_E_OK);
+    CHECK(history_is(0xFFFFFFFFU, 0x00001234U, 0U));
+    /* requests of partitions that do not lead to the ECU reaction are not
+     * counted at the start */
+    history_set(2U, why, 0U);
+    Request_Ctrl.state = REQUESTED;
+    Request_Com.state = REQUESTED;
+    CHECK_EQ(start_again(), SHM_E_OK);
+    CHECK(history_is(2U, why, 0U));
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_NO_NEW_DATA);
+    /* the request of SAFETY is, and of two requests the first one found */
+    Request_Safety.state = REQUESTED;
+    Request_Safety.cause = 0x00005678U;
+    Request_Ctrl.state = REQUESTED;
+    Request_Ctrl.cause = 0x00009999U;
+    CHECK_EQ(start_again(), SHM_E_OK);
+    CHECK(history_is(3U, 0x00005678U, 0U));
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_OK);
+    CHECK_EQ(info.count, 3U);
+    CHECK_EQ(info.cause, 0x00005678U);
+    CHECK_EQ(info.status, 0U);
+    CHECK(!info.locked);
+    CHECK(!ShM_Tc3xx_SafeState_IsPending());
+
     /* no job configured: no MAC, the crypto service is not called */
     Stub_Os_SetContext(OsApp_Ctrl, false);
     CHECK_EQ(ShM_Port_MacGenerate(SHM_KEY_TORQUE_REQUEST, header, sizeof(header), data,
@@ -449,9 +582,13 @@ static void test_unverifiable_partition(void)
     /* A software alarm the SMU does not have: the reaction is not armed and
      * the start-up fails. */
     Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    Stub_Mcu_SetResetReason(MCU_WATCHDOG_RESET);
+    history_set(4U, 0x00000077U, 0U);
     CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_CONFIG);
     CHECK_EQ(ShM_Integration_InitPreOs(), SHM_E_CONFIG);
     CHECK(ShM_Tc3xx_SafeState_IsPending());
+    /* the history is not touched */
+    CHECK(history_is(4U, 0x00000077U, 0U));
 
     /* The monitor that was never armed sends no command with that number
      * and requests the watchdog reset in its first cycle. */
@@ -462,16 +599,19 @@ static void test_unverifiable_partition(void)
     CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 0U);
     CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), SHM_TC3XX_SAFESTATE_REACTING |
              SHM_TC3XX_SAFESTATE_ALARM_FAILED | SHM_TC3XX_SAFESTATE_RESET);
+    /* That start is counted on top of what was stored. */
+    CHECK(history_is(5U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, SHM_TC3XX_SAFESTATE_REACTING |
+                     SHM_TC3XX_SAFESTATE_ALARM_FAILED | SHM_TC3XX_SAFESTATE_RESET));
 }
 #endif
 
 int main(void)
 {
 #if !defined(ALTCFG_UNVERIFIABLE)
-    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029",
+    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029 IR-030 IR-031 IR-033 IR-034",
         test_alternative_configuration);
 #else
-    RUN("TC-36", "IR-007 IR-008 IR-024 IR-029", test_unverifiable_partition);
+    RUN("TC-36", "IR-007 IR-008 IR-024 IR-029 IR-034", test_unverifiable_partition);
 #endif
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);

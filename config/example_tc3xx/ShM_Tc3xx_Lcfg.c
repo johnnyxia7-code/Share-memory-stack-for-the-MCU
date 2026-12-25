@@ -18,6 +18,13 @@
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Safety;
 static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Safety;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+/* Kept over a warm reset: a request that only the alive supervision answered
+ * is found again at the next start. */
+#define SHM_START_SEC_PRIVATE_SAFETY_NOINIT
+#include "ShM_MemMap.h"
 static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Safety;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
@@ -26,6 +33,13 @@ static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Safety;
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Ctrl;
 static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Ctrl;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+/* Kept over a warm reset: a request that only the alive supervision answered
+ * is found again at the next start. */
+#define SHM_START_SEC_PRIVATE_CTRL_NOINIT
+#include "ShM_MemMap.h"
 static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Ctrl;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
@@ -34,6 +48,13 @@ static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Ctrl;
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Com;
 static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Com;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+/* Kept over a warm reset: a request that only the alive supervision answered
+ * is found again at the next start. */
+#define SHM_START_SEC_PRIVATE_COM_NOINIT
+#include "ShM_MemMap.h"
 static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Com;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
@@ -46,6 +67,14 @@ static ShM_Tc3xx_SafeStateMonitorType ShM_Tc3xx_SafeStateMonitor;
 /* Target of the MPU trap test: no non-trusted OS-Application can read or
  * write this section, and nothing uses the word. */
 static volatile uint32_t ShM_Tc3xx_ProbeTarget;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
+
+/* History of the ECU reaction: only trusted code can write it, and it is kept
+ * over a warm reset. */
+#define SHM_START_SEC_PRIVILEGED_NOINIT
+#include "ShM_MemMap.h"
+static ShM_Tc3xx_SafeStateHistoryType ShM_Tc3xx_SafeStateHistory;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
@@ -156,6 +185,15 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
  * the watchdog resets the ECU: 5 cycles of the 10 ms task of the monitor. */
 #define SHM_TC3XX_RESET_DELAY_CYCLES    (5U)
 
+/* Three starts in a row may end in the reaction. The fourth start is locked:
+ * fault signalled, no reset, no data exchange, until a cold power-on or
+ * ShM_Tc3xx_SafeState_ClearHistory(). */
+#define SHM_TC3XX_RESET_LIMIT           (3U)
+
+/* 60 s without request, in cycles of the 10 ms task of the monitor, and the
+ * count starts again. */
+#define SHM_TC3XX_HEAL_CYCLES           (6000U)
+
 /* A request of every partition leads to the ECU reaction: a deviating memory
  * protection of the QM partition endangers the ASIL partitions as well. */
 static const ShM_Tc3xx_SafeStatePartitionCfgType ShM_Tc3xx_SafeStatePartitions[SHM_NUM_PARTITIONS] =
@@ -179,5 +217,8 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .monitorCheckpoint = WdgMConf_WdgMCheckpoint_ShM_Monitor_Alive,
     .smuAlarm          = SHM_TC3XX_SMU_SW_ALARM,
     .activateFsp       = true,
-    .resetDelay        = SHM_TC3XX_RESET_DELAY_CYCLES
+    .resetDelay        = SHM_TC3XX_RESET_DELAY_CYCLES,
+    .history           = &ShM_Tc3xx_SafeStateHistory,
+    .resetLimit        = SHM_TC3XX_RESET_LIMIT,
+    .healCycles        = SHM_TC3XX_HEAL_CYCLES
 };

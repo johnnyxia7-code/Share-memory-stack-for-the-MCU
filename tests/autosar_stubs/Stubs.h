@@ -15,6 +15,7 @@
 #include "ComStack_Types.h"
 #include "Dem.h"
 #include "WdgM.h"
+#include "Mcu.h"
 #include "IdsM.h"
 
 void Stub_Reset(void);
@@ -142,6 +143,17 @@ bool Stub_Smu_FspActive(void);
 uint32_t Stub_Smu_Commands(uint32_t command);
 /* Writes in user mode, or to a register that is not SMU_CMD: ignored, counted. */
 uint32_t Stub_Smu_IllegalWrites(void);
+
+/** Called at every alarm command, before the model evaluates it. */
+void Stub_Smu_OnAlarm(void (*hook)(void));
+
+/* --- Mcu, reset ----------------------------------------------------------- */
+void Stub_Mcu_SetResetReason(Mcu_ResetType reason);
+/** What a reset does to the models: the SMU is back in the RUN state without
+ *  alarm, the Watchdog Manager, Dem and IdsM start again, the core is in
+ *  supervisor mode outside every OS-Application. Everything else, the RAM of
+ *  the software under test included, is left as it is. */
+void Stub_Mcu_Reset(Mcu_ResetType reason);
 
 /* --- WdgM ----------------------------------------------------------------- */
 uint32_t Stub_WdgM_Indications(WdgM_SupervisedEntityIdType entity);

@@ -9,10 +9,14 @@
  * Example safe state callout: hands the request to the ECU reaction
  * (ShM_Tc3xx_SafeState.h). It is called inside safety functions and in the
  * ProtectionHook, so it does nothing else.
+ *
+ * Example warm start callout: tells the ECU reaction whether the RAM with its
+ * history kept its content since the previous run.
  */
 #include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_SafeState.h"
 #include "Dem.h"
+#include "Mcu.h"
 #include "IdsM.h"
 
 /* ------------------------------------------------------------------------- */
@@ -27,6 +31,20 @@ void ShM_Tc3xx_Cbk_SafeState(ShM_PartitionIdType partition, ShM_ChannelIdType ch
                              ShM_EventType event)
 {
     ShM_Tc3xx_SafeState_Request(partition, channel, event);
+}
+
+/* The history of the ECU reaction is used after a reset by the watchdog, by
+ * the SMU or by software. After a power-on reset, and when the MCU driver
+ * cannot name the reason, the content of the RAM is not defined and the
+ * history is discarded. A vendor MCU driver reports more reasons than the
+ * four of the specification: every one of them has to be put on one side
+ * here, together with the start-up code, which shall not initialise the
+ * sections of the history after a warm reset. */
+bool ShM_Tc3xx_Cbk_WarmStart(void)
+{
+    const Mcu_ResetType reason = Mcu_GetResetReason();
+
+    return (reason == MCU_WATCHDOG_RESET) || (reason == MCU_SW_RESET);
 }
 
 #define SHM_CBK_NO_DEM      ((Dem_EventIdType)0U)

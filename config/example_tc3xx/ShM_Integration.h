@@ -17,12 +17,20 @@
  *     ShM_Integration_CheckAfterStartOs() checks the MPU setup of the OS
  *
  * A result other than SHM_E_OK keeps the ECU in its safe state.
+ *
+ * SHM_E_FAULT from ShM_Integration_InitPreOs() without a call of ShM_Init()
+ * is the locked start: the configured number of starts in a row ended in the
+ * ECU reaction. The OS is started all the same, so that the watchdog is
+ * served and diagnostics can read the cause; the applications do not run
+ * their functions. The lock ends with a cold power-on or with
+ * ShM_Tc3xx_SafeState_ClearHistory().
  */
 #ifndef SHM_INTEGRATION_H
 #define SHM_INTEGRATION_H
 
 #include <stdbool.h>
 #include "ShM_Types.h"
+#include "ShM_Tc3xx_SafeState.h"
 
 ShM_ReturnType ShM_Integration_InitPreOs(void);
 ShM_ReturnType ShM_Integration_CheckAfterStartOs(void);
@@ -63,8 +71,17 @@ void ShM_Integration_Task_MpuProbe(void);
  *  The first function may be called by the partition itself and by trusted
  *  code, the second by trusted code only. */
 bool ShM_Integration_SafeStateRequested(ShM_PartitionIdType partition);
-/** Any request, also one without partition (trusted callers only). */
+/** Any request, also one without partition, and a locked start (trusted
+ *  callers only). */
 bool ShM_Integration_EcuSafeStateRequested(void);
+
+/** What the previous run left behind, as ShM_Integration_Task_Bsw_10ms() read
+ *  it after this start: number of starts in a row that ended in the ECU
+ *  reaction, cause of the last one, whether this start is locked. For the
+ *  event related data of the two Dem events that task reports.
+ *  @return false if the previous run did not end in the reaction (trusted
+ *          callers only). */
+bool ShM_Integration_GetHistory(ShM_Tc3xx_SafeStateHistoryInfoType *info);
 /** Start-up code only. */
 
 #endif /* SHM_INTEGRATION_H */

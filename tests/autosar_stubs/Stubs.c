@@ -1056,6 +1056,13 @@ uint32_t ShM_HwSim_SmuRead(uint32_t address)
     return value;
 }
 
+static void (*Stub_SmuHook)(void);
+
+void Stub_Smu_OnAlarm(void (*hook)(void))
+{
+    Stub_SmuHook = hook;
+}
+
 void ShM_HwSim_SmuWrite(uint32_t address, uint32_t value)
 {
     if ((address != STUB_SMU_ADDR_CMD) || !Stub_Supervisor)
@@ -1069,6 +1076,11 @@ void ShM_HwSim_SmuWrite(uint32_t address, uint32_t value)
         bool failed = Stub_SmuFail[command];
 
         Stub_SmuCount[command]++;
+
+        if ((command == STUB_SMU_CMD_ALARM) && (Stub_SmuHook != NULL))
+        {
+            Stub_SmuHook();
+        }
 
         if (!failed)
         {
@@ -1278,6 +1290,52 @@ const uint8_t *Stub_IdsM_LastContext(void)
 }
 
 /* ========================================================================= */
+/* ========================================================================= */
+/* Mcu, reset                                                                */
+/* ========================================================================= */
+
+static Mcu_ResetType Stub_McuReason = MCU_POWER_ON_RESET;
+
+Mcu_ResetType Mcu_GetResetReason(void)
+{
+    return Stub_McuReason;
+}
+
+void Stub_Mcu_SetResetReason(Mcu_ResetType reason)
+{
+    Stub_McuReason = reason;
+}
+
+void Stub_Mcu_Reset(Mcu_ResetType reason)
+{
+    Stub_McuReason = reason;
+    Stub_Application = INVALID_OSAPPLICATION;
+    Stub_Supervisor = true;
+
+    Stub_SmuState = STUB_SMU_RUN;
+    Stub_SmuStatus = 0U;
+    Stub_SmuAlarms = 0U;
+    Stub_SmuFsp = false;
+    Stub_SmuToFault = true;
+    Stub_SmuLoseAlarm = false;
+    (void)memset(Stub_SmuFail, 0, sizeof(Stub_SmuFail));
+    (void)memset(Stub_SmuCount, 0, sizeof(Stub_SmuCount));
+    Stub_SmuIllegal = 0U;
+
+    (void)memset(Stub_WdgMCount, 0, sizeof(Stub_WdgMCount));
+    (void)memset(Stub_WdgMSince, 0, sizeof(Stub_WdgMSince));
+    (void)memset(Stub_WdgMSupervised, 0, sizeof(Stub_WdgMSupervised));
+    Stub_WdgMResets = 0U;
+    Stub_WdgMExpired = false;
+    Stub_WdgMResult = E_OK;
+
+    (void)memset(Stub_DemCount, 0, sizeof(Stub_DemCount));
+    Stub_DemTotal = 0U;
+    (void)memset(Stub_IdsMCount, 0, sizeof(Stub_IdsMCount));
+    Stub_IdsMTotal = 0U;
+    (void)memset(Stub_IdsMContext, 0, sizeof(Stub_IdsMContext));
+}
+
 void Stub_Reset(void)
 {
     uint32_t i;
@@ -1345,26 +1403,6 @@ void Stub_Reset(void)
 
     Stub_PduR_Clear();
 
-    Stub_SmuState = STUB_SMU_RUN;
-    Stub_SmuStatus = 0U;
-    Stub_SmuAlarms = 0U;
-    Stub_SmuFsp = false;
-    Stub_SmuToFault = true;
-    Stub_SmuLoseAlarm = false;
-    (void)memset(Stub_SmuFail, 0, sizeof(Stub_SmuFail));
-    (void)memset(Stub_SmuCount, 0, sizeof(Stub_SmuCount));
-    Stub_SmuIllegal = 0U;
-
-    (void)memset(Stub_WdgMCount, 0, sizeof(Stub_WdgMCount));
-    (void)memset(Stub_WdgMSince, 0, sizeof(Stub_WdgMSince));
-    (void)memset(Stub_WdgMSupervised, 0, sizeof(Stub_WdgMSupervised));
-    Stub_WdgMResets = 0U;
-    Stub_WdgMExpired = false;
-    Stub_WdgMResult = E_OK;
-
-    (void)memset(Stub_DemCount, 0, sizeof(Stub_DemCount));
-    Stub_DemTotal = 0U;
-    (void)memset(Stub_IdsMCount, 0, sizeof(Stub_IdsMCount));
-    Stub_IdsMTotal = 0U;
-    (void)memset(Stub_IdsMContext, 0, sizeof(Stub_IdsMContext));
+    Stub_SmuHook = NULL;
+    Stub_Mcu_Reset(MCU_POWER_ON_RESET);
 }

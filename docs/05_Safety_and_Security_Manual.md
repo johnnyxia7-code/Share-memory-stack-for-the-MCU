@@ -68,7 +68,7 @@ level safety and security analyses have to show why it is not needed.
    the host and is not suitable for a target. For AURIX TC3xx with AUTOSAR Classic use
    `port/tc3xx/` and `bsw/` and follow
    [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), which adds the assumptions
-   AoU-T01 … AoU-T22.
+   AoU-T01 … AoU-T24.
 5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels.
 6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
 7. **Map the events** to Dem and IdsM (chapter 3).
@@ -148,8 +148,14 @@ partitions in `SHM_STATE_UNINIT`.
   not compiled for TriCore and not run on a target. No target measurements (chapter 6 of the
   verification report).
 - No restart of a single partition (AoU-14).
-- The ECU reaction for TC3xx ends with a reset. It keeps the cause in RAM only and does not limit
-  the number of resets if the cause persists.
+- The ECU reaction for TC3xx ends with a reset. Count and cause of the reactions are kept in RAM
+  that survives a warm reset, not in non-volatile memory: they are lost with the supply, and a cold
+  power-on ends a locked state. A cause that returns after every power cycle is therefore limited
+  within each power cycle only. Writing the cause to the event memory is done by the example at
+  the start that follows; an ECU that is locked or reset before that start completes keeps it in
+  RAM only.
+- In a locked start the ECU reaction signals the fault and requests no reset, also if the SMU does
+  not take the alarm.
 - No encryption of payloads.
 - Readers of a state channel poll; there is no notification.
 - Fixed number of slots per state channel (2). Very fast writers with slow readers need a queue or
@@ -170,7 +176,7 @@ as errors with GCC and Clang.
 | DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 12 places (address ranges of the areas and of the private objects, signature); `ShM_Port_Tc3xx.c`, 2 places (alignment and address segment of an area, address argument of the OS service); on the target also `SHM_TC3XX_ADDRESS` (address of an object for the comparison with the MPU ranges) and the register accesses `SHM_TC3XX_SFR`, `SHM_TC3XX_SMU_READ` and `SHM_TC3XX_SMU_WRITE` (fixed address of a register to a pointer), which the screening on the host does not see | Address ranges of areas must be compared for overlap and included in the configuration signature; that integer is never converted back to a pointer. Memory mapped registers have fixed addresses. |
 | DEV-02 | 1.3: a data race is undefined behaviour in C11 | `ShM_Proto_LoadHeader`, `ShM_Proto_LoadPayload`, `ShM_Proto_StoreSlot` | A reader may copy a slot through `volatile` lvalues while the writer core modifies it. This is inherent to a sequence lock. The copy is discarded unless index and lock are unchanged afterwards and is additionally CRC checked; no decision is taken on the data before that. Requires AoU-10. |
 | DEV-03 | 11.8 as reported by cppcheck, 30 places | `ShM.c`, `ShM_Chan.c`, `ShM_Port_Tc3xx.c`, `ShM_PduR.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
-| DEV-04 | 2.5 (advisory): unused macro, 20 places | `ShM.h` version macros, `SHM_EVT_COUNT`, symbolic names of PDUs, memory mapping keywords, `SHM_TC3XX_MFCR` | Part of the public interface for users of the stack, consumed by `ShM_MemMap.h`, or used only in the register access that is compiled for the target. |
+| DEV-04 | 2.5 (advisory): unused macro, 24 places | `ShM.h` version macros, `SHM_EVT_COUNT`, symbolic names of PDUs, memory mapping keywords, `SHM_TC3XX_MFCR` | Part of the public interface for users of the stack, consumed by `ShM_MemMap.h`, or used only in the register access that is compiled for the target. |
 | DEV-05 | 20.1 (advisory), 20.5 (advisory): `#include` after code, `#undef` | every use of `ShM_MemMap.h` in `bsw/` and `config/example_tc3xx/` | AUTOSAR memory mapping mechanism. The header contains only section pragmas. |
 | DEV-06 | 8.7 (advisory): external linkage, used in one translation unit | `ShM_Tc3xx_TakeEvent` | Service for the integrator. |
 | DEV-07 | 1.2 (advisory): language extensions; Dir 4.3: assembly language | `ShM_Tc3xx_Hw.h`: read of the processor status word (MFCR), DSYNC | Not expressible in C. Encapsulated in two macros, one variant per compiler. Not seen by cppcheck, which analyses the host variant. |

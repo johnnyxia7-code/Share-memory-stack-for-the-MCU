@@ -55,6 +55,32 @@
 #if defined(__TASKING__)
 #pragma section all "shm_privileged"
 #endif
+/* Sections the start-up code does not initialise: they keep their content
+ * over a warm reset (history and requests of the ECU reaction). */
+#elif defined(SHM_START_SEC_PRIVATE_SAFETY_NOINIT)
+#undef SHM_START_SEC_PRIVATE_SAFETY_NOINIT
+#if defined(__TASKING__)
+#pragma section all "shm_private_safety_noinit"
+#pragma noclear
+#endif
+#elif defined(SHM_START_SEC_PRIVATE_CTRL_NOINIT)
+#undef SHM_START_SEC_PRIVATE_CTRL_NOINIT
+#if defined(__TASKING__)
+#pragma section all "shm_private_ctrl_noinit"
+#pragma noclear
+#endif
+#elif defined(SHM_START_SEC_PRIVATE_COM_NOINIT)
+#undef SHM_START_SEC_PRIVATE_COM_NOINIT
+#if defined(__TASKING__)
+#pragma section all "shm_private_com_noinit"
+#pragma noclear
+#endif
+#elif defined(SHM_START_SEC_PRIVILEGED_NOINIT)
+#undef SHM_START_SEC_PRIVILEGED_NOINIT
+#if defined(__TASKING__)
+#pragma section all "shm_privileged_noinit"
+#pragma noclear
+#endif
 #elif defined(SHM_FVM_START_SEC_VAR_INIT_32)
 #undef SHM_FVM_START_SEC_VAR_INIT_32
 #if defined(__TASKING__)
@@ -64,6 +90,7 @@
 #undef SHM_STOP_SEC
 #if defined(__TASKING__)
 #pragma section all restore
+#pragma clear
 #endif
 #elif defined(SHM_FVM_STOP_SEC_VAR_INIT_32)
 #undef SHM_FVM_STOP_SEC_VAR_INIT_32

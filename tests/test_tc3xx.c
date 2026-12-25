@@ -2808,6 +2808,623 @@ static void test_ecu_reaction_supervisor(void)
     CHECK(no_request());
 }
 
+/* ------------------------------------------------------------------------- */
+/* ECU reaction: history over a reset, limit of the reset loop               */
+/* ------------------------------------------------------------------------- */
+
+#define ST_LOCKED           SHM_TC3XX_SAFESTATE_LOCKED
+#define RESET_LIMIT         (3U)                /* starts of the example   */
+#define HEAL_CYCLES         (6000U)             /* cycles of the example   */
+#define HISTORY_MAGIC       (0x5348A5C3U)
+#define REQUEST_REQUESTED   (0xC3A55A3CU)
+
+static ShM_Tc3xx_SafeStateRecordType *record(uint32_t copy)
+{
+    return &ShM_Tc3xx_SafeStateConfig.history->record[copy];
+}
+
+static uint32_t record_crc(const ShM_Tc3xx_SafeStateRecordType *r)
+{
+    const uint32_t words[4] = { r->magic, r->count, r->cause, r->status };
+    uint8_t bytes[16];
+    uint32_t i;
+
+    for (i = 0U; i < 16U; i++)
+    {
+        bytes[i] = (uint8_t)(words[i / 4U] >> (8U * (i % 4U)));
+    }
+    return ShM_Crc_Finish(ShM_Crc_Update(ShM_Crc_Start(), bytes, 16U));
+}
+
+static void record_set(uint32_t copy, uint32_t magic, uint32_t count, uint32_t why,
+                       uint32_t state)
+{
+    ShM_Tc3xx_SafeStateRecordType *r = record(copy);
+
+    r->magic = magic;
+    r->count = count;
+    r->cause = why;
+    r->status = state;
+    r->crc = record_crc(r);
+}
+
+/* both copies complete, equal, and with this content */
+static bool history_is(uint32_t count, uint32_t why, uint32_t state)
+{
+    bool ok = true;
+    uint32_t copy;
+
+    for (copy = 0U; copy < 2U; copy++)
+    {
+        const ShM_Tc3xx_SafeStateRecordType *r = record(copy);
+
+        ok = ok && (r->magic == HISTORY_MAGIC) && (r->crc == record_crc(r)) &&
+             (r->count == count) && (r->cause == why) && (r->status == state);
+    }
+    return ok;
+}
+
+/* A reset with the supply present: the models start again, the start-up code
+ * clears the RAM it initialises (the monitor lies there) and runs the
+ * start-up of the example. The history and the requests keep their content. */
+static ShM_ReturnType start_after(Mcu_ResetType reason)
+{
+    Stub_Mcu_Reset(reason);
+    (void)memset(monitor(), 0, sizeof(ShM_Tc3xx_SafeStateMonitorType));
+    clear_latches();
+    as_startup();
+    return ShM_Integration_InitPreOs();
+}
+
+/* A partition asks for the safe state and the monitor reacts until the
+ * watchdog reset is requested. */
+static void run_into_reaction(ShM_PartitionIdType partition)
+{
+    uint32_t i;
+
+    request_by(partition);
+    for (i = 0U; i <= RESET_DELAY; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK(Stub_WdgM_Resets() >= 1U);
+}
+
+/* what the start-up of the example found, as its BSW task reports it */
+static bool found(uint32_t count, uint32_t why, uint32_t state, bool locked)
+{
+    ShM_Tc3xx_SafeStateHistoryInfoType info = { 0U, 0U, 0U, false };
+    bool ok;
+
+    as_bsw();
+    ok = ShM_Integration_GetHistory(&info);
+    return ok && (info.count == count) && (info.cause == why) && (info.status == state) &&
+           (info.locked == locked);
+}
+
+static bool found_nothing(void)
+{
+    ShM_Tc3xx_SafeStateHistoryInfoType info;
+
+    as_bsw();
+    return !ShM_Integration_GetHistory(&info);
+}
+
+static uint32_t g_countAtAlarm;
+static uint32_t g_alarmsSeen;
+
+/* the history as it is when the alarm command reaches the SMU */
+static void at_alarm(void)
+{
+    if (g_alarmsSeen == 0U)
+    {
+        const ShM_Tc3xx_SafeStateRecordType *r = record(0U);
+
+        g_countAtAlarm = ((r->magic == HISTORY_MAGIC) && (r->crc == record_crc(r)) &&
+                          (r->status != 0U)) ? r->count : 0xDEADU;
+    }
+    g_alarmsSeen++;
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-50 limit of the reset loop                                             */
+/* ------------------------------------------------------------------------- */
+static void test_reset_limit(void)
+{
+    const uint32_t first = cause(SHM_EVT_MEMPROT, SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE);
+    const uint32_t second = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_SAFETY, SHM_CHANNEL_NONE);
+    const uint32_t third = cause(SHM_EVT_MEMPROT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    uint8_t data[SHM_LEN_VEHICLE_STATE];
+    uint32_t writes;
+    uint32_t i;
+    uint32_t p;
+
+    fill(data, sizeof(data), 7U);
+
+    /* --- cold start: nothing on record ---------------------------------------- */
+    setup();
+    CHECK(history_is(0U, 0U, 0U));
+    monitor_cycle();
+    CHECK(found_nothing());
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_SafeStateReset), 0U);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_ResetLimit), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+
+    /* --- first run that ends in the reaction ---------------------------------- */
+    as(SHM_PARTITION_CTRL);
+    ShM_Port_ReportEvent(SHM_CH_VEHICLE_STATE, SHM_EVT_MEMPROT);
+    /* a request in user mode is on record with the first cycle of the monitor,
+     * and at the moment the alarm command is written */
+    CHECK(history_is(0U, 0U, 0U));
+    g_alarmsSeen = 0U;
+    Stub_Smu_OnAlarm(at_alarm);
+    monitor_cycle();
+    CHECK_EQ(g_alarmsSeen, 1U);
+    CHECK_EQ(g_countAtAlarm, 1U);
+    CHECK(history_is(1U, first, ST_REACTING | ST_ALARM));
+    for (i = 0U; i < RESET_DELAY; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    /* counted once, however long the reaction lasts */
+    CHECK(history_is(1U, first, ST_REACTING | ST_ALARM | ST_RESET));
+
+    /* --- second start: runs, and knows why it was reset ----------------------- */
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(no_request());
+    CHECK_EQ(status(), 0U);
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK(history_is(1U, first, 0U));
+    monitor_cycle();
+    CHECK(found(1U, first, ST_REACTING | ST_ALARM | ST_RESET, false));
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_SafeStateReset), 1U);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_ResetLimit), 0U);
+    /* reported once */
+    monitor_cycle();
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_SafeStateReset), 1U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 2U);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+
+    run_into_reaction(SHM_PARTITION_SAFETY);
+    CHECK(history_is(2U, second, ST_REACTING | ST_ALARM | ST_RESET));
+
+    /* --- third start, ended by a violation the OS reports --------------------- */
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    monitor_cycle();
+    CHECK(found(2U, second, ST_REACTING | ST_ALARM | ST_RESET, false));
+    /* in supervisor mode the count is stored inside the hook, before the alarm */
+    g_alarmsSeen = 0U;
+    Stub_Smu_OnAlarm(at_alarm);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_1ms), PRO_SHUTDOWN);
+    CHECK_EQ(g_alarmsSeen, 1U);
+    CHECK_EQ(g_countAtAlarm, RESET_LIMIT);
+    CHECK(history_is(RESET_LIMIT, third, ST_REACTING));
+    for (i = 0U; i <= RESET_DELAY; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK(history_is(RESET_LIMIT, third, ST_REACTING | ST_ALARM | ST_RESET));
+
+    /* --- fourth start: locked ---------------------------------------------- */
+    writes = Stub_Fee_WriteCount();
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+    /* the fault is signalled before the OS runs */
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 1U);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_FSP), 1U);
+    CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+    CHECK(Stub_Smu_FspActive());
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    /* no data exchange, no trip counter spent */
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        as((ShM_PartitionIdType)p);
+        CHECK(ShM_Integration_SafeStateRequested((ShM_PartitionIdType)p));
+        CHECK_EQ(ShM_GetState(), SHM_STATE_UNINIT);
+        Stub_WdgM_Supervise(ENTITY_OF[p]);
+    }
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_UNINIT);
+    CHECK_EQ(Stub_Fee_WriteCount(), writes);
+    Stub_WdgM_Supervise(ENTITY_MONITOR);
+
+    /* the watchdog is served, the fault stays signalled, no reset is requested */
+    for (i = 0U; i < 10U; i++)
+    {
+        partitions_cycle();
+        monitor_cycle();
+        CHECK(Stub_WdgM_SupervisionCycle());
+    }
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[p]), 10U);
+    }
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 10U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 11U);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    CHECK(found(RESET_LIMIT, third, ST_REACTING | ST_ALARM | ST_RESET, true));
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_SafeStateReset), 1U);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_ResetLimit), 1U);
+    /* a locked start is not counted */
+    CHECK(history_is(RESET_LIMIT, third, 0U));
+
+    /* requests in a locked start change nothing: in user mode ... */
+    request_by(SHM_PARTITION_CTRL);
+    partitions_cycle();
+    monitor_cycle();
+    CHECK(Stub_WdgM_SupervisionCycle());
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[SHM_PARTITION_CTRL]), 11U);
+    /* ... and in supervisor mode, where only the alarm is raised again */
+    as(SHM_PARTITION_COM);
+    (void)Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Com_5ms);
+    as_startup();
+    ShM_Tc3xx_SafeState_Request(SHM_PARTITION_INVALID, SHM_CHANNEL_NONE, SHM_EVT_INTERNAL_FAULT);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 14U);
+    partitions_cycle();
+    monitor_cycle();
+    CHECK(Stub_WdgM_SupervisionCycle());
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK(history_is(RESET_LIMIT, third, 0U));
+
+    /* an SMU that no longer confirms: reported, still no reset */
+    Stub_Smu_FailCommand(STUB_SMU_CMD_ALARM, true);
+    monitor_cycle();
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM_FAILED);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 13U);
+    Stub_Smu_FailCommand(STUB_SMU_CMD_ALARM, false);
+
+    /* the lock cannot be ended in user mode */
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_ACCESS);
+    CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_ACCESS);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM_FAILED);
+    CHECK(history_is(RESET_LIMIT, third, 0U));
+
+    /* a monitor that loses its state in a locked start asks for the reset; ... */
+    monitor()->state ^= 0x00000100U;
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK((status() & ST_RESET) != 0U);
+
+    /* --- ... the start after it, and every warm start, is locked again -------- */
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_FAULT);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    monitor_cycle();
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_ResetLimit), 1U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+
+    /* --- a cold power-on ends the lock ----------------------------------------- */
+    CHECK_EQ(start_after(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK(no_request());
+    CHECK_EQ(status(), 0U);
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+    monitor_cycle();
+    CHECK(found_nothing());
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+    Stub_Smu_OnAlarm(NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-51 history: read-out, healing, erasing                                 */
+/* ------------------------------------------------------------------------- */
+static void test_reset_history(void)
+{
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    const uint32_t safety = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_SAFETY, SHM_CHANNEL_NONE);
+    ShM_Tc3xx_SafeStateHistoryInfoType info = { 9U, 9U, 9U, true };
+    uint32_t i;
+
+    /* --- read-out ----------------------------------------------------------- */
+    setup();
+    /* nothing to hand out after a cold start */
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_NO_NEW_DATA);
+    CHECK_EQ(info.count, 9U);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    /* trusted callers only, once per start */
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_ACCESS);
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(NULL), SHM_E_PARAM);
+    CHECK_EQ(info.count, 9U);
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_OK);
+    CHECK_EQ(info.count, 1U);
+    CHECK_EQ(info.cause, ctrl);
+    CHECK_EQ(info.status, ST_REACTING | ST_ALARM | ST_RESET);
+    CHECK(!info.locked);
+    info.count = 9U;
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_NO_NEW_DATA);
+    CHECK_EQ(info.count, 9U);
+    /* the task of the example comes too late then, and reports nothing */
+    monitor_cycle();
+    CHECK(found_nothing());
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+
+    /* --- healing: the count is kept until the run was long enough ------------- */
+    for (i = 1U; i < (HEAL_CYCLES - 1U); i++)
+    {
+        monitor_cycle();
+    }
+    CHECK(history_is(1U, ctrl, 0U));
+    monitor_cycle();
+    CHECK(history_is(0U, 0U, 0U));
+    /* written once: a history that is damaged afterwards stays as it is */
+    record(1U)->count = 5U;
+    monitor_cycle();
+    monitor_cycle();
+    CHECK_EQ(record(1U)->count, 5U);
+    record(1U)->count = 0U;
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), HEAL_CYCLES + 2U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(smu_commands(), 0U);
+    /* the reaction after it is the first again */
+    run_into_reaction(SHM_PARTITION_SAFETY);
+    CHECK(history_is(1U, safety, ST_REACTING | ST_ALARM | ST_RESET));
+
+    /* --- a short run without reaction neither counts nor heals ---------------- */
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    for (i = 0U; i < 10U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK(found(1U, safety, ST_REACTING | ST_ALARM | ST_RESET, false));
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    CHECK(history_is(1U, safety, 0U));
+    monitor_cycle();
+    /* that run did not end in the reaction: nothing to report */
+    CHECK(found_nothing());
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_NO_NEW_DATA);
+    /* the cycles without request are counted from the start of each run */
+    monitor()->cycles = 0xFFFFFFFFU;
+    monitor_cycle();
+    CHECK_EQ(monitor()->cycles, 0xFFFFFFFFU);
+    CHECK(history_is(0U, 0U, 0U));
+
+    /* --- erasing -------------------------------------------------------------- */
+    setup();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    /* a reaction that is running is the first one after the history was erased */
+    request_by(SHM_PARTITION_SAFETY);
+    monitor_cycle();
+    CHECK(history_is(RESET_LIMIT, safety, ST_REACTING | ST_ALARM));
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_ACCESS);
+    CHECK(history_is(RESET_LIMIT, safety, ST_REACTING | ST_ALARM));
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    monitor_cycle();
+    CHECK(history_is(1U, safety, ST_REACTING | ST_ALARM));
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+
+    /* erased in a locked start: the lock stays until the next start */
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    monitor_cycle();
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    CHECK(found(RESET_LIMIT, ctrl, ST_REACTING | ST_ALARM | ST_RESET, true));
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(no_request());
+    monitor_cycle();
+    CHECK(found_nothing());
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-52 history: faults                                                     */
+/* ------------------------------------------------------------------------- */
+static void test_reset_history_faults(void)
+{
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    const uint32_t safety = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_SAFETY, SHM_CHANNEL_NONE);
+    const uint32_t done = ST_REACTING | ST_ALARM | ST_RESET;
+    uint32_t word;
+    uint32_t bit;
+    uint32_t i;
+
+    /* --- one copy damaged, any word: the other one is used and both are
+     *     written again -------------------------------------------------------- */
+    for (word = 0U; word < 5U; word++)
+    {
+        for (i = 0U; i < 2U; i++)
+        {
+            uint32_t *words;
+
+            bit = ((word * 7U) + (i * 13U)) % 32U;
+            setup();
+            run_into_reaction(SHM_PARTITION_CTRL);
+            words = (uint32_t *)record(i);
+            words[word] ^= ((uint32_t)1U << bit);
+            CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+            CHECK(history_is(1U, ctrl, 0U));
+            monitor_cycle();
+            CHECK(found(1U, ctrl, done, false));
+        }
+    }
+
+    /* --- reset in the middle of an update -------------------------------------- */
+    /* first copy written, second one still old: the new one counts */
+    setup();
+    record_set(0U, HISTORY_MAGIC, 2U, safety, ST_REACTING);
+    record_set(1U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    monitor_cycle();
+    CHECK(found(2U, safety, ST_REACTING, false));
+    /* first copy half written: the old one counts, the run is not lost
+     * because its request is still stored (see below) */
+    setup();
+    record_set(0U, HISTORY_MAGIC, 2U, safety, ST_REACTING);
+    record(0U)->crc = 0U;
+    record_set(1U, HISTORY_MAGIC, 1U, ctrl, ST_REACTING | ST_ALARM);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    monitor_cycle();
+    CHECK(found(1U, ctrl, ST_REACTING | ST_ALARM, false));
+
+    /* --- both copies damaged after a warm reset: one reaction is assumed ------- */
+    setup();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    record(0U)->count ^= 0x00010000U;
+    record(1U)->cause ^= 0x00000001U;
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    monitor_cycle();
+    CHECK(found(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U, false));
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_SafeStateReset), 1U);
+    /* a complete record with another identification is no history either */
+    record_set(0U, HISTORY_MAGIC ^ 0x00000010U, 2U, ctrl, ST_REACTING);
+    record_set(1U, 0U, 2U, ctrl, ST_REACTING);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    /* RAM that was cleared */
+    (void)memset(record(0U), 0, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+
+    /* --- not after a warm reset: the content is not looked at ------------------ */
+    record_set(0U, HISTORY_MAGIC, 2U, ctrl, ST_REACTING);
+    record_set(1U, HISTORY_MAGIC, 2U, ctrl, ST_REACTING);
+    request_of(SHM_PARTITION_CTRL)->state = REQUEST_REQUESTED;
+    CHECK_EQ(start_after(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK(no_request());
+    record_set(0U, HISTORY_MAGIC, RESET_LIMIT, ctrl, ST_REACTING);
+    record_set(1U, HISTORY_MAGIC, RESET_LIMIT, ctrl, ST_REACTING);
+    CHECK_EQ(start_after(MCU_RESET_UNDEFINED), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    (void)memset(record(0U), 0xA5, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    CHECK_EQ(start_after(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    monitor_cycle();
+    CHECK(found_nothing());
+
+    /* --- the watchdog path alone: counted at the next start -------------------- */
+    setup();
+    for (i = 1U; i <= RESET_LIMIT; i++)
+    {
+        /* the monitor never runs; the partition withholds its checkpoint */
+        Stub_WdgM_Supervise(ENTITY_OF[SHM_PARTITION_SAFETY]);
+        request_by(SHM_PARTITION_SAFETY);
+        partitions_cycle();
+        CHECK(!Stub_WdgM_SupervisionCycle());
+        CHECK(history_is(i - 1U, (i == 1U) ? 0U : safety, 0U));
+        CHECK_EQ(start_after(MCU_WATCHDOG_RESET), (i < RESET_LIMIT) ? SHM_E_OK : SHM_E_FAULT);
+        CHECK(history_is(i, safety, 0U));
+        monitor_cycle();
+        /* status 0: the monitor did not react in that run */
+        CHECK(found(i, safety, 0U, i == RESET_LIMIT));
+    }
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+
+    /* two partitions asked: one run, counted once, the first one found is
+     * the cause on record */
+    setup();
+    request_by(SHM_PARTITION_COM);
+    request_by(SHM_PARTITION_SAFETY);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, safety, 0U));
+    CHECK(no_request());
+
+    /* the same when the monitor reacts */
+    setup();
+    request_by(SHM_PARTITION_COM);
+    request_by(SHM_PARTITION_SAFETY);
+    monitor_cycle();
+    CHECK(history_is(1U, safety, ST_REACTING | ST_ALARM));
+
+    /* a request that is stored is counted once: not again when the monitor
+     * has counted that run */
+    setup();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK(ShM_Integration_SafeStateRequested(SHM_PARTITION_CTRL));
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+
+    /* a request word that is not the pattern of a request is not counted:
+     * cleared RAM, and a word with one bit changed */
+    request_of(SHM_PARTITION_CTRL)->state = 0U;
+    request_of(SHM_PARTITION_COM)->state = REQUEST_REQUESTED ^ 0x00000001U;
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK(no_request());
+    monitor_cycle();
+    CHECK(found_nothing());
+
+    /* --- a monitor that lost its state takes the count from the history -------- */
+    monitor()->state ^= 0x00000001U;
+    monitor()->count = 77U;
+    monitor()->flags = 0xFFFFFFFFU;
+    monitor()->status = 0xFFFFFFE0U;
+    monitor_cycle();
+    CHECK(history_is(2U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, done));
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    /* counted once */
+    monitor_cycle();
+    CHECK(history_is(2U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, done));
+
+    /* a monitor that was never armed, without usable history: first reaction */
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    (void)memset(monitor(), 0, sizeof(ShM_Tc3xx_SafeStateMonitorType));
+    (void)memset(record(0U), 0xFF, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    /* whatever its memory holds: it is not used, and nothing is handed out */
+    monitor()->count = 77U;
+    monitor()->flags = 0x00000002U;
+    monitor()->lastCount = 5U;
+    as_bsw();
+    {
+        ShM_Tc3xx_SafeStateHistoryInfoType info;
+
+        CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_NO_NEW_DATA);
+    }
+    monitor_cycle();
+    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, done));
+    /* the start after it sees a history again */
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    monitor_cycle();
+    CHECK(found(1U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, done, false));
+
+    /* --- the start-up code asks for the safe state: counted in that call ------- */
+    as_startup();
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_INTERNAL_FAULT);
+    CHECK(history_is(2U, cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_INVALID, SHM_CHANNEL_NONE),
+                     ST_REACTING));
+    /* the partition that asks afterwards is not the cause on record */
+    request_by(SHM_PARTITION_COM);
+    monitor_cycle();
+    CHECK(history_is(2U, cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_INVALID, SHM_CHANNEL_NONE),
+                     ST_REACTING | ST_ALARM));
+    /* nor after the history was erased and the monitor counts the run again */
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_OK);
+    monitor_cycle();
+    CHECK(history_is(1U, cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_INVALID, SHM_CHANNEL_NONE),
+                     ST_REACTING | ST_ALARM));
+}
+
 int main(void)
 {
     RUN("TC-24", "IR-001 IR-002", test_port_identity);
@@ -2832,6 +3449,9 @@ int main(void)
     RUN("TC-47", "IR-027", test_ecu_reaction_faults);
     RUN("TC-48", "IR-028", test_watchdog_path);
     RUN("TC-49", "IR-026 IR-029", test_ecu_reaction_supervisor);
+    RUN("TC-50", "IR-030 IR-031 IR-032", test_reset_limit);
+    RUN("TC-51", "IR-030 IR-033", test_reset_history);
+    RUN("TC-52", "IR-030 IR-031 IR-032 IR-034", test_reset_history_faults);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

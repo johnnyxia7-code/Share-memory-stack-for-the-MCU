@@ -7,12 +7,25 @@
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_CfgTypes.h"
 #include "ShM_Port.h"
+#include "ShM_Crc.h"
 
-/* Patterns with a Hamming distance of 32 (request) and 16 (monitor). */
+/* Patterns with a Hamming distance of at least 16 within each group. */
 #define SHM_SS_IDLE             (0x3C5AA5C3U)
 #define SHM_SS_REQUESTED        (0xC3A55A3CU)
+#define SHM_SS_HELD             (0x5A3C3CA5U)   /* locked start: no request is taken */
 #define SHM_SS_ARMED            (0x69965AA5U)
 #define SHM_SS_REACTING         (0x9669A55AU)
+#define SHM_SS_LOCKED           (0xA55A6996U)
+
+/* ShM_Tc3xx_SafeStateMonitorType::flags */
+#define SHM_SS_FLAG_COUNTED     (0x1U)          /* this run is in the count          */
+#define SHM_SS_FLAG_ENDED       (0x2U)          /* the previous run ended reacting   */
+#define SHM_SS_FLAG_TAKEN       (0x4U)          /* the history was handed out        */
+
+#define SHM_SS_HISTORY_MAGIC    (0x5348A5C3U)
+#define SHM_SS_HISTORY_COPIES   (2U)
+#define SHM_SS_RECORD_BYTES     (16U)
+#define SHM_SS_MAX              (0xFFFFFFFFU)
 
 /* SMU_core command interface: SMU_CMD.CMD [3:0], SMU_CMD.ARG [7:4]; the SMU
  * mirrors both in SMU_STS and adds the result RES [8], 0 = accepted. */
@@ -35,19 +48,113 @@ static void ShM_Tc3xx_SafeState_Store(ShM_Tc3xx_SafeStateRequestType *request,
                                       ShM_PartitionIdType partition,
                                       ShM_ChannelIdType channel, ShM_EventType event)
 {
-    /* the first cause is kept */
-    if (request->state == SHM_SS_IDLE)
+    if (request->state != SHM_SS_HELD)
     {
-        request->cause = ((uint32_t)event << 24U) | ((uint32_t)partition << 16U)
-                       | (uint32_t)channel;
+        /* the first cause is kept */
+        if (request->state == SHM_SS_IDLE)
+        {
+            request->cause = ((uint32_t)event << 24U) | ((uint32_t)partition << 16U)
+                           | (uint32_t)channel;
+        }
+        request->state = SHM_SS_REQUESTED;
     }
-    request->state = SHM_SS_REQUESTED;
 }
 
 static void ShM_Tc3xx_SafeState_Clear(ShM_Tc3xx_SafeStateRequestType *request)
 {
     request->cause = 0U;
     request->state = SHM_SS_IDLE;
+}
+
+static bool ShM_Tc3xx_SafeState_Intact(const ShM_Tc3xx_SafeStateMonitorType *monitor)
+{
+    return (monitor->state == ~monitor->stateInv)
+        && ((monitor->state == SHM_SS_ARMED) || (monitor->state == SHM_SS_REACTING)
+         || (monitor->state == SHM_SS_LOCKED));
+}
+
+static uint32_t ShM_Tc3xx_SafeState_RecordCrc(const ShM_Tc3xx_SafeStateRecordType *record)
+{
+    const uint32_t words[SHM_SS_RECORD_BYTES / 4U] =
+        { record->magic, record->count, record->cause, record->status };
+    uint8_t bytes[SHM_SS_RECORD_BYTES];
+    uint32_t i;
+
+    for (i = 0U; i < SHM_SS_RECORD_BYTES; i++)
+    {
+        bytes[i] = (uint8_t)(words[i / 4U] >> ((i % 4U) * 8U));
+    }
+    return ShM_Crc_Finish(ShM_Crc_Update(ShM_Crc_Start(), bytes, SHM_SS_RECORD_BYTES));
+}
+
+/* Both copies, one after the other: a reset in between leaves one complete. */
+static void ShM_Tc3xx_SafeState_HistoryWrite(uint32_t count, uint32_t cause, uint32_t status)
+{
+    ShM_Tc3xx_SafeStateHistoryType *history = ShM_Tc3xx_SafeStateConfig.history;
+    uint32_t i;
+
+    for (i = 0U; i < SHM_SS_HISTORY_COPIES; i++)
+    {
+        ShM_Tc3xx_SafeStateRecordType *record = &history->record[i];
+
+        record->magic = SHM_SS_HISTORY_MAGIC;
+        record->count = count;
+        record->cause = cause;
+        record->status = status;
+        record->crc = ShM_Tc3xx_SafeState_RecordCrc(record);
+    }
+}
+
+/* The first complete copy: that is the newer one after an interrupted update. */
+static bool ShM_Tc3xx_SafeState_HistoryRead(ShM_Tc3xx_SafeStateRecordType *out)
+{
+    const ShM_Tc3xx_SafeStateHistoryType *history = ShM_Tc3xx_SafeStateConfig.history;
+    bool found = false;
+    uint32_t i;
+
+    for (i = 0U; i < SHM_SS_HISTORY_COPIES; i++)
+    {
+        const ShM_Tc3xx_SafeStateRecordType *record = &history->record[i];
+
+        if ((!found) && (record->magic == SHM_SS_HISTORY_MAGIC)
+         && (record->crc == ShM_Tc3xx_SafeState_RecordCrc(record)))
+        {
+            *out = *record;
+            found = true;
+        }
+    }
+    return found;
+}
+
+/* Puts this run into the count, once, and stores that before anything else is
+ * done: the alarm that follows may reset the ECU at once. */
+static void ShM_Tc3xx_SafeState_Count(uint32_t cause)
+{
+    ShM_Tc3xx_SafeStateMonitorType *monitor = ShM_Tc3xx_SafeStateConfig.monitor;
+    const bool intact = ShM_Tc3xx_SafeState_Intact(monitor);
+
+    if (!intact)
+    {
+        /* nothing of the monitor can be relied on: back to what was stored */
+        ShM_Tc3xx_SafeStateRecordType stored;
+
+        monitor->count = ShM_Tc3xx_SafeState_HistoryRead(&stored) ? stored.count : 0U;
+        monitor->status = 0U;
+        monitor->flags = 0U;
+    }
+    /* a locked start is not counted: it does not end in a reset */
+    if (((!intact) || (monitor->state != SHM_SS_LOCKED))
+     && ((monitor->flags & SHM_SS_FLAG_COUNTED) == 0U))
+    {
+        monitor->flags |= SHM_SS_FLAG_COUNTED;
+        if (monitor->count < SHM_SS_MAX)
+        {
+            monitor->count++;
+        }
+        monitor->cause = cause;
+        ShM_Tc3xx_SafeState_HistoryWrite(monitor->count, monitor->cause,
+                                         monitor->status | SHM_TC3XX_SAFESTATE_REACTING);
+    }
 }
 
 /* Raises the software alarm and, if configured, commands the fault
@@ -92,18 +199,26 @@ static bool ShM_Tc3xx_SafeState_Alarm(void)
     return confirmed;
 }
 
-static bool ShM_Tc3xx_SafeState_Requests(void)
+/* @return true if a request is stored; *cause is then the cause of the first
+ *         one found, otherwise unchanged. */
+static bool ShM_Tc3xx_SafeState_Requests(uint32_t *cause)
 {
     const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
-    bool pending = (cfg->monitor->request.state != SHM_SS_IDLE);
+    bool pending = false;
     uint32_t i;
 
+    if (cfg->monitor->request.state != SHM_SS_IDLE)
+    {
+        *cause = cfg->monitor->request.cause;
+        pending = true;
+    }
     for (i = 0U; i < ShM_Config.numPartitions; i++)
     {
         const ShM_Tc3xx_SafeStatePartitionCfgType *pc = &cfg->partitions[i];
 
-        if (pc->ecuReaction && (pc->request->state != SHM_SS_IDLE))
+        if (pc->ecuReaction && (pc->request->state != SHM_SS_IDLE) && (!pending))
         {
+            *cause = pc->request->cause;
             pending = true;
         }
     }
@@ -115,8 +230,15 @@ static void ShM_Tc3xx_SafeState_React(bool intact)
 {
     const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
     ShM_Tc3xx_SafeStateMonitorType *monitor = cfg->monitor;
+    uint32_t cause = SHM_TC3XX_SAFESTATE_CAUSE_MONITOR;
     /* a monitor that lost its state does not wait */
     bool reset = !intact;
+
+    if (intact)
+    {
+        (void)ShM_Tc3xx_SafeState_Requests(&cause);
+    }
+    ShM_Tc3xx_SafeState_Count(cause);
 
     if ((!intact) || (monitor->state == SHM_SS_ARMED))
     {
@@ -134,18 +256,94 @@ static void ShM_Tc3xx_SafeState_React(bool intact)
     {
         reset = true;
     }
-    if (monitor->cycles < 0xFFFFFFFFU)
+    if (monitor->cycles < SHM_SS_MAX)
     {
         monitor->cycles++;
     }
+    if (reset)
+    {
+        monitor->status |= SHM_TC3XX_SAFESTATE_RESET;
+    }
+    /* how far the reaction came, for the next start */
+    ShM_Tc3xx_SafeState_HistoryWrite(monitor->count, monitor->cause, monitor->status);
 
     if (reset)
     {
         /* [SWS_WdgM_00232]: the trigger condition becomes 0, the watchdog
          * resets the ECU. Repeated every cycle on purpose. */
-        monitor->status |= SHM_TC3XX_SAFESTATE_RESET;
         WdgM_PerformReset();
     }
+}
+
+/* A run without request: after the configured time the count starts again. */
+static void ShM_Tc3xx_SafeState_Heal(void)
+{
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+    ShM_Tc3xx_SafeStateMonitorType *monitor = cfg->monitor;
+
+    if (monitor->cycles < SHM_SS_MAX)
+    {
+        monitor->cycles++;
+    }
+    if ((cfg->healCycles != SHM_TC3XX_SAFESTATE_NO_HEALING)
+     && (monitor->cycles >= cfg->healCycles) && (monitor->count != 0U))
+    {
+        monitor->count = 0U;
+        monitor->cause = SHM_TC3XX_SAFESTATE_CAUSE_NONE;
+        ShM_Tc3xx_SafeState_HistoryWrite(0U, SHM_TC3XX_SAFESTATE_CAUSE_NONE, 0U);
+    }
+}
+
+/* What the previous run left behind.
+ * @return true if it ended in the reaction. */
+static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
+{
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+    bool ended = false;
+
+    last->magic = SHM_SS_HISTORY_MAGIC;
+    last->count = 0U;
+    last->cause = SHM_TC3XX_SAFESTATE_CAUSE_NONE;
+    last->status = 0U;
+    last->crc = 0U;
+
+    if (ShM_Tc3xx_Cbk_WarmStart())
+    {
+        if (!ShM_Tc3xx_SafeState_HistoryRead(last))
+        {
+            /* the RAM kept its content and both copies are damaged: the count
+             * is lost, one reaction is assumed */
+            last->count = 1U;
+            last->cause = SHM_TC3XX_SAFESTATE_CAUSE_HISTORY;
+            ended = true;
+        }
+        else if (last->status != 0U)
+        {
+            ended = true;
+        }
+        else
+        {
+            /* The monitor did not react. A request that is still stored was
+             * answered by the alive supervision alone. */
+            uint32_t i;
+
+            for (i = 0U; i < ShM_Config.numPartitions; i++)
+            {
+                const ShM_Tc3xx_SafeStatePartitionCfgType *pc = &cfg->partitions[i];
+
+                if (pc->ecuReaction && (pc->request->state == SHM_SS_REQUESTED) && (!ended))
+                {
+                    if (last->count < SHM_SS_MAX)
+                    {
+                        last->count++;
+                    }
+                    last->cause = pc->request->cause;
+                    ended = true;
+                }
+            }
+        }
+    }
+    return ended;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -168,19 +366,51 @@ ShM_ReturnType ShM_Tc3xx_SafeState_Init(void)
     else
     {
         ShM_Tc3xx_SafeStateMonitorType *monitor = cfg->monitor;
+        ShM_Tc3xx_SafeStateRecordType last;
+        const bool ended = ShM_Tc3xx_SafeState_Recall(&last);
+        const bool locked = (cfg->resetLimit != SHM_TC3XX_SAFESTATE_NO_LIMIT)
+                         && (last.count >= cfg->resetLimit);
         uint32_t i;
 
         for (i = 0U; i < ShM_Config.numPartitions; i++)
         {
             ShM_Tc3xx_SafeStateRequestType *request = cfg->partitions[i].request;
 
-            ShM_Tc3xx_SafeState_Clear(request);
+            request->cause = 0U;
+            request->state = locked ? SHM_SS_HELD : SHM_SS_IDLE;
         }
         ShM_Tc3xx_SafeState_Clear(&monitor->request);
         monitor->cycles = 0U;
         monitor->status = 0U;
-        monitor->stateInv = ~SHM_SS_ARMED;
-        monitor->state = SHM_SS_ARMED;
+        monitor->flags = 0U;
+        if (ended)
+        {
+            monitor->flags = SHM_SS_FLAG_ENDED;
+        }
+        monitor->count = last.count;
+        monitor->cause = last.cause;
+        monitor->lastCount = last.count;
+        monitor->lastCause = last.cause;
+        monitor->lastStatus = last.status;
+
+        /* status 0: this run has not reacted */
+        ShM_Tc3xx_SafeState_HistoryWrite(last.count, last.cause, 0U);
+
+        if (locked)
+        {
+            /* The limit is reached: no further attempt. The fault is
+             * signalled again and stays signalled; the watchdog is served. */
+            monitor->status = SHM_TC3XX_SAFESTATE_LOCKED;
+            monitor->stateInv = ~SHM_SS_LOCKED;
+            monitor->state = SHM_SS_LOCKED;
+            (void)ShM_Tc3xx_SafeState_Alarm();
+            result = SHM_E_FAULT;
+        }
+        else
+        {
+            monitor->stateInv = ~SHM_SS_ARMED;
+            monitor->state = SHM_SS_ARMED;
+        }
     }
     return result;
 }
@@ -200,6 +430,7 @@ void ShM_Tc3xx_SafeState_Request(ShM_PartitionIdType partition, ShM_ChannelIdTyp
 
         if (trusted && cfg->partitions[partition].ecuReaction)
         {
+            ShM_Tc3xx_SafeState_Count(request->cause);
             /* the result is evaluated by the monitor, which repeats the
              * command and requests the reset */
             (void)ShM_Tc3xx_SafeState_Alarm();
@@ -210,6 +441,7 @@ void ShM_Tc3xx_SafeState_Request(ShM_PartitionIdType partition, ShM_ChannelIdTyp
         ShM_Tc3xx_SafeStateMonitorType *monitor = cfg->monitor;
 
         ShM_Tc3xx_SafeState_Store(&monitor->request, partition, channel, event);
+        ShM_Tc3xx_SafeState_Count(monitor->request.cause);
         (void)ShM_Tc3xx_SafeState_Alarm();
     }
     else
@@ -227,7 +459,10 @@ void ShM_Tc3xx_SafeState_Alive(void)
         const ShM_Tc3xx_SafeStatePartitionCfgType *pc =
             &ShM_Tc3xx_SafeStateConfig.partitions[partition];
 
-        if (pc->supervised && ((!pc->ecuReaction) || (pc->request->state == SHM_SS_IDLE)))
+        /* In a locked start the watchdog is served: a reset would only
+         * repeat what the limit has ended. */
+        if (pc->supervised && ((!pc->ecuReaction) || (pc->request->state == SHM_SS_IDLE)
+                            || (pc->request->state == SHM_SS_HELD)))
         {
             (void)WdgM_CheckpointReached(pc->entity, pc->checkpoint);
         }
@@ -241,12 +476,19 @@ void ShM_Tc3xx_SafeState_MainFunction(void)
 
     if (ShM_Port_IsTrustedContext())
     {
-        const bool intact = (monitor->state == ~monitor->stateInv)
-                         && ((monitor->state == SHM_SS_ARMED)
-                          || (monitor->state == SHM_SS_REACTING));
+        const bool intact = ShM_Tc3xx_SafeState_Intact(monitor);
+        uint32_t cause = SHM_TC3XX_SAFESTATE_CAUSE_NONE;
 
-        if (intact && (monitor->state == SHM_SS_ARMED) && (!ShM_Tc3xx_SafeState_Requests()))
+        if (intact && (monitor->state == SHM_SS_LOCKED))
         {
+            /* keeps the fault signalled, requests no reset */
+            (void)ShM_Tc3xx_SafeState_Alarm();
+            (void)WdgM_CheckpointReached(cfg->monitorEntity, cfg->monitorCheckpoint);
+        }
+        else if (intact && (monitor->state == SHM_SS_ARMED)
+              && (!ShM_Tc3xx_SafeState_Requests(&cause)))
+        {
+            ShM_Tc3xx_SafeState_Heal();
             (void)WdgM_CheckpointReached(cfg->monitorEntity, cfg->monitorCheckpoint);
         }
         else
@@ -266,11 +508,65 @@ bool ShM_Tc3xx_SafeState_IsPending(void)
 {
     const ShM_Tc3xx_SafeStateMonitorType *monitor = ShM_Tc3xx_SafeStateConfig.monitor;
 
+    uint32_t cause = SHM_TC3XX_SAFESTATE_CAUSE_NONE;
+
     return ((monitor->state != SHM_SS_ARMED) || (monitor->stateInv != ~SHM_SS_ARMED)
-         || ShM_Tc3xx_SafeState_Requests());
+         || ShM_Tc3xx_SafeState_Requests(&cause));
 }
 
 uint32_t ShM_Tc3xx_SafeState_GetStatus(void)
 {
     return ShM_Tc3xx_SafeStateConfig.monitor->status;
+}
+
+ShM_ReturnType ShM_Tc3xx_SafeState_TakeHistory(ShM_Tc3xx_SafeStateHistoryInfoType *info)
+{
+    ShM_Tc3xx_SafeStateMonitorType *monitor = ShM_Tc3xx_SafeStateConfig.monitor;
+    ShM_ReturnType result = SHM_E_NO_NEW_DATA;
+
+    if (!ShM_Port_IsTrustedContext())
+    {
+        result = SHM_E_ACCESS;
+    }
+    else if (info == NULL)
+    {
+        result = SHM_E_PARAM;
+    }
+    else if (ShM_Tc3xx_SafeState_Intact(monitor)
+          && ((monitor->flags & SHM_SS_FLAG_TAKEN) == 0U))
+    {
+        const bool locked = (monitor->state == SHM_SS_LOCKED);
+
+        if (locked || ((monitor->flags & SHM_SS_FLAG_ENDED) != 0U))
+        {
+            info->count = monitor->lastCount;
+            info->cause = monitor->lastCause;
+            info->status = monitor->lastStatus;
+            info->locked = locked;
+            monitor->flags |= SHM_SS_FLAG_TAKEN;
+            result = SHM_E_OK;
+        }
+    }
+    else
+    {
+        /* handed out already, or the monitor was never armed */
+    }
+    return result;
+}
+
+ShM_ReturnType ShM_Tc3xx_SafeState_ClearHistory(void)
+{
+    ShM_Tc3xx_SafeStateMonitorType *monitor = ShM_Tc3xx_SafeStateConfig.monitor;
+    ShM_ReturnType result = SHM_E_ACCESS;
+
+    if (ShM_Port_IsTrustedContext())
+    {
+        monitor->count = 0U;
+        monitor->cause = SHM_TC3XX_SAFESTATE_CAUSE_NONE;
+        /* a reaction that is running is counted again, as the first */
+        monitor->flags &= ~SHM_SS_FLAG_COUNTED;
+        ShM_Tc3xx_SafeState_HistoryWrite(0U, SHM_TC3XX_SAFESTATE_CAUSE_NONE, 0U);
+        result = SHM_E_OK;
+    }
+    return result;
 }

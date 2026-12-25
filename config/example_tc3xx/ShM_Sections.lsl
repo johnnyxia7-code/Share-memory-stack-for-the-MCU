@@ -21,6 +21,12 @@
 //   shm_private_<partition>          RW for the partition, nobody else
 //   shm_privileged                   no access for non-trusted applications
 
+// The sections *_noinit hold the history and the requests of the ECU reaction
+// (ShM_Tc3xx_SafeState.h). They are compiled with "#pragma noclear": the
+// start-up code must not initialise them, so that they keep their content
+// over a warm reset. They lie in the group of their owner and are covered by
+// the same MPU range.
+
 section_layout :vtc:linear
 {
     group shm_shared (ordered, contiguous, run_addr = mem:cpu0_dlmu/not_cached)
@@ -46,17 +52,21 @@ section_layout :vtc:linear
     group shm_private_safety (ordered, align = 8, run_addr = mem:dsram0)
     {
         select "(.bss|.data).shm_private_safety";
+        select ".bss.shm_private_safety_noinit";
     }
     group shm_private_ctrl (ordered, align = 8, run_addr = mem:dsram1)
     {
         select "(.bss|.data).shm_private_ctrl";
+        select ".bss.shm_private_ctrl_noinit";
     }
     group shm_private_com (ordered, align = 8, run_addr = mem:dsram2)
     {
         select "(.bss|.data).shm_private_com";
+        select ".bss.shm_private_com_noinit";
     }
     group shm_privileged (ordered, align = 8, run_addr = mem:dsram0)
     {
         select "(.bss|.data).shm_privileged";
+        select ".bss.shm_privileged_noinit";
     }
 }

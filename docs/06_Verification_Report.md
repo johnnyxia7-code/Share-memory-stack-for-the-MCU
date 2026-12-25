@@ -28,8 +28,8 @@ None of these tools is qualified according to ISO 26262-8 clause 11.
 | `test_shm` | TC-01 … TC-21, TC-41: requirement based, interface, boundary and fault injection tests, 5113 checks | all passed (GCC release, Clang release, GCC with sanitizers) |
 | `test_badcfg` | TC-22: start-up with a configuration that violates a rule, 36 checks | passed |
 | `test_limits` | TC-37: the stack at the upper limits of its configuration (16 partitions, 64 channels, 8 readers, 4000 byte payload, queue of 1024 slots, authenticated), 4426 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
-| `test_tc3xx` | TC-24 … TC-34, TC-38 … TC-40, TC-42 … TC-49: TC3xx port including the read-back of the memory protection registers, the safe state reaction, the MPU trap test, the ProtectionHook handler and the ECU reaction (SMU alarm, watchdog), freshness value manager, PduR adapter and their interaction with the stack, against mocks; 956 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
-| `test_tc3xx_altcfg1`, `test_tc3xx_altcfg2` | TC-35, TC-36: the port with other port configurations (no read isolation, optional items absent, trusted partition, partition that cannot be verified, trap test without read access, without target and with a probe task the port does not know, no safe state event, ECU reaction with partitions that are stored only or not supervised, without direct fault signalling command, without reset, and with an alarm number that does not exist); 97 checks | passed |
+| `test_tc3xx` | TC-24 … TC-34, TC-38 … TC-40, TC-42 … TC-52: TC3xx port including the read-back of the memory protection registers, the safe state reaction, the MPU trap test, the ProtectionHook handler, the ECU reaction (SMU alarm, watchdog) with its history over a reset and the limit of the reset loop, freshness value manager, PduR adapter and their interaction with the stack, against mocks; 1233 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
+| `test_tc3xx_altcfg1`, `test_tc3xx_altcfg2` | TC-35, TC-36: the port with other port configurations (no read isolation, optional items absent, trusted partition, partition that cannot be verified, trap test without read access, without target and with a probe task the port does not know, no safe state event, ECU reaction with partitions that are stored only or not supervised, without direct fault signalling command, without reset, without reset limit and healing, and with an alarm number that does not exist); 134 checks | passed |
 | `test_stress` | TC-23: 7 threads acting as partitions; 400 000 state writes read by two readers, 200 000 queue messages, 20 000 authenticated queue messages; every payload is self-checking | passed in all runs (more than 40 runs), no event raised |
 
 How to reproduce:
@@ -96,6 +96,15 @@ ctest --test-dir build --output-on-failure
 | monitor never runs after the request of a partition; request word with a pattern that is neither idle nor requested; request word zero | TC-48 | the partition withholds its checkpoint and the alive supervision of the model expires without any SMU command; both words count as requests |
 | memory protection error of a task raised through the ProtectionHook; event of the start-up code; the same with the SMU not yet running | TC-49 | SMU alarm before the hook or the reporting call returns, without a call of Dem or of the Watchdog Manager; with the SMU in the START state nothing is commanded and the first cycle of the monitor requests the reset |
 | software alarm number that the SMU does not have (configuration) | TC-36 | the reaction is not armed, the start-up returns `SHM_E_CONFIG`, the monitor sends no command and requests the reset in its first cycle |
+| cause of the safe state persists over three resets (request of a partition, request of another partition, violation reported by the OS) | TC-50 | fourth start locked: SMU alarm inside the start-up, ShM not initialised, watchdog served, no reset request; ends with a power-on reset only |
+| in a locked start: requests in user and supervisor mode, alarm refused by the SMU, initialisation and erasing attempted in user mode, state of the monitor damaged | TC-50 | no change of count or checkpoints; status `ALARM_FAILED` without reset; `SHM_E_ACCESS`; reset request and locked again at the next start |
+| one bit changed in any word of either copy of the history; reset in the middle of an update (first copy new, or first copy incomplete) | TC-52 | the other copy is used; both are written again |
+| both copies of the history damaged, of another identification, or cleared, after a warm reset | TC-52 | one reaction assumed and reported with its own cause |
+| valid or undefined history after a power-on reset or with an undefined reset reason | TC-52 | discarded, no lock |
+| the monitor never runs: three runs ended by the alive supervision alone | TC-52 | each counted at the start that follows, third start after them locked |
+| request words that are cleared or have one bit changed, found at a start; requests of partitions that are stored only | TC-52, TC-35 | not counted |
+| state of the monitor damaged with count, flags and status overwritten; monitor never armed and history overwritten | TC-52, TC-36 | count taken from the history, or from zero; counted once |
+| count of the history at its maximum, in the monitor and at a start | TC-35 | does not wrap |
 
 ### 2.2 Defects found by verification
 
@@ -132,7 +141,8 @@ entry, an entry is incomplete or a requirement has no verification.
 confirmation measures of the test case catalog checklist (ISO 26262, IEEE 1012): 24 fully, 3
 largely and 1 partially compliant, none not compliant. It is not an independent review. It covers
 revision 1.0 of the catalog (TC-01 … TC-37); TC-38 … TC-40 of revision 1.1, TC-41 … TC-45 of
-revision 1.2 and TC-46 … TC-49 of revision 1.3 were added afterwards and are not reviewed.
+revision 1.2, TC-46 … TC-49 of revision 1.3 and TC-50 … TC-52 of revision 1.4 were added
+afterwards and are not reviewed.
 
 | Finding | Status |
 |---|---|
@@ -217,6 +227,11 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | IR-027 | TC-35, TC-46, TC-47 |  |
 | IR-028 | TC-35, TC-48 |  |
 | IR-029 | TC-35, TC-36, TC-49 |  |
+| IR-030 | TC-35, TC-50, TC-51, TC-52 |  |
+| IR-031 | TC-35, TC-50, TC-52 |  |
+| IR-032 | TC-50, TC-52 |  |
+| IR-033 | TC-35, TC-51 |  |
+| IR-034 | TC-35, TC-36, TC-52 |  |
 
 | Test case | Function | Requirements |
 |---|---|---|
@@ -254,8 +269,8 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | TC-32 | `test_pdur_tx` | IR-015, IR-017 |
 | TC-33 | `test_pdur_rx` | IR-016 |
 | TC-34 | `test_system_restart_replay` | IR-010, IR-012, IR-018 |
-| TC-35 | `test_alternative_configuration` | IR-005, IR-008, IR-009, IR-021, IR-022, IR-023, IR-024, IR-025, IR-026, IR-027, IR-028, IR-029 |
-| TC-36 | `test_unverifiable_partition` | IR-007, IR-008, IR-024, IR-029 |
+| TC-35 | `test_alternative_configuration` | IR-005, IR-008, IR-009, IR-021, IR-022, IR-023, IR-024, IR-025, IR-026, IR-027, IR-028, IR-029, IR-030, IR-031, IR-033, IR-034 |
+| TC-36 | `test_unverifiable_partition` | IR-007, IR-008, IR-024, IR-029, IR-034 |
 | TC-37 | `test_configuration_limits` | FR-001, FR-002, SSR-009, SSR-010 |
 | TC-38 | `test_mpu_registers` | IR-019 |
 | TC-39 | `test_mpu_register_faults` | IR-019, IR-021 |
@@ -269,6 +284,9 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | TC-47 | `test_ecu_reaction_faults` | IR-027 |
 | TC-48 | `test_watchdog_path` | IR-028 |
 | TC-49 | `test_ecu_reaction_supervisor` | IR-026, IR-029 |
+| TC-50 | `test_reset_limit` | IR-030, IR-031, IR-032 |
+| TC-51 | `test_reset_history` | IR-030, IR-033 |
+| TC-52 | `test_reset_history_faults` | IR-030, IR-031, IR-032, IR-034 |
 
 ## 4 Structural coverage (ISO 26262-6 Table 9)
 
@@ -294,7 +312,7 @@ Port and adapters, tests `test_tc3xx`, `test_tc3xx_altcfg1`, `test_tc3xx_altcfg2
 | Unit | Statement coverage | Branch coverage |
 |---|---|---|
 | `port/tc3xx/ShM_Port_Tc3xx.c` | 403 / 403 = 100 % | 354 / 354 = 100 % |
-| `port/tc3xx/ShM_Tc3xx_SafeState.c` | 116 / 116 = 100 % | 84 / 84 = 100 % |
+| `port/tc3xx/ShM_Tc3xx_SafeState.c` | 262 / 262 = 100 % | 174 / 174 = 100 % |
 | `bsw/ShM_FvM.c`, `bsw/ShM_PduR.c` | 179 / 179 = 100 % | 110 / 110 = 100 % |
 
 This is coverage of the host variant. The compiler specific macros in `ShM_Tc3xx_Hw.h` (read of
@@ -311,9 +329,9 @@ be measured with the qualified tool chain of the project.
 | GCC and Clang warning set of chapter 6 of the manual, as errors | 0 warnings |
 | clang-tidy (stack, port, adapters, example configuration) | 0 findings |
 | AddressSanitizer, UndefinedBehaviorSanitizer on all test suites, with the stack, the port, the adapters and the mocks instrumented | 0 findings. Results of this row before 2026-12-25 covered the code of the test programs only (chapter 2.2) |
-| cppcheck MISRA addon (screening, not qualified) on stack, port, adapters and example configuration | 98 messages, all with a recorded deviation: 14 × Rule 11.4 (DEV-01), 30 × Rule 11.8 (DEV-03, false positive), 20 × Rule 2.5 (DEV-04), 22 × Rule 20.1 and 11 × Rule 20.5 (DEV-05), 1 × Rule 8.7 (DEV-06) |
-| Functions / non-comment lines | stack 64 / about 1330; port, ECU reaction and adapters 78 / about 1390 |
-| Cyclomatic complexity | stack: average 4.8, maximum 15 (`ShM_Chan_FetchState`); port, ECU reaction and adapters: average 4.3, maximum 13 (`ShM_Tc3xx_MpuAccessOk`). Not counted: `ShM_Tc3xx_ReadCsfr` in `ShM_Tc3xx_Hw.h`, compiled for the target only, a switch with one case for each of the 50 core registers the port reads |
+| cppcheck MISRA addon (screening, not qualified) on stack, port, adapters and example configuration | 115 messages, all with a recorded deviation: 14 × Rule 11.4 (DEV-01), 30 × Rule 11.8 (DEV-03, false positive), 24 × Rule 2.5 (DEV-04), 31 × Rule 20.1 and 15 × Rule 20.5 (DEV-05), 1 × Rule 8.7 (DEV-06). The 17 messages added with the history of the ECU reaction all come from the memory mapping of its sections that are not initialised |
+| Functions / non-comment lines | stack 64 / about 1330; port, ECU reaction and adapters 87 / about 1620 |
+| Cyclomatic complexity | stack: average 4.8, maximum 15 (`ShM_Chan_FetchState`); port, ECU reaction and adapters: average 4.5, maximum 13 (`ShM_Tc3xx_MpuAccessOk`). Not counted: `ShM_Tc3xx_ReadCsfr` in `ShM_Tc3xx_Hw.h`, compiled for the target only, a switch with one case for each of the 50 core registers the port reads |
 | Recursion, dynamic memory, function pointers, `goto`, global variables in the stack | none |
 
 ## 6 Status against the standards and open work
@@ -335,7 +353,7 @@ be measured with the qualified tool chain of the project.
 | | Back-to-back comparison | not applicable (no model) |
 | 8 – test case derivation | Analysis of requirements, equivalence classes, boundary values, error guessing | done |
 | 9 – structural coverage | Statement, branch | done with rationale; MC/DC open |
-| 10 – integration verification | Tests in the target environment, with the real OS, MPU and HSM | open. The port for AURIX TC3xx and AUTOSAR is tested on a PC against mocks only (TC-24 … TC-36, TC-38 … TC-40, TC-42 … TC-49); it was not compiled for TriCore. The MPU trap test ran against a simulated trap only, the ECU reaction against a model of the SMU command interface and of the Watchdog Manager only. Open items: [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), chapter 10 |
+| 10 – integration verification | Tests in the target environment, with the real OS, MPU and HSM | open. The port for AURIX TC3xx and AUTOSAR is tested on a PC against mocks only (TC-24 … TC-36, TC-38 … TC-40, TC-42 … TC-52); it was not compiled for TriCore. The MPU trap test ran against a simulated trap only, the ECU reaction against a model of the SMU command interface and of the Watchdog Manager only, and its history over a simulated reset only: whether the RAM sections keep their content over a real reset is not tested. Open items: [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), chapter 10 |
 
 ### 6.2 ISO/SAE 21434
 

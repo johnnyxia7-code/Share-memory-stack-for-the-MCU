@@ -10,21 +10,43 @@
 #include "ShM_Tc3xx_SafeState.h"
 #include "ShM_FvM.h"
 #include "ShM_PduR.h"
+#include "Dem.h"
+
+#define SHM_START_SEC_PRIVILEGED
+#include "ShM_MemMap.h"
+/* What the previous run left behind, for the event memory. */
+static ShM_Tc3xx_SafeStateHistoryInfoType ShM_Integration_History;
+static bool ShM_Integration_HistoryValid;
+#define SHM_STOP_SEC
+#include "ShM_MemMap.h"
 
 ShM_ReturnType ShM_Integration_InitPreOs(void)
 {
     /* First: a failure of the steps below already asks for the safe state. */
     const ShM_ReturnType reaction = ShM_Tc3xx_SafeState_Init();
-    ShM_ReturnType result;
+    ShM_ReturnType result = SHM_E_FAULT;
 
-    /* A new trip counter must be in the data flash before the first message
-     * is written. The result is not evaluated here on purpose: without a
-     * trip counter the port delivers no epoch, ShM_Init() fails and puts
-     * every partition into the FAULT state, also after a restart in which
-     * the RAM kept its content. */
-    (void)ShM_FvM_Init();
+    ShM_Integration_HistoryValid = false;
 
-    result = ShM_Init();
+    if (reaction == SHM_E_FAULT)
+    {
+        /* Locked start: too many starts in a row ended in the reaction. The
+         * fault is signalled again, the data exchange is not started and no
+         * trip counter is spent. ShM_DeInit() stops every partition, also if
+         * the RAM kept the state of the previous run. */
+        (void)ShM_DeInit();
+    }
+    else
+    {
+        /* A new trip counter must be in the data flash before the first message
+         * is written. The result is not evaluated here on purpose: without a
+         * trip counter the port delivers no epoch, ShM_Init() fails and puts
+         * every partition into the FAULT state, also after a restart in which
+         * the RAM kept its content. */
+        (void)ShM_FvM_Init();
+
+        result = ShM_Init();
+    }
 
     /* Without an armed reaction the ECU does not start either. */
     return (reaction == SHM_E_OK) ? result : reaction;
@@ -101,8 +123,30 @@ ProtectionReturnType ProtectionHook(StatusType Fatalerror)
     return ShM_Tc3xx_ProtectionHook(Fatalerror);
 }
 
+/* Once after every start: the reaction of the previous run goes to the event
+ * memory. Cause and count stay available as event related data. */
+static void ShM_Integration_ReportHistory(void)
+{
+    ShM_Tc3xx_SafeStateHistoryInfoType info;
+
+    if (ShM_Tc3xx_SafeState_TakeHistory(&info) == SHM_E_OK)
+    {
+        ShM_Integration_History = info;
+        ShM_Integration_HistoryValid = true;
+        (void)Dem_SetEventStatus(DemConf_DemEventParameter_ShM_SafeStateReset,
+                                 DEM_EVENT_STATUS_FAILED);
+        if (info.locked)
+        {
+            (void)Dem_SetEventStatus(DemConf_DemEventParameter_ShM_ResetLimit,
+                                     DEM_EVENT_STATUS_FAILED);
+        }
+    }
+}
+
 void ShM_Integration_Task_Bsw_10ms(void)
 {
+    ShM_Integration_ReportHistory();
+
     /* trusted OS-Application: empties the latch of the privileged callers */
     ShM_Tc3xx_DispatchEvents();
     (void)ShM_Tc3xx_CheckIsolation();
@@ -121,4 +165,15 @@ bool ShM_Integration_SafeStateRequested(ShM_PartitionIdType partition)
 bool ShM_Integration_EcuSafeStateRequested(void)
 {
     return ShM_Tc3xx_SafeState_IsPending();
+}
+
+bool ShM_Integration_GetHistory(ShM_Tc3xx_SafeStateHistoryInfoType *info)
+{
+    const bool valid = ShM_Integration_HistoryValid && (info != NULL);
+
+    if (valid)
+    {
+        *info = ShM_Integration_History;
+    }
+    return valid;
 }

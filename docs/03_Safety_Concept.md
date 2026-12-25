@@ -84,6 +84,7 @@ per partition (latched `FAULT`).
 | SM-17 | Handling of a memory protection error in the ProtectionHook (TC3xx): only the announced access of a probe task is taken for the test; every other error is reported, answered with the OS reaction configured for the partition and leads to the safe state request | port (`ShM_Tc3xx_ProtectionHook`) | access violation by a partition; a violation hidden behind the trap test | OS-Application or ECU stopped as configured; event; ECU safe state requested |
 | SM-18 | ECU reaction (TC3xx): a monitor in a trusted task turns a safe state request into a software alarm of the SMU and a command of the fault signalling protocol, checks that the SMU confirms both, and requests a watchdog reset if it does not or after a configured time. Requests made in supervisor mode raise the alarm in the requesting call. The reaction is latched in memory only trusted code can write | port (`ShM_Tc3xx_SafeState_Request`, `ShM_Tc3xx_SafeState_MainFunction`) | a safe state request that stays without reaction of the ECU; an SMU that does not take the alarm | SMU alarm reaction (fault signalling pin), watchdog reset |
 | SM-19 | Alive indication (TC3xx): a partition that asked for the safe state no longer reports its checkpoint to the Watchdog Manager; the monitor reports its own only while there is neither request nor reaction | port (`ShM_Tc3xx_SafeState_Alive`, `ShM_Tc3xx_SafeState_MainFunction`), Watchdog Manager | monitor of SM-18 that does not run, runs without supervisor mode or cannot reach the SMU | watchdog no longer served: reset |
+| SM-20 | Limit of the reset loop (TC3xx): the ECU reaction counts the starts in a row that ended in the reaction, in a history that survives a warm reset (two copies with CRC, written before the alarm). When the configured limit is reached the next start is locked: fault signalled again, no data exchange, no further reset, watchdog served. The count is cleared after a configured time without request, by a cold power-on, or by trusted code | port (`ShM_Tc3xx_SafeState_Init`, `ShM_Tc3xx_SafeState_MainFunction`), callout `ShM_Tc3xx_Cbk_WarmStart` | a cause that persists over the reset: endless sequence of start, operation, reaction and reset | ECU stays in the safe state signalled by the SMU; cause and count available to diagnostics |
 
 Diagnostic coverage claims for the individual mechanisms have to be made in the item level safety
 analysis. As orientation: CRC-32/P4 detects all errors of up to 5 bits in a protected block of up to
@@ -106,6 +107,7 @@ every single bit flip in a slot is either detected or does not alter the deliver
 | MPU does not trap (TC3xx) | period of `ShM_Tc3xx_MpuTrapTest` | as above |
 | Access violation by a partition (TC3xx) | at the access (trap) | reaction of the OS in the ProtectionHook; safe state request in the hook |
 | Safe state requested for the ECU (TC3xx) | – | request in supervisor mode: SMU alarm in the requesting call. Request of a partition: SMU alarm ≤ one period of the monitor; watchdog reset `resetDelay` cycles later, or in the same cycle if the SMU does not confirm. Independent of the monitor: the alive supervision of the partition expires (SM-19) |
+| Cause of the safe state persists over the reset (TC3xx) | – | locked at the start that follows `resetLimit` starts in a row which ended in the reaction: SMU alarm inside the initialisation, before the OS is started (SM-20) |
 | Guard word destroyed, published index corrupted | ≤ `T_main` | event; index repaired |
 
 Example for assumption TSR-A3 (1 ms channel, 10 ms detection): `T_to` = 5 ms, `T_rd` = 1 ms,
@@ -122,6 +124,14 @@ vehicle function to a safe state. For that the port for TC3xx calls a callout of
 an alarm of the SMU, the fault signalling protocol and a watchdog reset (SM-18). The alive
 supervision of the Watchdog Manager is the second, independent path (SM-19): it acts when the
 monitor of SM-18 does not.
+
+A reset does not remove a cause that lies in the ECU. Without a limit the ECU would start, run its
+function for a short time, react and reset again, for as long as it is supplied. The ECU reaction
+therefore counts the starts that ended this way and locks the start that follows the configured
+number (SM-20): the fault is signalled before the OS runs, ShM is not initialised, and the watchdog
+is served so that the state is stable and diagnostics can read the cause. A cold power-on, or
+trusted code, ends the lock. That the outputs stay safe between a reset and the alarm of the
+locked start has to be ensured by the hardware and the start-up code (AoU-T23).
 
 | Cause | Reaction of ShM | Request to the ECU (TC3xx) |
 |---|---|---|
@@ -205,6 +215,14 @@ Effect is stated without the mechanism; "Residual" with it.
 | 41 | Safe state request | damaged or lost | request lost | every content other than the idle pattern is a request; the monitor latches the reaction in memory only trusted code can write | a faulty partition that overwrites its own request with the idle pattern within one period of the monitor withdraws it; the ProtectionHook and the checks of the other partitions remain |
 | 42 | State of the monitor | damaged | reaction lost, or started without cause | stored with its complement; a damaged state starts the reaction and requests the reset in the same cycle | reset without cause after a fault of that RAM cell: availability only |
 | 43 | Partition | asks for the safe state without cause (fault or attack) | loss of availability of the ECU | accepted: the reaction is in the safe direction; `ecuReaction` can be switched off per partition | – |
+| 44 | Cause of the safe state | persists over the reset | endless reset loop: the function runs for a short time after every start, outputs toggle, flash and trip counter wear | SM-20: locked start after the configured number of starts in a row | the limit and the healing time are chosen by the integrator; the state of the outputs between reset and alarm is outside ShM (AoU-T23) |
+| 45 | History of the ECU reaction | one copy damaged, or reset in the middle of an update | count lost or wrong | two copies with identification and CRC, written one after the other; the first valid copy is used | – |
+| 46 | History of the ECU reaction | both copies damaged, or the memory was initialised although the reset was warm | count lost: the limit is reached later or never if this repeats at every reset | one reaction is assumed and reported with its own cause | a fault that destroys the history at every reset defeats SM-20; the safe state of each single run is not affected. The sections have to be excluded from the initialisation (AoU-T24) |
+| 47 | Callout `ShM_Tc3xx_Cbk_WarmStart` | reports a warm start after a cold power-on | undefined memory content taken for a history | identification and CRC make a valid record unlikely; a damaged record counts as one reaction only | one start reported as following a reaction: availability and a wrong entry in the event memory |
+| 48 | Callout `ShM_Tc3xx_Cbk_WarmStart` | reports a cold start after a warm reset | history discarded at every start: no limit | none in ShM | review and test of the callout against the reset reasons of the MCU driver (AoU-T24) |
+| 49 | Monitor of the ECU reaction | never runs, the reset comes from the alive supervision alone | run not counted by the monitor | the request of the partition is kept over the reset and counted at the next start | only if the request objects lie in memory that is not initialised (AoU-T24); otherwise such runs are not limited |
+| 50 | Partition | asks for the safe state again and again (fault or attack) | ECU locked until the next cold power-on | accepted: stable safe state instead of a reset loop; `ecuReaction` per partition | a compromised partition can lock the ECU: availability (docs/07, chapter 9) |
+| 51 | Locked start | SMU does not take the alarm | fault not signalled although the ECU does not run its function | status `ALARM_FAILED`; ShM is not initialised, so no data is exchanged | no reset in this state by design; the watchdog reaction to the missing function is outside ShM |
 
 Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md)).
@@ -225,6 +243,7 @@ Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 | Same OS answers the identity and the access right queries | access control and its supervision | common cause | OS developed to ASIL D (AoU-T02); MPU registers of the core and bus level protection registers read back independently of the OS; end-to-end checks |
 | Same data flash for both trip counter records | epoch | common cause | fail closed; availability only |
 | Same request, same core and same clock for both paths of the ECU reaction | SM-18, SM-19 | common cause | the paths end in different hardware (SMU and fault signalling pin; watchdog) and run in different contexts (trusted task; task of the partition and the Watchdog Manager); the watchdog is assumed to have a time base the software cannot stop (AoU-T21); lockstep and clock monitoring (AoU-01) |
+| Fault that causes the reaction also destroys its history | SM-20 | common cause | the history lies in memory of trusted code, apart from the partitions that ask; two copies; a lost history is reported and counted as one reaction; ECC of the RAM (AoU-01). Not covered: a fault that destroys both copies at every reset |
 
 ## 8 Mapping to ISO 26262-6
 
@@ -239,7 +258,7 @@ Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 | Temporal monitoring | SM-07 |
 | Diverse redundancy in the design | CRC and MAC on authenticated channels; table CRC verified against bit-wise CRC in test |
 | Access violation control | SM-01, SM-10, SM-16, SM-17, API access check |
-| Deactivation to reach a safe state | SM-14, SM-15, SM-18, SM-19 |
+| Deactivation to reach a safe state | SM-14, SM-15, SM-18, SM-19; kept over a reset by SM-20 |
 | Static recovery | scrubbing of published indices (SM-11); re-synchronisation of the counter |
 | Graceful degradation | per channel and per partition containment; decision by the application |
 | Access permission management | SM-01 |

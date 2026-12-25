@@ -69,7 +69,7 @@ flowchart TB
 |---|---|---|---|
 | TC3xx port | `port/tc3xx/ShM_Port_Tc3xx.c` | implements `include/ShM_Port.h` | ASIL D, security relevant |
 | CPU abstraction | `port/tc3xx/ShM_Tc3xx_Hw.h` | PSW read, DSYNC, register pointer, SMU register access for TASKING and GNU compilers | ASIL D |
-| ECU reaction | `port/tc3xx/ShM_Tc3xx_SafeState.c` | safe state request to SMU alarm, fault signalling protocol and watchdog reset (3.7) | ASIL D |
+| ECU reaction | `port/tc3xx/ShM_Tc3xx_SafeState.c` | safe state request to SMU alarm, fault signalling protocol and watchdog reset (3.7); history over a reset and limit of the reset loop (3.8) | ASIL D |
 | Freshness value manager | `bsw/ShM_FvM.c` | trip counter in data flash through Fee | security relevant; safety: fail closed |
 | PduR adapter | `bsw/ShM_PduR.c` | lower layer communication interface for the PduR | integrity of the calling partition |
 | Example configuration | `config/example_tc3xx/` | memory sections, port tables, PduR routing, event callout, start-up | – |
@@ -102,20 +102,23 @@ Additional services of the port (`port/tc3xx/ShM_Tc3xx.h`):
 | `ShM_Tc3xx_DispatchEvents()` | hands latched events to the callout `ShM_Tc3xx_Cbk_Event` (Dem / IdsM) |
 | `ShM_Tc3xx_TakeEvent()` | reads and clears one latched event |
 
-Services of the ECU reaction (`port/tc3xx/ShM_Tc3xx_SafeState.h`), see 3.7:
+Services of the ECU reaction (`port/tc3xx/ShM_Tc3xx_SafeState.h`), see 3.7 and 3.8:
 
 | Service | Purpose |
 |---|---|
-| `ShM_Tc3xx_SafeState_Init()` | withdraws every request and arms the monitor; supervisor mode, before `ShM_Init` |
+| `ShM_Tc3xx_SafeState_Init()` | reads the history, withdraws every request and arms the monitor, or locks the start when the reset limit is reached (`SHM_E_FAULT`); supervisor mode, before `ShM_Init` |
 | `ShM_Tc3xx_SafeState_Request()` | stores a request; called by the callout `ShM_Tc3xx_Cbk_SafeState`. In supervisor mode it raises the SMU alarm at once |
 | `ShM_Tc3xx_SafeState_Alive()` | checkpoint of the calling partition for the Watchdog Manager, withheld once the partition asked for the safe state |
 | `ShM_Tc3xx_SafeState_MainFunction()` | the monitor, in a trusted task: SMU alarm, fault signalling protocol, watchdog reset |
 | `ShM_Tc3xx_SafeState_IsRequested()`, `_IsPending()`, `_GetStatus()` | state for diagnosis |
+| `ShM_Tc3xx_SafeState_TakeHistory()` | once per start, supervisor mode: count, cause and status of the reaction the previous run ended in, and whether this start is locked |
+| `ShM_Tc3xx_SafeState_ClearHistory()` | erases the history, supervisor mode; for an authorised diagnostic routine |
+| `ShM_Tc3xx_Cbk_WarmStart()` | callout of the integrator: did the RAM of the history keep its content since the previous run |
 
 The port and the ECU reaction have no variables of their own. Their configurations
 `ShM_Tc3xx_Config` and `ShM_Tc3xx_SafeStateConfig` are constants in flash; the event latches, the
-state of the trap test, the safe state requests and the state of the monitor are objects of the
-integrator named in them.
+state of the trap test, the safe state requests, the state of the monitor and the history of the
+ECU reaction are objects of the integrator named in them.
 
 ## 3 Memory and protection
 
@@ -395,6 +398,7 @@ run, or runs without supervisor mode, stops it as well.
 | `partitions[].ecuReaction` | `true`: a request of this partition starts the ECU reaction and stops its checkpoint. `false`: stored for diagnosis only | `true` for all three: a deviating memory protection of the QM partition endangers the others too |
 | `partitions[].supervised`, `entity`, `checkpoint` | checkpoint that `ShM_Tc3xx_SafeState_Alive` reports | one supervised entity per partition |
 | `monitor` | state of the monitor, in the privileged section | – |
+| `history`, `resetLimit`, `healCycles` | history over a reset and limit of the reset loop, see 3.8 | 3 starts, 6000 cycles |
 | `monitorEntity`, `monitorCheckpoint` | checkpoint of the monitor | own supervised entity |
 | `smuAlarm` | number n of the software alarm `ALM10[n]`, 0 … 15, reserved for ShM | 3 |
 | `activateFsp` | also command the fault signalling protocol directly | `true` |
@@ -429,9 +433,119 @@ watchdog, and are not part of ShM.
   `ShM_Tc3xx_SafeState_MainFunction` in a trusted task whose period fits the reaction time.
 
 The reaction ends with a reset only. After the reset `ShM_Tc3xx_SafeState_Init` arms the monitor
-again; if the cause persists, it is detected again and the ECU resets again. A limit for the
-number of resets, and what the ECU does when it is reached, is a matter of the ECU state manager
-and not part of this module.
+again; if the cause persists, it is detected again and the ECU resets again, until the limit of
+3.8 is reached.
+
+### 3.8 History over a reset and limit of the reset loop
+
+A reset does not remove a cause that lies in the ECU. The ECU reaction therefore remembers over
+the reset that it reacted, and why, and stops trying after a configured number of starts.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Init: reset
+    Init --> Armed: count below resetLimit
+    Init --> Locked: count has reached resetLimit
+    Armed --> Reacting: request (count + 1, stored before the alarm)
+    Armed --> Armed: healCycles without request (count = 0)
+    Reacting --> Init: watchdog reset (warm)
+    Locked --> Init: warm reset (count kept)
+    Locked --> [*]: cold power-on or ClearHistory, then reset
+```
+
+**History.** `ShM_Tc3xx_SafeStateHistoryType` holds the number of starts in a row that ended in
+the reaction, the cause of the last one (event, partition, channel as in the request, or
+`SHM_TC3XX_SAFESTATE_CAUSE_MONITOR` / `_CAUSE_HISTORY`) and the status bits of that reaction. It
+is stored twice, each copy with an identification and a CRC-32, the copies written one after the
+other, so that a reset in the middle of an update leaves one of them complete. The object lies in
+a section that only trusted code can write and that the start-up code does not initialise
+(`shm_privileged_noinit` in the example). It is RAM: a cold power-on loses it.
+
+**When it is written.**
+
+| Moment | Content |
+|---|---|
+| `ShM_Tc3xx_SafeState_Init` | the count and cause found, status 0: this run has not reacted |
+| first cycle of the monitor that reacts, and a request made in supervisor mode | count + 1, the cause, status `REACTING`; **before** the alarm command is written to the SMU, because the reaction configured for the alarm may reset the ECU at once |
+| every further cycle of the reaction | the same count, the status reached (`ALARM`, `ALARM_FAILED`, `RESET`) |
+| `healCycles` cycles of the monitor without request | count 0 |
+
+A run is counted once. The count saturates.
+
+**The watchdog path.** If the monitor never runs, the reset comes from the alive supervision
+alone and nothing was written. The request of the partition is then still in its request object,
+provided that object lies in a section the start-up code does not initialise
+(`shm_private_<partition>_noinit`). `ShM_Tc3xx_SafeState_Init` finds it, counts the run and takes
+its cause; the status handed out is 0, which tells that the monitor did not react. Only the exact
+pattern of a request is counted here: cleared or damaged words are not.
+
+**At the start.** `ShM_Tc3xx_SafeState_Init` asks the callout `ShM_Tc3xx_Cbk_WarmStart` whether
+the RAM kept its content. If not, the history and the stored requests are discarded without
+being looked at. If it did:
+
+| Found | Result |
+|---|---|
+| a valid copy (the first one if both are valid) | its count and cause |
+| no valid copy | the count is lost: one reaction is assumed, cause `SHM_TC3XX_SAFESTATE_CAUSE_HISTORY` |
+| a request of a partition with `ecuReaction`, after a run the monitor did not count | count + 1, cause of that request |
+
+Then, if `resetLimit` is not `SHM_TC3XX_SAFESTATE_NO_LIMIT` and the count has reached it, the
+start is **locked**.
+
+**Locked start.**
+
+- `ShM_Tc3xx_SafeState_Init` raises the software alarm and, if configured, commands the fault
+  signalling protocol before it returns, that is before the OS is started, and returns
+  `SHM_E_FAULT`.
+- `ShM_Integration_InitPreOs` then calls `ShM_DeInit` in place of `ShM_Init`: every partition is
+  stopped, no data is exchanged, no trip counter is written to the data flash.
+- The monitor repeats the alarm in every cycle, requests no reset and reports its checkpoint;
+  `ShM_Tc3xx_SafeState_Alive` reports the checkpoint of every partition. The watchdog is served,
+  so the state is stable and the ECU can be diagnosed.
+- Requests are neither stored nor counted; a request made in supervisor mode still raises the
+  alarm. The count does not change.
+- If the SMU does not take the alarm, the status shows `ALARM_FAILED`; no reset is requested.
+- A monitor that loses its state in a locked start requests a reset; the start after it is
+  locked again.
+
+The lock ends with a start that finds a count below the limit: after a cold power-on, or after
+`ShM_Tc3xx_SafeState_ClearHistory` followed by a reset. Erasing does not unlock the running
+start.
+
+**Read-out.** `ShM_Tc3xx_SafeState_TakeHistory` hands out once per start what was found, if the
+previous run ended in the reaction or the start is locked. The example calls it in the first
+cycle of the 10 ms task of the basic software, reports the Dem event
+`ShM_SafeStateReset` and, for a locked start, `ShM_ResetLimit`, and keeps the values for the
+event related data (`ShM_Integration_GetHistory`).
+
+**Configuration.**
+
+| Item | Meaning | Example |
+|---|---|---|
+| `history` | the history object, in a privileged section that is not initialised | `ShM_Tc3xx_SafeStateHistory` |
+| `resetLimit` | starts in a row that may end in the reaction; the start after them is locked. `SHM_TC3XX_SAFESTATE_NO_LIMIT`: counted, never locked | 3 |
+| `healCycles` | cycles of the monitor without request after which the count is cleared. `SHM_TC3XX_SAFESTATE_NO_HEALING`: never | 6000 (60 s with the 10 ms task) |
+
+`healCycles` has to be longer than the time a persisting cause needs to be detected again;
+otherwise every run heals before it reacts and the limit is never reached.
+
+**What the integration provides.**
+
+- The two kinds of sections that are not initialised by the start-up code, in the linker file and
+  in the start-up code (the example uses `#pragma noclear` in `ShM_MemMap.h`, untested), inside
+  the MPU ranges of their owners.
+- `ShM_Tc3xx_Cbk_WarmStart`. The example uses `Mcu_GetResetReason` and takes a watchdog reset and
+  a software reset as warm. A vendor MCU driver reports more reasons (SMU reset, reset pins,
+  supply monitors): each of them has to be put on one side. Clear the reset status only after
+  `ShM_Integration_InitPreOs`.
+- What the ECU does in a locked start beyond ShM: the applications do not run their functions
+  when `ShM_Integration_InitPreOs` did not return `SHM_E_OK`; the communication needed for
+  diagnostics may run.
+- A diagnostic routine, protected by the security access of the ECU, that calls
+  `ShM_Tc3xx_SafeState_ClearHistory`, if the lock shall be removable without a power cycle.
+- Safe outputs between a reset and the alarm of the locked start: the fault signalling pin is
+  released by a reset, so the external safety path, or the default state of the output stages,
+  has to keep the actuators safe until `ShM_Integration_InitPreOs` has run.
 
 ## 4 Freshness: trip counter in Fee
 
@@ -612,7 +726,9 @@ CPU0, supervisor mode, before the other cores run
     driver initialisation ... Fls_17_Dmu_Init, Fee_Init
     driver initialisation ... Smu (RUN state, alarm reactions), Wdg, WdgM_Init
     ShM_Integration_InitPreOs()
-      ShM_Tc3xx_SafeState_Init() withdraws requests, arms the monitor
+      ShM_Tc3xx_SafeState_Init() reads the history, withdraws requests, arms the monitor;
+                                 reset limit reached: SMU alarm, SHM_E_FAULT, and then
+                                 ShM_DeInit() in place of the two steps below
       ShM_FvM_Init()            new trip counter in data flash
       ShM_Init()                validates configuration, clears areas, checks addresses and
                                 protection registers, starts all partitions
@@ -630,7 +746,9 @@ not evaluated by the caller on purpose: `ShM_Init` is always called and fails cl
 trip counter. If `ShM_Init`, the first `ShM_Tc3xx_CheckIsolation`, or the first `ShM_Tc3xx_CheckMpu`
 or `ShM_Tc3xx_MpuTrapTest` of a partition does not return `SHM_E_OK`, the ECU stays in its safe
 state. `ShM_Integration_InitPreOs` first arms the ECU reaction, so that a failure of the later
-steps is already answered by it, and returns an error also if that arming fails.
+steps is already answered by it, and returns an error also if that arming fails. `SHM_E_FAULT`
+without a call of `ShM_Init` is the locked start of 3.8: the OS is started all the same, so that
+the watchdog is served and the cause can be read.
 
 | Function | Context | Period |
 |---|---|---|
@@ -644,6 +762,7 @@ steps is already answered by it, and returns an error also if that arming fails.
 | `ShM_Tc3xx_ProtectionHook` | `ProtectionHook` of the OS | on a protection error |
 | `ShM_Tc3xx_SafeState_Alive` | the cyclic task of **each** supervised partition; the example calls it after `ShM_MainFunction` | the period the alive supervision of the partition is configured for |
 | `ShM_Tc3xx_SafeState_MainFunction` | one task of a trusted OS-Application (supervisor mode). The example calls it in the 10 ms task of the basic software | at most the reaction time allowed for a request made in user mode |
+| `ShM_Tc3xx_SafeState_TakeHistory` | a trusted task, after `StartOS`. The example calls it at the start of the 10 ms task of the basic software | once per start |
 
 ## 9 Assumptions of use of this port
 
@@ -673,6 +792,8 @@ They refine the assumptions of the [safety and security manual](05_Safety_and_Se
 | AoU-T20 | `ShM_Tc3xx_SafeState_MainFunction` runs in a task of a trusted OS-Application in supervisor mode, on a core whose master may write `SMU_CMD`, with a period that fits the reaction time. The task is not stopped by the reaction of the OS to a violation of another partition, or that reaction is `PRO_SHUTDOWN`. | AoU-14 |
 | AoU-T21 | The Watchdog Manager supervises one checkpoint per partition with `supervised` and one of the monitor with an alive supervision; an expired supervision stops the trigger of a watchdog whose reset the software cannot prevent. `ShM_Tc3xx_SafeState_Alive` is called by each of these partitions in the task that supervision is configured for. | AoU-14 |
 | AoU-T22 | The request objects are in the private sections of their partitions, the state of the monitor is in the privileged section, and `ecuReaction` is set for every partition with safety functions and for every partition whose memory protection the others depend on. | AoU-03, AoU-14 |
+| AoU-T23 | The actuators stay in their safe state from a reset until `ShM_Integration_InitPreOs` has returned, also in a start that turns out to be locked. In a locked start the applications do not run their safety functions, and the watchdog is served. `healCycles` is longer than the time a persisting cause needs to be detected again. | AoU-14 |
+| AoU-T24 | The history lies in a section that no non-trusted OS-Application can write, the request objects in the private sections of their partitions, and the start-up code initialises neither after a warm reset. `ShM_Tc3xx_Cbk_WarmStart` returns `true` exactly for the resets after which that RAM is retained, for every reset reason of the MCU driver in use; the reset status is cleared only after `ShM_Integration_InitPreOs`. `ShM_Tc3xx_SafeState_ClearHistory` is reachable for authorised callers only. | AoU-03, AoU-14 |
 
 Residual security risk (threat T17 of the cybersecurity concept): an attacker who can rewrite the
 data flash can set the trip counter back. To replay messages recorded in an earlier trip the same
@@ -698,19 +819,26 @@ attacker could by stopping the alive indication of the partition. The attacker c
 a request of that same partition before the monitor has seen it, within one period of the
 monitor; requests made by trusted code (ProtectionHook) and the latched reaction are out of
 reach. Set `ecuReaction` to `false` for a partition that shall not be able to stop the ECU, and
-then rely on the ProtectionHook and on the checks of the other partitions for it.
+then rely on the ProtectionHook and on the checks of the other partitions for it. With the limit
+of 3.8 such an attacker reaches a locked ECU after `resetLimit` starts, which lasts until the
+next cold power-on; without the limit the ECU would reset for as long as the attack lasts. The
+attacker cannot write the history and cannot unlock the ECU.
 
 ## 10 Verification status
 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
-- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-49 against mocks of Os, Csm, Fee, PduR,
-  Dem, IdsM, WdgM and a simulation of PSW, DSYNC, the memory protection registers, the command
-  interface of the SMU, other registers and address segments: 1053 checks, all pass.
+- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-52 against mocks of Os, Csm, Fee, PduR,
+  Dem, IdsM, WdgM, Mcu and a simulation of PSW, DSYNC, the memory protection registers, the command
+  interface of the SMU, other registers and address segments: 1367 checks, all pass.
 - The SMU and the Watchdog Manager are simulated: the model of the SMU takes the two commands,
   sets the alarm bit and the status as the register description says, and can refuse them; the
   model of the Watchdog Manager counts checkpoints and reset requests. No real alarm was raised
   and no watchdog reset was taken.
+- A reset is simulated: the test resets the models of SMU, Watchdog Manager, Dem and IdsM, clears
+  the state of the monitor as the start-up code would, sets the reset reason of the Mcu mock and
+  runs the start-up of the example again. Whether real RAM keeps the history over a real reset
+  was not tested.
 - The trap is simulated: the mock decides from the simulated MPU registers whether an access
   traps, calls the ProtectionHook and ends the probe task. No real trap was taken.
 - The tests of the MPU read-back were checked with six deliberate defects in the check (mutants),
@@ -718,7 +846,10 @@ Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)
   least one test case fail, except one that changes nothing with a valid configuration (the hook
   ignoring that an ISR is the cause; the task is unknown then anyway). The tests of the ECU
   reaction were checked with 38 mutants, all detected, one of them by the sanitizer build only
-  (a read beyond the partition table).
+  (a read beyond the partition table). The history and the reset limit were checked with 91
+  mutants: 2 did not compile, 2 change nothing (a branch that a flag already excludes, a value
+  that is always overwritten before use), 83 were detected at once and 4 after the tests were
+  strengthened.
 - 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_Tc3xx_SafeState.c`, `ShM_FvM.c`
   and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
@@ -737,7 +868,9 @@ Open:
 | ECU reaction on the target: the SMU registers and commands (`SMU_CMD`, `SMU_STS`, `SMU_DBG`, `SMU_AG10`; command numbers 6 and 1) are written from Infineon's TC39x register files and low-level driver, not from a run on hardware. To confirm: that `SMU_CMD` can be written from the task of the monitor and from the ProtectionHook without ENDINIT handling, the meaning of `SMU_STS.RES`, the alarm group of the software alarms on the derivative | a wrong address or command would leave the alarm unconfirmed, which ends in the watchdog reset, not in a missed reaction; a wrong reading of `RES` or of the alarm bit could hide a refused command |
 | Configuration of the SMU alarm reaction, the fault signalling pin, the external safety path and the watchdog; their timing against the fault tolerant time interval | project specific, not part of this repository (AoU-T19 … AoU-T21) |
 | Integration with the real Watchdog Manager: alive supervision of the four checkpoints, behaviour of `WdgM_PerformReset`, vendor specific mode handling | tested against a counting model only |
-| Reset loop if the cause persists; storage of the cause across the reset | the module keeps the cause in RAM only; a limit for resets belongs to the ECU state manager |
+| History and reset limit on the target: that the sections with `#pragma noclear` are really left alone by the start-up code after each kind of warm reset, that they are inside the right MPU ranges, and what the RAM holds after a cold power-on and after a short supply interruption | tested with a simulated reset on a PC only; a section that is initialised after all switches the limit off without any indication (AoU-T24) |
+| `ShM_Tc3xx_Cbk_WarmStart` for the MCU driver in use: the example knows the four reset reasons of the AUTOSAR specification only | a wrong answer discards the history at every start, or takes undefined RAM for a history |
+| Storage of count and cause in non-volatile memory; state of the outputs between a reset and the alarm of a locked start; a diagnostic routine to erase the history | the history is lost with the supply, so a cause that returns after every power cycle is limited within each power cycle only; the rest is project specific (AoU-T23) |
 | WCET and stack of `ShM_Write` / `ShM_Read` including the HSM round trip; duration of `ShM_FvM_Init` (data flash write) in the start-up budget | timing requirements of the item |
 | Review of register addresses, segment list and bus protection values against the user manual of the derivative | values here are from the TC39x register files |
 | `ShM_Sections.lsl` is an illustration and has not been linked | memory placement is essential for the isolation argument |
