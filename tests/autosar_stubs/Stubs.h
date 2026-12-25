@@ -76,6 +76,8 @@ void Stub_Csm_SetMacLength(uint32 length);
 uint32_t Stub_Csm_CallCount(void);
 uint32 Stub_Csm_LastJob(void);
 uint32 Stub_Csm_LastVerifyBits(void);
+/** A Csm that returns E_OK for a verification without writing the result. */
+void Stub_Csm_NoVerifyResult(bool none);
 
 /* --- Fee ------------------------------------------------------------------ */
 #define STUB_FEE_BLOCKS     (2U)
@@ -105,8 +107,9 @@ uint32_t Stub_Fee_WriteCount(void);
 uint32_t Stub_Fee_CancelCount(void);
 uint32_t Stub_Fee_FlsMainCount(void);
 
-/* --- NvM (model of one block: the history of the ECU reaction) ------------ */
-#define STUB_NVM_BLOCK_LEN  (20U)
+/* --- NvM (model of one redundant block: the history of the ECU reaction) -- */
+#define STUB_NVM_BLOCK_LEN  (36U)
+#define STUB_NVM_COPIES     (2U)
 
 typedef enum
 {
@@ -120,8 +123,19 @@ typedef enum
  *  The fault injections below last until they are used up or Stub_Reset();
  *  Stub_Mcu_Reset() keeps them. */
 void Stub_NvM_SetBlock(const void *data);
-/** NULL while the block was never written. */
+/** What a read job would deliver: the first copy the NVRAM Manager finds in
+ *  order, else the second; NULL if there is none. */
 const void *Stub_NvM_Block(void);
+/** One of the two NV blocks (0, 1): its content (NULL: never written), a
+ *  fault that the CRC of the NVRAM Manager finds, and its content if it is
+ *  in order (else NULL). */
+void Stub_NvM_SetCopy(uint32_t copy, const void *data);
+void Stub_NvM_DamageCopy(uint32_t copy);
+const void *Stub_NvM_Copy(uint32_t copy);
+/** Whether a read job that had to use the second copy writes it back to the
+ *  first one [SWS_NvM_00531] (true after Stub_Reset()), and how often it did. */
+void Stub_NvM_Recover(bool recover);
+uint32_t Stub_NvM_Recoveries(void);
 /** Number of main function calls a job needs (2 after Stub_Reset()). */
 void Stub_NvM_SetJobCycles(uint32_t cycles);
 /** The next @p count accepted requests of kind @p op end with @p result; a
@@ -136,7 +150,8 @@ void Stub_NvM_FailedReadCopies(bool copies);
 void Stub_NvM_Stall(bool stall);
 /** NvM_GetErrorStatus() returns E_NOT_OK. */
 void Stub_NvM_FailStatus(bool fail);
-/** A write job that a reset interrupts leaves a block that is half new. */
+/** A write job that a reset interrupts leaves the copy it was writing half
+ *  new, which the NVRAM Manager finds damaged. */
 void Stub_NvM_TearOnReset(bool tear);
 uint32_t Stub_NvM_Requests(Stub_NvM_OpType op);     /* accepted, since the last reset */
 uint32_t Stub_NvM_Refused(void);                    /* while a job was pending, or unknown block */

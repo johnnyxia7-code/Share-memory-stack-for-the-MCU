@@ -8,6 +8,13 @@
  *   without target, a partition without trap test.
  * Variant 2 (ALTCFG_UNVERIFIABLE): as variant 1, but for partition CTRL no
  *   task and no ISR is configured.
+ * Variant 3 (ALTCFG_FAILCLOSED): the port of variant 1; the ECU reaction
+ *   with a reset limit, a copy of the history in the non-volatile memory
+ *   and the rule that a start without an authentic copy is locked.
+ * Variant 4 (ALTCFG_FAILCLOSED and ALTCFG_NO_LIMIT): as variant 3, but
+ *   without reset limit.
+ * Variant 5 (ALTCFG_FAILCLOSED and ALTCFG_NO_NV): as variant 3, but without
+ *   block of the NVRAM Manager.
  */
 #include <string.h>
 #include "ShM.h"
@@ -19,6 +26,7 @@
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
 #include "ShM_Crc.h"
+#include "ShM_Cmac.h"
 #include "ShM_Integration.h"
 #include "Stubs.h"
 #include "tc3xx_mpu_model.h"
@@ -87,9 +95,16 @@ static ShM_Tc3xx_SafeStateRequestType Request_Ctrl;
 static ShM_Tc3xx_SafeStateRequestType Request_Com;
 static ShM_Tc3xx_SafeStateMonitorType Monitor;
 static ShM_Tc3xx_SafeStateHistoryType History;
-#if defined(ALTCFG_UNVERIFIABLE)
+#if defined(ALTCFG_UNVERIFIABLE) || defined(ALTCFG_FAILCLOSED)
 static ShM_Tc3xx_SafeStateNvType Nv;
 #endif
+
+#if defined(ALTCFG_NO_LIMIT)
+#define FC_LIMIT    SHM_TC3XX_SAFESTATE_NO_LIMIT
+#else
+#define FC_LIMIT    (3U)
+#endif
+#define FC_READ_POLLS   (10U)
 
 #define ENTITY_CTRL     ((WdgM_SupervisedEntityIdType)2U)
 #define ENTITY_MONITOR  ((WdgM_SupervisedEntityIdType)4U)
@@ -122,7 +137,29 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .nvBlock = NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory,
     .nv = &Nv,
     .nvReadPolls = 0U,
-    .nvWriteCycles = 0U
+    .nvWriteCycles = 0U,
+    .nvMacGenerateJob = CsmConf_CsmJob_ShM_History_Generate,
+    .nvMacVerifyJob = CsmConf_CsmJob_ShM_History_Verify,
+    .nvFailClosed = false
+#elif defined(ALTCFG_FAILCLOSED)
+    .smuAlarm = (uint8_t)3U,
+    .activateFsp = true,
+    .resetDelay = 2U,
+    .history = &History,
+    .resetLimit = FC_LIMIT,
+    .healCycles = SHM_TC3XX_SAFESTATE_NO_HEALING,
+    /* a start that needs the copy and finds no authentic one is locked */
+#if defined(ALTCFG_NO_NV)
+    .nvBlock = SHM_TC3XX_SAFESTATE_NO_NV,
+#else
+    .nvBlock = NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory,
+#endif
+    .nv = &Nv,
+    .nvReadPolls = FC_READ_POLLS,
+    .nvWriteCycles = 50U,
+    .nvMacGenerateJob = CsmConf_CsmJob_ShM_History_Generate,
+    .nvMacVerifyJob = CsmConf_CsmJob_ShM_History_Verify,
+    .nvFailClosed = true
 #else
     /* the last software alarm, no direct command of the fault signalling
      * protocol, no reset while the SMU confirms the alarm */
@@ -243,7 +280,353 @@ static bool history_is(uint32_t count, uint32_t cause, uint32_t status)
     return ok;
 }
 
-#if !defined(ALTCFG_UNVERIFIABLE)
+#if defined(ALTCFG_UNVERIFIABLE) || defined(ALTCFG_FAILCLOSED)
+/* key of the HSM for the copy of the history */
+static const uint8_t KEY_HISTORY[16] =
+{
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F
+};
+
+static void history_keys(void)
+{
+    Stub_Csm_SetJobKey(CsmConf_CsmJob_ShM_History_Generate, KEY_HISTORY);
+    Stub_Csm_SetJobKey(CsmConf_CsmJob_ShM_History_Verify, KEY_HISTORY);
+}
+#endif
+
+#if defined(ALTCFG_FAILCLOSED)
+/* ========================================================================= */
+/* TC-58, TC-59: a start without an authentic copy of the history is locked  */
+/* ========================================================================= */
+#define NV_NO_DATA          SHM_TC3XX_SAFESTATE_NV_NO_DATA
+#define NV_PENDING          SHM_TC3XX_SAFESTATE_NV_PENDING
+#define NV_NOT_AUTHENTIC    SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC
+#define CAUSE_NV            SHM_TC3XX_SAFESTATE_CAUSE_NV
+#define LOCKED              (SHM_TC3XX_SAFESTATE_LOCKED | SHM_TC3XX_SAFESTATE_ALARM)
+
+/* A record as the monitor stores it: CRC and MAC fit. The MAC is computed
+ * here, without the Csm mock. */
+static void nv_make(ShM_Tc3xx_SafeStateNvRecordType *n, uint32_t count, uint32_t cause,
+                    uint32_t status)
+{
+    const uint32_t words[4] = { HISTORY_MAGIC, count, cause, status };
+    ShM_CmacCtxType ctx;
+    uint8_t bytes[16];
+    uint32_t i;
+
+    for (i = 0U; i < 16U; i++)
+    {
+        bytes[i] = (uint8_t)(words[i / 4U] >> (8U * (i % 4U)));
+    }
+    n->record.magic = HISTORY_MAGIC;
+    n->record.count = count;
+    n->record.cause = cause;
+    n->record.status = status;
+    n->record.crc = record_crc(&n->record);
+    ShM_Cmac_Start(&ctx, KEY_HISTORY);
+    ShM_Cmac_Update(&ctx, bytes, 16U);
+    ShM_Cmac_Finish(&ctx, n->mac);
+}
+
+static void nv_set(uint32_t count, uint32_t cause, uint32_t status)
+{
+    ShM_Tc3xx_SafeStateNvRecordType n;
+
+    nv_make(&n, count, cause, status);
+    Stub_NvM_SetBlock(&n);
+}
+
+static bool nv_is(uint32_t count, uint32_t cause, uint32_t status)
+{
+    const void *block = Stub_NvM_Block();
+    ShM_Tc3xx_SafeStateNvRecordType want;
+
+    nv_make(&want, count, cause, status);
+    return (block != NULL) && (memcmp(block, &want, sizeof(want)) == 0);
+}
+
+static void fresh(void)
+{
+    Stub_Reset();
+    os_config();
+    history_keys();
+}
+
+/* The start-up code after a reset. The RAM keeps its content over a warm
+ * reset and loses it with the supply. */
+static ShM_ReturnType start(Mcu_ResetType reason)
+{
+    Stub_Mcu_Reset(reason);
+    (void)memset(&Monitor, 0, sizeof(Monitor));
+    if (reason == MCU_POWER_ON_RESET)
+    {
+        (void)memset(&History, 0xA5, sizeof(History));
+    }
+    Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    return ShM_Tc3xx_SafeState_Init();
+}
+
+static uint32_t nv_status(void)
+{
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    return ShM_Tc3xx_SafeState_GetNvStatus();
+}
+
+static void monitor_cycles(uint32_t cycles)
+{
+    uint32_t i;
+
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    for (i = 0U; i < cycles; i++)
+    {
+        ShM_Tc3xx_SafeState_MainFunction();
+        NvM_MainFunction();
+    }
+}
+
+static bool taken(uint32_t count, uint32_t cause, bool locked)
+{
+    ShM_Tc3xx_SafeStateHistoryInfoType info = { 0U, 0U, 0U, false };
+
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    return (ShM_Tc3xx_SafeState_TakeHistory(&info) == SHM_E_OK) && (info.count == count)
+        && (info.cause == cause) && (info.locked == locked);
+}
+
+static Std_ReturnType erase(Dcm_OpStatusType op)
+{
+    Dcm_NegativeResponseCodeType nrc = 0xEEU;
+
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    return ShM_Tc3xx_Diag_EraseHistory_Start(op, &nrc);
+}
+
+#if defined(ALTCFG_NO_NV)
+static void test_fail_closed_no_block(void)
+{
+    /* Without a block of the NVRAM Manager there is no copy that could be
+     * missing: the option locks nothing, and the history is that of the RAM. */
+    fresh();
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), 0U);
+    /* both RAM copies lost after a warm reset: one reaction is assumed */
+    (void)memset(&History, 0xFF, sizeof(History));
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    CHECK(taken(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, false));
+    /* the limit works as without the option */
+    history_set(FC_LIMIT, 0x00000077U, 0U);
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+    CHECK(taken(FC_LIMIT, 0x00000077U, true));
+    /* and a loss of the supply ends the lock */
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    monitor_cycles(3U);
+    CHECK_EQ(erase(DCM_INITIAL), E_OK);
+    /* neither the NVRAM Manager nor the HSM was called */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Requests(STUB_NVM_OP_WRITE), 0U);
+    CHECK_EQ(Stub_Csm_CallCount(), 0U);
+    CHECK(Stub_NvM_Block() == NULL);
+}
+#elif !defined(ALTCFG_NO_LIMIT)
+static void test_fail_closed(void)
+{
+    const uint32_t why = 0x00000077U;
+    ShM_Tc3xx_SafeStateNvRecordType n;
+    uint32_t variant;
+
+    /* --- a new ECU: the block was never written, and that start is locked ------ */
+    fresh();
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), LOCKED);
+    CHECK(history_is(FC_LIMIT, CAUSE_NV, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* the fault is signalled, no reset is requested, the watchdog is served */
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 1U);
+    monitor_cycles(5U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 5U);
+    CHECK(taken(FC_LIMIT, CAUSE_NV, true));
+    /* the lock itself is stored, signed */
+    CHECK(nv_is(FC_LIMIT, CAUSE_NV, 0U));
+    /* and holds in the next starts: now by the authentic record */
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+    CHECK_EQ(nv_status(), 0U);
+    CHECK(taken(FC_LIMIT, CAUSE_NV, true));
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+
+    /* --- the erase routine and a reset end it: end of line, or workshop -------- */
+    CHECK_EQ(erase(DCM_INITIAL), DCM_E_PENDING);
+    monitor_cycles(3U);
+    CHECK_EQ(erase(DCM_PENDING), E_OK);
+    CHECK(nv_is(0U, 0U, 0U));
+    /* this start stays locked */
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), LOCKED);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), 0U);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 0U);
+    /* from now on the ECU starts, with and without supply in between */
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_OK);
+
+    /* --- an authentic record is used as it is ---------------------------------- */
+    fresh();
+    nv_set(1U, why, 0U);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK(history_is(1U, why, 0U));
+    fresh();
+    nv_set(FC_LIMIT, why, 0U);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+    /* with its own cause */
+    CHECK(taken(FC_LIMIT, why, true));
+
+    /* --- whoever removes or replaces the record of a lock does not end it ------ */
+    for (variant = 0U; variant < 7U; variant++)
+    {
+        uint32_t expected = NV_NO_DATA | NV_PENDING;
+
+        fresh();
+        nv_set(FC_LIMIT, why, 0U);
+        nv_make(&n, 0U, 0U, 0U);
+
+        switch (variant)
+        {
+            case 0U:    /* a record that says "no reaction so far", without the key */
+                (void)memset(n.mac, 0, sizeof(n.mac));
+                Stub_NvM_SetBlock(&n);
+                expected |= NV_NOT_AUTHENTIC;
+                break;
+            case 1U:    /* the same in the first NV block only */
+                n.mac[7] ^= 0x10U;
+                Stub_NvM_SetCopy(0U, &n);
+                expected |= NV_NOT_AUTHENTIC;
+                break;
+            case 2U:    /* both NV blocks destroyed */
+                Stub_NvM_DamageCopy(0U);
+                Stub_NvM_DamageCopy(1U);
+                break;
+            case 3U:    /* the block erased */
+                Stub_NvM_SetBlock(NULL);
+                break;
+            case 4U:    /* the read job fails */
+                Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+                break;
+            case 5U:    /* the read job does not end in time */
+                Stub_NvM_Stall(true);
+                break;
+            default:    /* the HSM does not verify */
+                Stub_Csm_FailCall(1U, E_NOT_OK);
+                break;
+        }
+
+        CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+        CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), LOCKED);
+        CHECK(history_is(FC_LIMIT, CAUSE_NV, 0U));
+        if (variant == 5U)
+        {
+            /* the job is still pending: the monitor waits for its end */
+            CHECK(Stub_NvM_Pending());
+            CHECK_EQ(Stub_NvM_MainCount(), FC_READ_POLLS);
+            Stub_NvM_Stall(false);
+        }
+        CHECK_EQ(nv_status(), expected);
+        CHECK(taken(FC_LIMIT, CAUSE_NV, true));
+        monitor_cycles(6U);
+        CHECK_EQ(Stub_WdgM_Resets(), 0U);
+        /* stored: the next start is locked by an authentic record */
+        CHECK(nv_is(FC_LIMIT, CAUSE_NV, 0U));
+        CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+        CHECK_EQ(nv_status(), 0U);
+    }
+
+    /* --- a start that does not need the copy is not locked by its loss --------- */
+    fresh();
+    nv_set(0U, 0U, 0U);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    Stub_NvM_DamageCopy(0U);
+    Stub_NvM_DamageCopy(1U);
+    /* a warm reset: the RAM kept the history */
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* and the monitor stores it again */
+    monitor_cycles(3U);
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+
+    /* --- RAM and copy lost together: locked ------------------------------------ */
+    Stub_NvM_DamageCopy(0U);
+    Stub_NvM_DamageCopy(1U);
+    (void)memset(&History, 0xFF, sizeof(History));
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+    CHECK(history_is(FC_LIMIT, CAUSE_NV, 0U));
+    /* the RAM alone lost, with an authentic copy: one reaction is assumed */
+    fresh();
+    nv_set(1U, why, 0U);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    (void)memset(&History, 0xFF, sizeof(History));
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(2U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+
+    /* --- the reactions of this ECU are counted as before ----------------------- */
+    fresh();
+    nv_set(0U, 0U, 0U);
+    for (variant = 1U; variant <= FC_LIMIT; variant++)
+    {
+        CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+        Stub_Os_SetContext(OsApp_Safety, false);
+        ShM_Tc3xx_SafeState_Request(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE, SHM_EVT_MEMPROT);
+        monitor_cycles(4U);
+        CHECK(Stub_WdgM_Resets() >= 1U);
+        CHECK_EQ(((const ShM_Tc3xx_SafeStateNvRecordType *)Stub_NvM_Block())->record.count,
+                 variant);
+    }
+    /* the limit is reached by the count of an authentic record */
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+    CHECK_EQ(nv_status() & (NV_NO_DATA | NV_NOT_AUTHENTIC), 0U);
+    CHECK(taken(FC_LIMIT, ((uint32_t)SHM_EVT_MEMPROT << 24U)
+                        | ((uint32_t)SHM_PARTITION_SAFETY << 16U)
+                        | (uint32_t)SHM_CH_VEHICLE_STATE, true));
+}
+#else
+static void test_fail_closed_no_limit(void)
+{
+    /* Without a reset limit there is nothing to lock: a start without an
+     * authentic copy has no history, as told by the status. */
+    fresh();
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 0U);
+    monitor_cycles(3U);
+    CHECK(nv_is(0U, 0U, 0U));
+    /* a forged record is not used and reported */
+    {
+        ShM_Tc3xx_SafeStateNvRecordType n;
+
+        nv_make(&n, 5U, 0x00000077U, 0U);
+        n.mac[3] ^= 0x04U;
+        Stub_NvM_SetBlock(&n);
+    }
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
+    /* RAM and copy lost together: one reaction is assumed, nothing is locked */
+    Stub_NvM_DamageCopy(0U);
+    Stub_NvM_DamageCopy(1U);
+    (void)memset(&History, 0xFF, sizeof(History));
+    CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    CHECK(taken(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, false));
+}
+#endif
+#endif
+
+#if !defined(ALTCFG_UNVERIFIABLE) && !defined(ALTCFG_FAILCLOSED)
 /* a start after a watchdog reset: the monitor is cleared, the rest is kept */
 static ShM_ReturnType start_again(void)
 {
@@ -577,7 +960,7 @@ static void test_alternative_configuration(void)
     CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Requests(STUB_NVM_OP_WRITE), 0U);
     CHECK_EQ(Stub_NvM_Refused() + Stub_NvM_MainCount(), 0U);
 }
-#else
+#elif defined(ALTCFG_UNVERIFIABLE)
 static void test_unverifiable_partition(void)
 {
     const ShM_AreaType *state = warea(SHM_CH_VEHICLE_STATE);
@@ -627,6 +1010,7 @@ static void test_unverifiable_partition(void)
 
     /* The monitor that was never armed sends no command with that number
      * and requests the watchdog reset in its first cycle. */
+    history_keys();
     Stub_Os_SetContext(OsApp_Bsw, true);
     ShM_Tc3xx_SafeState_MainFunction();
     CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM) + Stub_Smu_Commands(STUB_SMU_CMD_FSP), 0U);
@@ -652,14 +1036,20 @@ static void test_unverifiable_partition(void)
     ShM_Tc3xx_SafeState_MainFunction();
     CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
     CHECK(Stub_NvM_Block() != NULL);
-    CHECK_EQ(((const ShM_Tc3xx_SafeStateRecordType *)Stub_NvM_Block())->count, 5U);
+    CHECK_EQ(((const ShM_Tc3xx_SafeStateNvRecordType *)Stub_NvM_Block())->record.count, 5U);
     CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Violations(), 0U);
 }
 #endif
 
 int main(void)
 {
-#if !defined(ALTCFG_UNVERIFIABLE)
+#if defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_NV)
+    RUN("TC-60", "IR-040", test_fail_closed_no_block);
+#elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_LIMIT)
+    RUN("TC-59", "IR-040", test_fail_closed_no_limit);
+#elif defined(ALTCFG_FAILCLOSED)
+    RUN("TC-58", "IR-040", test_fail_closed);
+#elif !defined(ALTCFG_UNVERIFIABLE)
     RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029 IR-030 IR-031 IR-032 IR-033 IR-034 IR-035 IR-036 IR-038",
         test_alternative_configuration);
 #else

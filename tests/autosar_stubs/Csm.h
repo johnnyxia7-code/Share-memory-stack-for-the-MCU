@@ -35,5 +35,7 @@ Std_ReturnType Csm_MacVerify(uint32 jobId, Crypto_OperationModeType mode,
 #define CsmConf_CsmJob_ShM_TorqueRequest_Verify     (11U)   /* used by OsApp_Safety */
 #define CsmConf_CsmJob_ShM_ComCommand_Generate      (12U)   /* used by OsApp_Com    */
 #define CsmConf_CsmJob_ShM_ComCommand_Verify        (13U)   /* used by OsApp_Safety */
+#define CsmConf_CsmJob_ShM_History_Generate         (14U)   /* used by OsApp_Bsw: monitor */
+#define CsmConf_CsmJob_ShM_History_Verify           (15U)   /* used by the start-up code  */
 
 #endif /* CSM_H */

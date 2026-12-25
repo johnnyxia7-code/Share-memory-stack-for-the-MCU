@@ -66,12 +66,14 @@ ISO/SAE 21434 Annex G in four classes. "Before" is the feasibility with only the
 | T19 | T | Data is changed in the PduR or its users after ShM verified it | AT1 in the PduR partition | per channel | medium | none in ShM: outside its protection boundary | medium | ASIL or security relevant data is read with `ShM_Read` directly or is end-to-end protected above the PduR (AoU-T11) |
 | T20 | D | Provisioning routine is called in the field to disturb the counter | AT2 | moderate | low | provisioning refuses if a valid record exists (IR-014); access restricted (AoU-T08) | very low | none |
 | T21 | D | A compromised partition asks for the safe state of the ECU at every start until the ECU is locked; with the copy of the history in non-volatile memory the lock outlasts the supply | AT1 in a partition with `ecuReaction` | major (availability; the direction is safe) | high | none against the request, which is the purpose of the mechanism; `ecuReaction` per partition; count and cause on record; the attacker cannot write the history or unlock | high for such a partition | accepted per partition: the alternative is a reset loop for as long as the attack lasts. Ends with a workshop erase (IR-038) |
-| T22 | T | The history is erased, or its copy in the data flash destroyed, to release a locked ECU without repair | tester with access to the diagnostic routine; AT3 who can also write the data flash | moderate: every run still ends in the safe state, the limit starts from zero | low | routine in a trusted context only, access control of the Dcm (AoU-T27), every erase reported as security event (IR-038); data flash access locked (AoU-T08, AoU-T26); an unreadable copy is told in the status | low | the copy is not authenticated: unreadable data counts as no history, by design |
+| T22 | T | The history is erased, or its copy in the data flash destroyed or replaced by a record without reaction, to release a locked ECU without repair | tester with access to the diagnostic routine; AT3 who can also write the data flash | moderate: every run still ends in the safe state, the limit starts from zero | low | routine in a trusted context only, access control of the Dcm (AoU-T27), every erase reported as security event (IR-038); data flash access locked (AoU-T08, AoU-T26); a missing copy and a copy with a wrong MAC are told in the status, the second as security event (IR-039); with `nvFailClosed` a start without authentic copy is locked (IR-040) | low; very low for the data flash path with `nvFailClosed` | without `nvFailClosed` a copy that is not authentic counts as no history, by design; the example is configured that way. The tester path remains with either setting |
+| T23 | T, D | A record that says the reset limit is reached is written into the data flash to lock the ECU until a workshop visit | AT3 who can also write the data flash | major (availability; the direction is safe) | low | MAC of the HSM over the record with a key used for nothing else (IR-039): a record without the key is not used and reported; data flash access locked (AoU-T08) | very low | with `nvFailClosed` the same attacker locks the ECU by destroying the block instead; then accepted against T22 |
+| T24 | T | An older authentic record of the same ECU, read from the data flash before (for example count 0), is written back to release a lock; or a record of another ECU with the same key | AT3 who can read and write the data flash | moderate, as T22 | low | data flash access locked (AoU-T08); key individual per ECU (AoU-T28) | low | not closed: the MAC proves the origin of a record, not that it is the newest. Needs a monotonic counter in the HSM or storage of the record in the HSM |
 
 With the controls in place no scenario remains with both severe impact and medium or higher
 feasibility, except T04, which no transport mechanism can solve and which is handed over as an
 explicit requirement to the receiving application, and T19 for data that is routed through the
-PduR, which is handed over in the same way (AoU-T11). T17 … T22 belong to the integration for AURIX
+PduR, which is handed over in the same way (AoU-T11). T17 … T24 belong to the integration for AURIX
 TC3xx and AUTOSAR ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md)).
 
 ## 4 Cybersecurity controls
@@ -113,6 +115,10 @@ TC3xx and AUTOSAR ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integratio
 | `SHM_EVT_TIMEOUT`, `SHM_EVT_CRYPTO` | possible denial of service | aggregate, also Dem |
 | `SHM_EVT_INTERNAL_FAULT` | internal inconsistency, possible fault injection | report immediately, also Dem |
 
+The integration for AURIX TC3xx raises two security events of its own from trusted code:
+`ShM_HistoryErased` for every accepted erase of the history of the ECU reaction (IR-038), and
+`ShM_HistoryForged`, once per start, for a stored history record with a wrong MAC (IR-039).
+
 ## 5 Key management concept
 
 - One AES-128 key per authenticated channel. Keys are never shared between channels or directions.
@@ -128,6 +134,10 @@ TC3xx and AUTOSAR ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integratio
   the counter back. This is acceptable only together with locked debug and programming access
   and a memory stack that level 3 partitions cannot use for these blocks (AoU-T08).
   2^24 initialisations are available; at exhaustion ShM refuses to start, which must be handled as an end-of-life condition of the counter.
+- The copy of the history of the ECU reaction (TC3xx integration) has a key of its own, used
+  by two jobs only: generation by the trusted task of the monitor, verification by the start-up
+  code. No partition of level 2 or 3 may use the generate job. The key is ECU individual, so
+  that a record of one ECU is not authentic in another one (T24).
 - NIST SP 800-38B recommends not to process more than 2^48 message blocks with one AES key. A
   1 kHz channel with 64-byte messages uses about 2^38 blocks in 8000 operating hours; the
   integrator checks this budget for its rates and sizes and plans a key update if it can be

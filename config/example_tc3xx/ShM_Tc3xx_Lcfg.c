@@ -206,6 +206,19 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
 #define SHM_TC3XX_NV_READ_POLLS         (20000U)
 #define SHM_TC3XX_NV_WRITE_CYCLES       (50U)
 
+/* The copy is a redundant NvM block and carries an AES-128 CMAC of the HSM.
+ * What a start does that needs the copy and finds no authentic one is a
+ * decision of the project:
+ *   false  no history from the memory. The ECU stays available after a
+ *          fault of the data flash; whoever can destroy the block ends a
+ *          lock. The MAC then keeps a forged record from locking the ECU
+ *          and tells a manipulation from a fault.
+ *   true   that start is locked until the erase routine has run. Nobody
+ *          without the key of the HSM can end a lock; a new ECU, and one
+ *          with both NV blocks lost, needs the routine once.
+ * The example keeps the ECU available. */
+#define SHM_TC3XX_NV_FAIL_CLOSED        (false)
+
 /* A request of every partition leads to the ECU reaction: a deviating memory
  * protection of the QM partition endangers the ASIL partitions as well. */
 static const ShM_Tc3xx_SafeStatePartitionCfgType ShM_Tc3xx_SafeStatePartitions[SHM_NUM_PARTITIONS] =
@@ -236,5 +249,8 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .nvBlock           = NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory,
     .nv                = &ShM_Tc3xx_SafeStateNv,
     .nvReadPolls       = SHM_TC3XX_NV_READ_POLLS,
-    .nvWriteCycles     = SHM_TC3XX_NV_WRITE_CYCLES
+    .nvWriteCycles     = SHM_TC3XX_NV_WRITE_CYCLES,
+    .nvMacGenerateJob  = CsmConf_CsmJob_ShM_History_Generate,
+    .nvMacVerifyJob    = CsmConf_CsmJob_ShM_History_Verify,
+    .nvFailClosed      = SHM_TC3XX_NV_FAIL_CLOSED
 };

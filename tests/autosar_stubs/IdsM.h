@@ -21,5 +21,6 @@ void IdsM_SetSecurityEventWithContextData(IdsM_SecurityEventIdType securityEvent
 #define IdsMConf_IdsMEvent_ShM_Replay               ((IdsM_SecurityEventIdType)0x8004U)
 #define IdsMConf_IdsMEvent_ShM_Isolation            ((IdsM_SecurityEventIdType)0x8005U)
 #define IdsMConf_IdsMEvent_ShM_HistoryErased        ((IdsM_SecurityEventIdType)0x8006U)
+#define IdsMConf_IdsMEvent_ShM_HistoryForged        ((IdsM_SecurityEventIdType)0x8007U)
 
 #endif /* IDSM_H */

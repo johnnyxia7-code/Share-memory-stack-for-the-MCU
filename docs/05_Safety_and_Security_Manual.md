@@ -68,16 +68,18 @@ level safety and security analyses have to show why it is not needed.
    the host and is not suitable for a target. For AURIX TC3xx with AUTOSAR Classic use
    `port/tc3xx/` and `bsw/` and follow
    [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), which adds the assumptions
-   AoU-T01 … AoU-T27.
-5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels.
+   AoU-T01 … AoU-T28.
+5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels and, on TC3xx
+   with a copy of the history in non-volatile memory, the key of that copy.
 6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
 7. **Map the events** to Dem and IdsM (chapter 3).
 8. **Define the safe state reaction** (chapter 3.1): `memProtReaction` of every partition, and
    what the ECU does when a partition becomes silent. On TC3xx configure the ECU reaction
    ([07](07_TC3xx_AUTOSAR_Integration.md), chapter 3.7): the software alarm of the SMU and its
    reaction, the supervised entities of the Watchdog Manager, the task of the monitor; the reset
-   limit, the NvM block for the copy of the history (chapter 3.9) and the diagnostic routine that
-   erases it (chapter 3.10).
+   limit, the redundant NvM block and the two Csm jobs for the copy of the history, the decision
+   what a start without an authentic copy does (`nvFailClosed`, chapter 3.9), and the diagnostic
+   routine that erases the history (chapter 3.10).
 9. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
    stack measurements, the complete test suite of `tests/` compiled for the target, and the
    concurrency stress test on real cores.
@@ -156,11 +158,18 @@ partitions in `SHM_STATE_UNINIT`.
   locked state, and a cause that returns after every power cycle is limited within each power
   cycle only. With it a locked ECU stays locked until the diagnostic routine erased the history
   and the ECU was reset: a workshop visit.
-- The copy is written after the alarm, by the monitor. A reaction that is followed by a loss of
-  the supply before the write has ended is not counted; an interrupted write loses the whole
-  count unless the memory stack keeps the previous content of the block (AoU-T26).
-- A copy that cannot be read counts as no history. A fault of the data flash, or an attacker who
-  can rewrite it, therefore releases a lock.
+- The copy is signed and written after the alarm, by the monitor. A reaction that is followed by
+  a loss of the supply before the first of the two NV blocks is written is not counted; the
+  count before it stays, as far as the NVRAM Manager handles its redundant block as specified
+  (AoU-T25).
+- The copy carries a MAC of the HSM. A record that this ECU did not write is not used and is
+  reported. The MAC does not show that a record is the newest one: an older record of the same
+  ECU that is written back is accepted (threat T24).
+- What a start does that needs the copy and finds no authentic one is a configuration
+  (`nvFailClosed`). Off, as in the example: no history, so a fault of the data flash, or an
+  attacker who can rewrite it, releases a lock. On: that start is locked, so the same fault or
+  attacker locks the ECU until a workshop erase, and a new ECU needs the erase routine once.
+- An HSM that cannot verify the MAC at a start has the effect of a lost copy at that start.
 - The erase routine relies on the access control of the Dcm. It does not check session, security
   level or authentication itself.
 - Writing the cause to the event memory is done by the example at the start that follows.

@@ -32,6 +32,7 @@
 #define SHM_SS_NV_WRITING       (0xE11E4BB4U)   /* the write job of the image runs   */
 #define SHM_SS_NV_WAIT          (0x4BB41EE1U)   /* another job of the block may run  */
 #define SHM_SS_NV_ATTEMPTS      (3U)            /* for one content                   */
+#define SHM_SS_NV_MAC_BITS      (128U)          /* SHM_TC3XX_SAFESTATE_NV_MAC_LEN * 8 */
 
 /* SMU_core command interface: SMU_CMD.CMD [3:0], SMU_CMD.ARG [7:4]; the SMU
  * mirrors both in SMU_STS and adds the result RES [8], 0 = accepted. */
@@ -79,17 +80,25 @@ static bool ShM_Tc3xx_SafeState_Intact(const ShM_Tc3xx_SafeStateMonitorType *mon
          || (monitor->state == SHM_SS_LOCKED));
 }
 
-static uint32_t ShM_Tc3xx_SafeState_RecordCrc(const ShM_Tc3xx_SafeStateRecordType *record)
+/* The four words the CRC and the MAC cover, least significant byte first. */
+static void ShM_Tc3xx_SafeState_RecordBytes(const ShM_Tc3xx_SafeStateRecordType *record,
+                                            uint8_t bytes[SHM_SS_RECORD_BYTES])
 {
     const uint32_t words[SHM_SS_RECORD_BYTES / 4U] =
         { record->magic, record->count, record->cause, record->status };
-    uint8_t bytes[SHM_SS_RECORD_BYTES];
     uint32_t i;
 
     for (i = 0U; i < SHM_SS_RECORD_BYTES; i++)
     {
         bytes[i] = (uint8_t)(words[i / 4U] >> ((i % 4U) * 8U));
     }
+}
+
+static uint32_t ShM_Tc3xx_SafeState_RecordCrc(const ShM_Tc3xx_SafeStateRecordType *record)
+{
+    uint8_t bytes[SHM_SS_RECORD_BYTES];
+
+    ShM_Tc3xx_SafeState_RecordBytes(record, bytes);
     return ShM_Crc_Finish(ShM_Crc_Update(ShM_Crc_Start(), bytes, SHM_SS_RECORD_BYTES));
 }
 
@@ -336,18 +345,72 @@ static bool ShM_Tc3xx_SafeState_NvDiffers(const ShM_Tc3xx_SafeStateRecordType *h
 
 /* Reads the copy before the OS runs. Bounded. *out is written only if a
  * valid record was read. */
-static void ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
+/* What a record read from the non-volatile memory is: 0 for one this ECU
+ * wrote, otherwise the bits the start is told. The CRC is checked first: a
+ * damaged record is a fault of the memory, a complete record with a wrong
+ * MAC was written by someone else. A MAC that cannot be verified makes no
+ * record authentic. */
+static uint32_t ShM_Tc3xx_SafeState_NvCheck(const ShM_Tc3xx_SafeStateNvRecordType *image)
 {
+    uint32_t result = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
+
+    if (ShM_Tc3xx_SafeState_RecordOk(&image->record))
+    {
+        Crypto_VerifyResultType verify = CRYPTO_E_VER_NOT_OK;
+        uint8_t bytes[SHM_SS_RECORD_BYTES];
+
+        ShM_Tc3xx_SafeState_RecordBytes(&image->record, bytes);
+
+        if (Csm_MacVerify(ShM_Tc3xx_SafeStateConfig.nvMacVerifyJob,
+                          CRYPTO_OPERATIONMODE_SINGLECALL, bytes, SHM_SS_RECORD_BYTES,
+                          image->mac, SHM_SS_NV_MAC_BITS, &verify) == E_OK)
+        {
+            if (verify == CRYPTO_E_VER_OK)
+            {
+                result = 0U;
+            }
+            else
+            {
+                result |= SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC;
+            }
+        }
+    }
+    return result;
+}
+
+/* The MAC of the record in the image, from the HSM. */
+static bool ShM_Tc3xx_SafeState_NvSign(ShM_Tc3xx_SafeStateNvRecordType *image)
+{
+    uint32 length = SHM_TC3XX_SAFESTATE_NV_MAC_LEN;
+    uint8_t bytes[SHM_SS_RECORD_BYTES];
+
+    ShM_Tc3xx_SafeState_RecordBytes(&image->record, bytes);
+
+    return (Csm_MacGenerate(ShM_Tc3xx_SafeStateConfig.nvMacGenerateJob,
+                            CRYPTO_OPERATIONMODE_SINGLECALL, bytes, SHM_SS_RECORD_BYTES,
+                            image->mac, &length) == E_OK)
+        && (length == SHM_TC3XX_SAFESTATE_NV_MAC_LEN);
+}
+
+/* @return true if @p out is the authentic record of the non-volatile memory */
+static bool ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
+{
+    bool authentic = false;
+
     const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
 
     if (cfg->nvBlock != SHM_TC3XX_SAFESTATE_NO_NV)
     {
-        static const ShM_Tc3xx_SafeStateRecordType none = { 0U, 0U, 0U, 0U, 0U };
+        static const ShM_Tc3xx_SafeStateNvRecordType none =
+        {
+            { 0U, 0U, 0U, 0U, 0U },
+            { 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U }
+        };
         ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
         NvM_RequestResultType result = NVM_REQ_NOT_OK;
 
         nv->noData = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
-        nv->stored = none;
+        nv->stored = none.record;
         nv->cycles = 0U;
         nv->attempts = 0U;
 
@@ -385,13 +448,19 @@ static void ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
             }
         }
 
-        if ((result == NVM_REQ_OK) && ShM_Tc3xx_SafeState_RecordOk(&nv->image))
+        if (result == NVM_REQ_OK)
         {
-            nv->stored = nv->image;
-            nv->noData = 0U;
-            *out = nv->image;
+            nv->noData = ShM_Tc3xx_SafeState_NvCheck(&nv->image);
+
+            if (nv->noData == 0U)
+            {
+                nv->stored = nv->image.record;
+                *out = nv->image.record;
+                authentic = true;
+            }
         }
     }
+    return authentic;
 }
 
 /* One step per monitor cycle: the copy follows the history in RAM. Never
@@ -426,7 +495,7 @@ static void ShM_Tc3xx_SafeState_NvSync(void)
                 }
                 else if (result == NVM_REQ_OK)
                 {
-                    nv->stored = nv->image;
+                    nv->stored = nv->image.record;
                     nv->attempts = 0U;
                 }
                 else
@@ -440,7 +509,7 @@ static void ShM_Tc3xx_SafeState_NvSync(void)
         else if (ShM_Tc3xx_SafeState_HistoryRead(&wanted)
               && ShM_Tc3xx_SafeState_NvDiffers(&nv->stored, &wanted))
         {
-            if (ShM_Tc3xx_SafeState_NvDiffers(&nv->image, &wanted))
+            if (ShM_Tc3xx_SafeState_NvDiffers(&nv->image.record, &wanted))
             {
                 /* another content than the one that could not be stored */
                 nv->attempts = 0U;
@@ -448,9 +517,17 @@ static void ShM_Tc3xx_SafeState_NvSync(void)
 
             if (nv->attempts < SHM_SS_NV_ATTEMPTS)
             {
-                nv->image = wanted;
+                bool requested = false;
 
-                if (NvM_WriteBlock(cfg->nvBlock, &nv->image) == E_OK)
+                nv->image.record = wanted;
+
+                /* nothing is stored that the HSM did not sign */
+                if (ShM_Tc3xx_SafeState_NvSign(&nv->image))
+                {
+                    requested = (NvM_WriteBlock(cfg->nvBlock, &nv->image) == E_OK);
+                }
+
+                if (requested)
                 {
                     nv->cycles = 0U;
                     nv->state = SHM_SS_NV_WRITING;
@@ -470,10 +547,28 @@ static void ShM_Tc3xx_SafeState_NvSync(void)
 
 /* What the previous run left behind.
  * @return true if it ended in the reaction. */
+/* Fail closed, if configured: a start that had to rely on the copy in the
+ * non-volatile memory and found no authentic one counts as one that reached
+ * the limit. Whoever destroys or replaces the block then locks the ECU and
+ * does not unlock it. Without a limit nothing changes. */
+static void ShM_Tc3xx_SafeState_FailClosed(ShM_Tc3xx_SafeStateRecordType *last)
+{
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+
+    if ((cfg->nvBlock != SHM_TC3XX_SAFESTATE_NO_NV) && cfg->nvFailClosed
+     && (last->count < cfg->resetLimit))
+    {
+        last->count = cfg->resetLimit;
+        last->cause = SHM_TC3XX_SAFESTATE_CAUSE_NV;
+    }
+}
+
 static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
 {
     const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
     ShM_Tc3xx_SafeStateRecordType copy;
+    bool authentic;
+    bool relied = false;
     bool ended = false;
 
     last->magic = SHM_SS_HISTORY_MAGIC;
@@ -484,8 +579,8 @@ static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
     copy = *last;
 
     /* Read in every start: the monitor has to know what the memory holds.
-     * Without a valid record the copy stays as it is: nothing counted. */
-    ShM_Tc3xx_SafeState_NvRead(&copy);
+     * Without an authentic record the copy stays as it is: nothing counted. */
+    authentic = ShM_Tc3xx_SafeState_NvRead(&copy);
 
     if (!ShM_Tc3xx_Cbk_WarmStart())
     {
@@ -495,6 +590,7 @@ static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
         last->cause = copy.cause;
         last->status = copy.status;
         ended = (copy.status != 0U);
+        relied = true;
     }
     else
     {
@@ -511,6 +607,7 @@ static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
 
             last->cause = SHM_TC3XX_SAFESTATE_CAUSE_HISTORY;
             ended = true;
+            relied = true;
         }
         else if (last->status != 0U)
         {
@@ -537,6 +634,11 @@ static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
                 }
             }
         }
+    }
+
+    if (relied && (!authentic))
+    {
+        ShM_Tc3xx_SafeState_FailClosed(last);
     }
     return ended;
 }
@@ -779,9 +881,17 @@ uint32_t ShM_Tc3xx_SafeState_GetNvStatus(void)
         const ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
         ShM_Tc3xx_SafeStateRecordType wanted;
 
-        if (nv->noData != 0U)
+        if (nv->noData == (SHM_TC3XX_SAFESTATE_NV_NO_DATA | SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC))
+        {
+            status = nv->noData;
+        }
+        else if (nv->noData != 0U)
         {
             status = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
+        }
+        else
+        {
+            /* this start read an authentic record */
         }
 
         if (!ShM_Tc3xx_SafeState_HistoryRead(&wanted))
@@ -801,7 +911,7 @@ uint32_t ShM_Tc3xx_SafeState_GetNvStatus(void)
                 }
             }
             else if ((nv->attempts >= SHM_SS_NV_ATTEMPTS)
-                  && (!ShM_Tc3xx_SafeState_NvDiffers(&nv->image, &wanted)))
+                  && (!ShM_Tc3xx_SafeState_NvDiffers(&nv->image.record, &wanted)))
             {
                 status |= SHM_TC3XX_SAFESTATE_NV_FAILED;
             }

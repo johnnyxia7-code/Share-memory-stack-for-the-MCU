@@ -11,6 +11,7 @@
 #include "ShM_FvM.h"
 #include "ShM_PduR.h"
 #include "Dem.h"
+#include "IdsM.h"
 
 #define SHM_START_SEC_PRIVILEGED
 #include "ShM_MemMap.h"
@@ -19,6 +20,7 @@ static ShM_Tc3xx_SafeStateHistoryInfoType ShM_Integration_History;
 static bool ShM_Integration_HistoryValid;
 /* The failure to store the history is in the event memory. */
 static bool ShM_Integration_NvReported;
+static bool ShM_Integration_NvForgedReported;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
@@ -30,6 +32,7 @@ ShM_ReturnType ShM_Integration_InitPreOs(void)
 
     ShM_Integration_HistoryValid = false;
     ShM_Integration_NvReported = false;
+    ShM_Integration_NvForgedReported = false;
 
     if (reaction == SHM_E_FAULT)
     {
@@ -150,8 +153,8 @@ static void ShM_Integration_ReportHistory(void)
  * not outlast the supply. Reported once per occurrence. */
 static void ShM_Integration_ReportNv(void)
 {
-    const bool failed =
-        ((ShM_Tc3xx_SafeState_GetNvStatus() & SHM_TC3XX_SAFESTATE_NV_FAILED) != 0U);
+    const uint32_t status = ShM_Tc3xx_SafeState_GetNvStatus();
+    const bool failed = ((status & SHM_TC3XX_SAFESTATE_NV_FAILED) != 0U);
 
     if (failed && (!ShM_Integration_NvReported))
     {
@@ -160,6 +163,15 @@ static void ShM_Integration_ReportNv(void)
     }
 
     ShM_Integration_NvReported = failed;
+
+    /* A complete record with a wrong MAC was not written by this ECU: a
+     * security event, once per start. */
+    if (((status & SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC) != 0U)
+     && (!ShM_Integration_NvForgedReported))
+    {
+        IdsM_SetSecurityEvent(IdsMConf_IdsMEvent_ShM_HistoryForged);
+        ShM_Integration_NvForgedReported = true;
+    }
 }
 
 void ShM_Integration_Task_Bsw_10ms(void)

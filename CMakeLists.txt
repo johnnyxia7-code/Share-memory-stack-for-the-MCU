@@ -119,8 +119,10 @@ target_link_libraries(test_tc3xx PRIVATE shm)
 add_test(NAME tc3xx_autosar_port COMMAND test_tc3xx)
 
 # the port with other configurations: no read isolation, optional items
-# absent (variant 1), a partition that cannot be verified (variant 2)
-foreach(variant IN ITEMS 1 2)
+# absent (variant 1), a partition that cannot be verified (variant 2), a start
+# without an authentic copy of the history is locked (variant 3), the same
+# without reset limit (variant 4), the same without NvM block (variant 5)
+foreach(variant IN ITEMS 1 2 3 4 5)
     add_executable(test_tc3xx_altcfg${variant} tests/test_tc3xx_altcfg.c
         tests/tc3xx_mpu_model.c
         $<TARGET_OBJECTS:shm_autosar>
@@ -132,3 +134,6 @@ foreach(variant IN ITEMS 1 2)
     add_test(NAME tc3xx_alternative_configuration_${variant} COMMAND test_tc3xx_altcfg${variant})
 endforeach()
 target_compile_definitions(test_tc3xx_altcfg2 PRIVATE ALTCFG_UNVERIFIABLE)
+target_compile_definitions(test_tc3xx_altcfg3 PRIVATE ALTCFG_FAILCLOSED)
+target_compile_definitions(test_tc3xx_altcfg4 PRIVATE ALTCFG_FAILCLOSED ALTCFG_NO_LIMIT)
+target_compile_definitions(test_tc3xx_altcfg5 PRIVATE ALTCFG_FAILCLOSED ALTCFG_NO_NV)

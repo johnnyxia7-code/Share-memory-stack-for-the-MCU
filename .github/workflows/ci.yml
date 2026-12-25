@@ -46,6 +46,9 @@ jobs:
           ./build/test_tc3xx
           ./build/test_tc3xx_altcfg1
           ./build/test_tc3xx_altcfg2
+          ./build/test_tc3xx_altcfg3
+          ./build/test_tc3xx_altcfg4
+          ./build/test_tc3xx_altcfg5
       - name: Coverage gate (stack)
         run: python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src
       - name: Coverage gate (TC3xx port)

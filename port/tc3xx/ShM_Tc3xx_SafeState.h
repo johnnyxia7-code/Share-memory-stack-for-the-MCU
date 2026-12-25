@@ -33,6 +33,12 @@
  * supply. The reaction never waits for the non-volatile memory: the RAM
  * record is written first, the copy follows in the monitor cycles after it
  * or, if the ECU was reset before, in the next start.
+ *
+ * The copy is a redundant block of the NVRAM Manager and carries an AES-128
+ * CMAC that the HSM generates and verifies through the Csm. A record with a
+ * wrong MAC is not used. Whether a start that needs the copy and finds no
+ * authentic one has no history or is locked is a configuration
+ * (ShM_Tc3xx_SafeStateConfigType::nvFailClosed).
  */
 #ifndef SHM_TC3XX_SAFESTATE_H
 #define SHM_TC3XX_SAFESTATE_H
@@ -42,6 +48,7 @@
 #include "ShM_Types.h"
 #include "WdgM.h"
 #include "NvM.h"
+#include "Csm.h"
 
 /** ShM_Tc3xx_SafeStateConfigType::resetDelay: no watchdog reset while the
  *  SMU confirms the alarm. */
@@ -74,6 +81,10 @@
 #define SHM_TC3XX_SAFESTATE_NV_NO_DATA      (0x01U)    /**< this start read no valid history from the non-volatile memory */
 #define SHM_TC3XX_SAFESTATE_NV_PENDING      (0x02U)    /**< the non-volatile memory does not hold the present history yet  */
 #define SHM_TC3XX_SAFESTATE_NV_FAILED       (0x04U)    /**< it could not be stored: attempts used up, or a job is overdue  */
+#define SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC (0x08U)   /**< this start read a complete record whose MAC is wrong: changed outside this module */
+
+/** Length of the AES-128 CMAC of the copy in the non-volatile memory. */
+#define SHM_TC3XX_SAFESTATE_NV_MAC_LEN      (16U)
 
 /** Causes that are no event of ShM (see ShM_Tc3xx_SafeStateRequestType). */
 #define SHM_TC3XX_SAFESTATE_CAUSE_NONE      (0x00000000U)
@@ -81,6 +92,10 @@
 #define SHM_TC3XX_SAFESTATE_CAUSE_MONITOR   (0xFEFFFFFFU)
 /** The history record was found damaged: one reaction is assumed. */
 #define SHM_TC3XX_SAFESTATE_CAUSE_HISTORY   (0xFDFFFFFFU)
+/** Cause handed out for a start that is locked because it had to rely on the
+ *  copy in the non-volatile memory and found no authentic one
+ *  (ShM_Tc3xx_SafeStateConfigType::nvFailClosed). */
+#define SHM_TC3XX_SAFESTATE_CAUSE_NV        (0xFCFFFFFFU)
 
 /** A safe state request. Anything but the idle pattern is a request. */
 typedef struct
@@ -108,19 +123,29 @@ typedef struct
     ShM_Tc3xx_SafeStateRecordType record[2];
 } ShM_Tc3xx_SafeStateHistoryType;
 
+/** What the block of the NVRAM Manager holds: a record of the history and
+ *  its AES-128 CMAC, computed by the HSM over the four words the CRC covers.
+ *  The CRC tells a memory fault, the MAC a record that this ECU did not
+ *  write. */
+typedef struct
+{
+    ShM_Tc3xx_SafeStateRecordType record;
+    uint8_t                       mac[SHM_TC3XX_SAFESTATE_NV_MAC_LEN];
+} ShM_Tc3xx_SafeStateNvRecordType;
+
 /** Work data of the copy in the non-volatile memory. Lives in RAM only
  *  trusted code can write. */
 typedef struct
 {
     /** The RAM block handed to the NVRAM Manager. Not touched while a job
      *  of the block is pending. */
-    ShM_Tc3xx_SafeStateRecordType image;
+    ShM_Tc3xx_SafeStateNvRecordType image;
     /** What the non-volatile memory holds, as far as known. */
     ShM_Tc3xx_SafeStateRecordType stored;
     uint32_t                      state;
     uint32_t                      cycles;      /**< monitor cycles the job is pending       */
     uint32_t                      attempts;    /**< failed attempts to store the image      */
-    uint32_t                      noData;      /**< 0, or SHM_TC3XX_SAFESTATE_NV_NO_DATA    */
+    uint32_t                      noData;      /**< 0, NV_NO_DATA, or NV_NO_DATA | NV_NOT_AUTHENTIC */
 } ShM_Tc3xx_SafeStateNvType;
 
 /** State of the monitor. Lives in RAM only trusted code can write. */
@@ -194,10 +219,11 @@ typedef struct
      *  SHM_TC3XX_SAFESTATE_NO_HEALING: never. */
     uint32_t                                   healCycles;
     /** Block of the NVRAM Manager with the copy of the history: one
-     *  ShM_Tc3xx_SafeStateRecordType, no RAM block of its own, used by this
-     *  module only. SHM_TC3XX_SAFESTATE_NO_NV: the history is kept in RAM
-     *  only and a loss of the supply ends a lock; the three members below
-     *  are then not used. */
+     *  ShM_Tc3xx_SafeStateNvRecordType (36 bytes), management type
+     *  NVM_BLOCK_REDUNDANT with a CRC of the NVRAM Manager, no RAM block of
+     *  its own, used by this module only. SHM_TC3XX_SAFESTATE_NO_NV: the
+     *  history is kept in RAM only and a loss of the supply ends a lock;
+     *  the members below are then not used. */
     NvM_BlockIdType                            nvBlock;
     ShM_Tc3xx_SafeStateNvType                 *nv;
     /** ShM_Tc3xx_SafeState_Init(): calls of ShM_Tc3xx_Cbk_NvMainFunction()
@@ -205,6 +231,24 @@ typedef struct
     uint32_t                                   nvReadPolls;
     /** Monitor cycles a write job may take before it is reported as failed. */
     uint32_t                                   nvWriteCycles;
+    /** Synchronous Csm jobs (AES-128 CMAC in the HSM) that generate and
+     *  verify the MAC of the copy. Both use a key of this ECU that no other
+     *  job and no non-trusted OS-Application can use. */
+    uint32                                     nvMacGenerateJob;
+    uint32                                     nvMacVerifyJob;
+    /** What a start does that has to rely on the copy (the RAM lost its
+     *  content, or both RAM copies are damaged) and finds no authentic one:
+     *  the copy cannot be read, is damaged, was never written, carries a
+     *  wrong MAC, or the MAC cannot be verified.
+     *  false: no history from the memory, as told by
+     *         ShM_Tc3xx_SafeState_GetNvStatus(). Destroying the block ends a
+     *         lock.
+     *  true:  the reset limit counts as reached and the start is locked,
+     *         cause SHM_TC3XX_SAFESTATE_CAUSE_NV, until the history was
+     *         erased by trusted code and the ECU reset. A new ECU then needs
+     *         that routine once at the end of line. Without a reset limit
+     *         this has no effect. */
+    bool                                       nvFailClosed;
 } ShM_Tc3xx_SafeStateConfigType;
 
 /** Provided by the integration (link time configuration). */

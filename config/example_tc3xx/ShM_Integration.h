@@ -7,10 +7,12 @@
  *
  *   EcuM_Init
  *     driver initialisation: Mcu, ..., Fls_17_Dmu_Init, Fee_Init, NvM_Init,
+ *                            crypto driver, CryIf_Init, Csm_Init (HSM ready),
  *                            Smu, Wdg, WdgM_Init
  *     ShM_Integration_InitPreOs()       supervisor mode, before StartCore()
  *       ShM_Tc3xx_SafeState_Init()      reads the copy of the history with a
  *                                       single block read of the NVRAM Manager,
+ *                                       has its MAC verified by the HSM,
  *                                       decides on the lock, arms the monitor
  *       ShM_FvM_Init()                  increments the trip counter in Fee
  *       ShM_Init()                      validates, clears, starts all partitions
@@ -26,14 +28,17 @@
  * is the locked start: the configured number of starts in a row ended in the
  * ECU reaction. The OS is started all the same, so that the watchdog is
  * served and diagnostics can read the cause; the applications do not run
- * their functions. The history is also kept in the NvM block
- * ShM_SafeStateHistory, so the lock outlasts the supply. It ends when the
+ * their functions. The history is also kept in the redundant NvM block
+ * ShM_SafeStateHistory, signed by the HSM, so the lock outlasts the supply.
+ * A copy that is missing or not authentic counts as no history in this
+ * example (SHM_TC3XX_NV_FAIL_CLOSED in ShM_Tc3xx_Lcfg.c). The lock ends when the
  * routine ShM_Tc3xx_Diag_EraseHistory_Start() (ShM_Tc3xx_Diag.h), configured
  * in the Dcm for the service RoutineControl, erased the history and the ECU
  * was reset.
  *
  * ShM_Integration_Task_Bsw_10ms() reports the Dem event ShM_HistoryStorage
- * when the copy cannot be brought up to date.
+ * when the copy cannot be brought up to date, and the security event
+ * ShM_HistoryForged when the stored record carries a wrong MAC.
  */
 #ifndef SHM_INTEGRATION_H
 #define SHM_INTEGRATION_H

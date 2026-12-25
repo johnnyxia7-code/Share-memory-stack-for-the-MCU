@@ -550,6 +550,7 @@ static Std_ReturnType Stub_CsmFailResult;
 static uint32 Stub_CsmMacLength;
 static uint32 Stub_CsmLastJob;
 static uint32 Stub_CsmLastVerifyBits;
+static bool Stub_CsmNoVerifyResult;
 
 void Stub_Csm_SetJobKey(uint32 jobId, const uint8_t *key)
 {
@@ -581,6 +582,11 @@ uint32 Stub_Csm_LastJob(void)
 uint32 Stub_Csm_LastVerifyBits(void)
 {
     return Stub_CsmLastVerifyBits;
+}
+
+void Stub_Csm_NoVerifyResult(bool none)
+{
+    Stub_CsmNoVerifyResult = none;
 }
 
 /* Common part of generate and verify. Returns E_OK and the tag at FINISH. */
@@ -666,8 +672,12 @@ Std_ReturnType Csm_MacVerify(uint32 jobId, Crypto_OperationModeType mode,
     if ((ret == E_OK) && ((mode & CRYPTO_OPERATIONMODE_FINISH) != 0U))
     {
         Stub_CsmLastVerifyBits = macLength;
-        *verifyPtr = ((macLength == 128U) && (memcmp(tag, macPtr, 16U) == 0))
-                         ? CRYPTO_E_VER_OK : CRYPTO_E_VER_NOT_OK;
+
+        if (!Stub_CsmNoVerifyResult)
+        {
+            *verifyPtr = ((macLength == 128U) && (memcmp(tag, macPtr, 16U) == 0))
+                             ? CRYPTO_E_VER_OK : CRYPTO_E_VER_NOT_OK;
+        }
     }
 
     return ret;
@@ -1301,13 +1311,23 @@ const uint8_t *Stub_IdsM_LastContext(void)
 /* ========================================================================= */
 
 /* ------------------------------------------------------------------------- */
-/* NvM: one block, one job at a time, the data is taken when the job ends    */
+/* NvM: one block of management type NVM_BLOCK_REDUNDANT (two NV blocks with */
+/* a CRC of the NVRAM Manager), one job at a time, the data is taken when    */
+/* a copy is written                                                         */
 /* ------------------------------------------------------------------------- */
 
 #define STUB_NVM_OPS    (3U)
 
-static uint8_t Stub_NvMBlock[STUB_NVM_BLOCK_LEN];
-static bool Stub_NvMWritten;
+#define STUB_NVM_EMPTY   (0U)   /* never written                              */
+#define STUB_NVM_VALID   (1U)
+#define STUB_NVM_DEFECT  (2U)   /* the NVRAM Manager finds it damaged         */
+
+static uint8_t Stub_NvMBlock[STUB_NVM_COPIES][STUB_NVM_BLOCK_LEN];
+static uint8_t Stub_NvMState[STUB_NVM_COPIES];
+static uint32_t Stub_NvMLastRead;      /* the copy the last read job delivered */
+static uint32_t Stub_NvMPhase;         /* copies the write job has written     */
+static bool Stub_NvMRecover;
+static uint32_t Stub_NvMRecoveries;
 static Stub_NvM_OpType Stub_NvMJob;
 static uint32_t Stub_NvMRemaining;
 static uint32_t Stub_NvMJobCycles;
@@ -1331,17 +1351,47 @@ static bool Stub_NvMTear;
 
 void Stub_NvM_SetBlock(const void *data)
 {
-    Stub_NvMWritten = (data != NULL);
+    Stub_NvM_SetCopy(0U, data);
+    Stub_NvM_SetCopy(1U, data);
+    Stub_NvMLastRead = 0U;
+}
+
+void Stub_NvM_SetCopy(uint32_t copy, const void *data)
+{
+    Stub_NvMState[copy] = (data != NULL) ? STUB_NVM_VALID : STUB_NVM_EMPTY;
 
     if (data != NULL)
     {
-        (void)memcpy(Stub_NvMBlock, data, STUB_NVM_BLOCK_LEN);
+        (void)memcpy(Stub_NvMBlock[copy], data, STUB_NVM_BLOCK_LEN);
     }
+}
+
+void Stub_NvM_DamageCopy(uint32_t copy)
+{
+    Stub_NvMBlock[copy][5] ^= 0x40U;
+    Stub_NvMState[copy] = STUB_NVM_DEFECT;
+}
+
+const void *Stub_NvM_Copy(uint32_t copy)
+{
+    return (Stub_NvMState[copy] == STUB_NVM_VALID) ? Stub_NvMBlock[copy] : NULL;
+}
+
+void Stub_NvM_Recover(bool recover)
+{
+    Stub_NvMRecover = recover;
+}
+
+uint32_t Stub_NvM_Recoveries(void)
+{
+    return Stub_NvMRecoveries;
 }
 
 const void *Stub_NvM_Block(void)
 {
-    return Stub_NvMWritten ? Stub_NvMBlock : NULL;
+    const void *block = Stub_NvM_Copy(0U);
+
+    return (block != NULL) ? block : Stub_NvM_Copy(1U);
 }
 
 void Stub_NvM_SetJobCycles(uint32_t cycles)
@@ -1443,6 +1493,7 @@ static bool Stub_NvM_Accept(NvM_BlockIdType block, Stub_NvM_OpType op)
         Stub_NvMRequests[op]++;
         Stub_NvMJob = op;
         Stub_NvMRemaining = Stub_NvMJobCycles;
+        Stub_NvMPhase = 0U;
         Stub_NvMResult = NVM_REQ_PENDING;
         accepted = true;
     }
@@ -1488,6 +1539,69 @@ Std_ReturnType NvM_GetErrorStatus(NvM_BlockIdType BlockId, NvM_RequestResultType
     return result;
 }
 
+/* One copy of the write job: the data is taken now. */
+static void Stub_NvM_WriteCopy(uint32_t copy)
+{
+    if (memcmp(Stub_NvMShadow, Stub_NvMSource, STUB_NVM_BLOCK_LEN) != 0)
+    {
+        Stub_NvMViolations++;
+    }
+
+    if (Stub_NvMJobResult == NVM_REQ_OK)
+    {
+        (void)memcpy(Stub_NvMBlock[copy], Stub_NvMSource, STUB_NVM_BLOCK_LEN);
+        Stub_NvMState[copy] = STUB_NVM_VALID;
+    }
+}
+
+/* The first copy the NVRAM Manager finds in order, the second one only if
+ * the first is not [SWS_NvM_00199]; then it tries to recover the first from
+ * it [SWS_NvM_00531]. */
+static void Stub_NvM_ReadCopies(void)
+{
+    const uint32_t copy = (Stub_NvMState[0] == STUB_NVM_VALID) ? 0U : 1U;
+
+    if (Stub_NvMState[copy] == STUB_NVM_VALID)
+    {
+        if (Stub_NvMJobResult == NVM_REQ_OK)
+        {
+            (void)memcpy(Stub_NvMDestination, Stub_NvMBlock[copy], STUB_NVM_BLOCK_LEN);
+            Stub_NvMLastRead = copy;
+
+            if ((copy == 1U) && Stub_NvMRecover)
+            {
+                (void)memcpy(Stub_NvMBlock[0], Stub_NvMBlock[1], STUB_NVM_BLOCK_LEN);
+                Stub_NvMState[0] = STUB_NVM_VALID;
+                Stub_NvMRecoveries++;
+            }
+        }
+        else if (Stub_NvMFailedReadCopies)
+        {
+            (void)memcpy(Stub_NvMDestination, Stub_NvMBlock[copy], STUB_NVM_BLOCK_LEN);
+        }
+        else
+        {
+            /* a failed read leaves the destination as it is */
+        }
+    }
+    else if (Stub_NvMJobResult == NVM_REQ_OK)
+    {
+        const bool empty = (Stub_NvMState[0] == STUB_NVM_EMPTY)
+                        && (Stub_NvMState[1] == STUB_NVM_EMPTY);
+
+        Stub_NvMJobResult = empty ? NVM_REQ_NV_INVALIDATED : NVM_REQ_INTEGRITY_FAILED;
+
+        if ((!empty) && Stub_NvMFailedReadCopies)
+        {
+            (void)memcpy(Stub_NvMDestination, Stub_NvMBlock[0], STUB_NVM_BLOCK_LEN);
+        }
+    }
+    else
+    {
+        /* an injected failure and nothing to hand out */
+    }
+}
+
 void NvM_MainFunction(void)
 {
     Stub_NvMMainCount++;
@@ -1499,41 +1613,32 @@ void NvM_MainFunction(void)
             Stub_NvMRemaining--;
         }
 
+        if (Stub_NvMJob == STUB_NVM_OP_WRITE)
+        {
+            /* first the copy that was not read, then the other one
+             * [SWS_NvM_00761]; half of the job time each */
+            if ((Stub_NvMPhase == 0U) && (Stub_NvMRemaining <= (Stub_NvMJobCycles / 2U)))
+            {
+                Stub_NvM_WriteCopy(1U - Stub_NvMLastRead);
+                Stub_NvMPhase = 1U;
+            }
+
+            if (Stub_NvMRemaining == 0U)
+            {
+                Stub_NvM_WriteCopy(Stub_NvMLastRead);
+            }
+        }
+        else if (Stub_NvMRemaining == 0U)
+        {
+            Stub_NvM_ReadCopies();
+        }
+        else
+        {
+            /* the read job takes its time */
+        }
+
         if (Stub_NvMRemaining == 0U)
         {
-            if (Stub_NvMJob == STUB_NVM_OP_WRITE)
-            {
-                if (memcmp(Stub_NvMShadow, Stub_NvMSource, STUB_NVM_BLOCK_LEN) != 0)
-                {
-                    Stub_NvMViolations++;
-                }
-
-                if (Stub_NvMJobResult == NVM_REQ_OK)
-                {
-                    (void)memcpy(Stub_NvMBlock, Stub_NvMSource, STUB_NVM_BLOCK_LEN);
-                    Stub_NvMWritten = true;
-                }
-            }
-            else if (Stub_NvMJobResult == NVM_REQ_OK)
-            {
-                if (Stub_NvMWritten)
-                {
-                    (void)memcpy(Stub_NvMDestination, Stub_NvMBlock, STUB_NVM_BLOCK_LEN);
-                }
-                else
-                {
-                    Stub_NvMJobResult = NVM_REQ_NV_INVALIDATED;
-                }
-            }
-            else if (Stub_NvMFailedReadCopies && Stub_NvMWritten)
-            {
-                (void)memcpy(Stub_NvMDestination, Stub_NvMBlock, STUB_NVM_BLOCK_LEN);
-            }
-            else
-            {
-                /* a failed read leaves the destination as it is */
-            }
-
             Stub_NvMResult = Stub_NvMJobResult;
             Stub_NvMJob = STUB_NVM_OP_NONE;
         }
@@ -1545,12 +1650,17 @@ static void Stub_NvM_OnReset(void)
 {
     if ((Stub_NvMJob == STUB_NVM_OP_WRITE) && Stub_NvMTear)
     {
-        (void)memcpy(Stub_NvMBlock, Stub_NvMShadow, STUB_NVM_BLOCK_LEN / 2U);
-        Stub_NvMWritten = true;
+        /* the copy the job was writing is left half new: damaged */
+        const uint32_t copy = (Stub_NvMPhase == 0U) ? (1U - Stub_NvMLastRead) : Stub_NvMLastRead;
+
+        (void)memcpy(Stub_NvMBlock[copy], Stub_NvMShadow, STUB_NVM_BLOCK_LEN / 2U);
+        Stub_NvMState[copy] = STUB_NVM_DEFECT;
     }
 
     /* the fault injections stay: they are meant for the start that follows */
     Stub_NvMJob = STUB_NVM_OP_NONE;
+    Stub_NvMPhase = 0U;
+    Stub_NvMLastRead = 0U;
     Stub_NvMResult = NVM_REQ_OK;
     (void)memset(Stub_NvMRequests, 0, sizeof(Stub_NvMRequests));
     Stub_NvMRefused = 0U;
@@ -1650,6 +1760,7 @@ void Stub_Reset(void)
     Stub_CsmMacLength = 16U;
     Stub_CsmLastJob = 0xFFFFFFFFU;
     Stub_CsmLastVerifyBits = 0U;
+    Stub_CsmNoVerifyResult = false;
 
     (void)memset(Stub_FeeData, 0xFF, sizeof(Stub_FeeData));
     Stub_FeeState[0] = MEMIF_BLOCK_INVALID;
@@ -1670,8 +1781,10 @@ void Stub_Reset(void)
     Stub_PduR_Clear();
 
     Stub_SmuHook = NULL;
-    Stub_NvMWritten = false;
+    (void)memset(Stub_NvMState, 0, sizeof(Stub_NvMState));
     (void)memset(Stub_NvMBlock, 0, sizeof(Stub_NvMBlock));
+    Stub_NvMRecover = true;
+    Stub_NvMRecoveries = 0U;
     Stub_NvMJobCycles = 2U;
     Stub_NvMTear = false;
     Stub_NvMStall = false;

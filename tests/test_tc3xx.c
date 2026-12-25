@@ -43,6 +43,12 @@ static const uint8_t KEY_COMCMD[16] =
     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F
 };
 
+/* key of the HSM for the copy of the history of the ECU reaction */
+static const uint8_t KEY_HISTORY[16] =
+{
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F
+};
+
 static const ApplicationType APP_OF[SHM_NUM_PARTITIONS] = { OsApp_Safety, OsApp_Ctrl, OsApp_Com };
 
 /* ------------------------------------------------------------------------- */
@@ -220,6 +226,8 @@ static void environment(void)
     Stub_Csm_SetJobKey(CsmConf_CsmJob_ShM_TorqueRequest_Verify, KEY_TORQUE);
     Stub_Csm_SetJobKey(CsmConf_CsmJob_ShM_ComCommand_Generate, KEY_COMCMD);
     Stub_Csm_SetJobKey(CsmConf_CsmJob_ShM_ComCommand_Verify, KEY_COMCMD);
+    Stub_Csm_SetJobKey(CsmConf_CsmJob_ShM_History_Generate, KEY_HISTORY);
+    Stub_Csm_SetJobKey(CsmConf_CsmJob_ShM_History_Verify, KEY_HISTORY);
     *Stub_Hw_Sfr(DLMU_ACCEN) = DLMU_ACCEN_VALUE;
     *Stub_Hw_Sfr(STM0_TIM4) = 1000U;
     fee_set(0U, 0U);
@@ -2826,17 +2834,56 @@ static ShM_Tc3xx_SafeStateRecordType *record(uint32_t copy)
     return &ShM_Tc3xx_SafeStateConfig.history->record[copy];
 }
 
-static uint32_t record_crc(const ShM_Tc3xx_SafeStateRecordType *r)
+static void record_bytes(const ShM_Tc3xx_SafeStateRecordType *r, uint8_t bytes[16])
 {
     const uint32_t words[4] = { r->magic, r->count, r->cause, r->status };
-    uint8_t bytes[16];
     uint32_t i;
 
     for (i = 0U; i < 16U; i++)
     {
         bytes[i] = (uint8_t)(words[i / 4U] >> (8U * (i % 4U)));
     }
+}
+
+static uint32_t record_crc(const ShM_Tc3xx_SafeStateRecordType *r)
+{
+    uint8_t bytes[16];
+
+    record_bytes(r, bytes);
     return ShM_Crc_Finish(ShM_Crc_Update(ShM_Crc_Start(), bytes, 16U));
+}
+
+/* The MAC the HSM gives a record, computed here without the Csm mock. */
+static void record_mac(const ShM_Tc3xx_SafeStateRecordType *r, const uint8_t *key, uint8_t mac[16])
+{
+    ShM_CmacCtxType ctx;
+    uint8_t bytes[16];
+
+    record_bytes(r, bytes);
+    ShM_Cmac_Start(&ctx, key);
+    ShM_Cmac_Update(&ctx, bytes, 16U);
+    ShM_Cmac_Finish(&ctx, mac);
+}
+
+/* A record as the monitor stores it: CRC and MAC fit. */
+static void nv_make(ShM_Tc3xx_SafeStateNvRecordType *n, uint32_t magic, uint32_t count,
+                    uint32_t why, uint32_t state)
+{
+    n->record.magic = magic;
+    n->record.count = count;
+    n->record.cause = why;
+    n->record.status = state;
+    n->record.crc = record_crc(&n->record);
+    record_mac(&n->record, KEY_HISTORY, n->mac);
+}
+
+static bool nv_record_is(const void *block, uint32_t count, uint32_t why, uint32_t state)
+{
+    const ShM_Tc3xx_SafeStateNvRecordType *n = (const ShM_Tc3xx_SafeStateNvRecordType *)block;
+    ShM_Tc3xx_SafeStateNvRecordType want;
+
+    nv_make(&want, HISTORY_MAGIC, count, why, state);
+    return (n != NULL) && (memcmp(n, &want, sizeof(want)) == 0);
 }
 
 static void record_set(uint32_t copy, uint32_t magic, uint32_t count, uint32_t why,
@@ -2917,24 +2964,18 @@ static uint32_t settle(void)
 }
 
 /* the block in the non-volatile memory holds a complete record with this content */
+/* what a read delivers is this record, with its CRC and the MAC of the HSM */
 static bool nv_is(uint32_t count, uint32_t why, uint32_t state)
 {
-    const ShM_Tc3xx_SafeStateRecordType *r = (const ShM_Tc3xx_SafeStateRecordType *)Stub_NvM_Block();
-
-    return (r != NULL) && (r->magic == HISTORY_MAGIC) && (r->crc == record_crc(r)) &&
-           (r->count == count) && (r->cause == why) && (r->status == state);
+    return nv_record_is(Stub_NvM_Block(), count, why, state);
 }
 
 static void nv_set(uint32_t magic, uint32_t count, uint32_t why, uint32_t state)
 {
-    ShM_Tc3xx_SafeStateRecordType r;
+    ShM_Tc3xx_SafeStateNvRecordType n;
 
-    r.magic = magic;
-    r.count = count;
-    r.cause = why;
-    r.status = state;
-    r.crc = record_crc(&r);
-    Stub_NvM_SetBlock(&r);
+    nv_make(&n, magic, count, why, state);
+    Stub_NvM_SetBlock(&n);
 }
 
 /* A partition asks for the safe state and the monitor reacts until the
@@ -3798,22 +3839,18 @@ static void test_history_nv_faults(void)
      * identification */
     for (word = 0U; word < 6U; word++)
     {
-        ShM_Tc3xx_SafeStateRecordType r;
+        ShM_Tc3xx_SafeStateNvRecordType r;
 
-        r.magic = HISTORY_MAGIC;
-        r.count = RESET_LIMIT;
-        r.cause = ctrl;
-        r.status = ST_REACTING;
-        r.crc = record_crc(&r);
+        nv_make(&r, HISTORY_MAGIC, RESET_LIMIT, ctrl, ST_REACTING);
 
         if (word < 5U)
         {
-            ((uint32_t *)&r)[word] ^= ((uint32_t)1U << ((word * 7U) + 3U));
+            ((uint32_t *)&r.record)[word] ^= ((uint32_t)1U << ((word * 7U) + 3U));
         }
         else
         {
-            r.magic ^= 0x00000100U;
-            r.crc = record_crc(&r);
+            /* CRC and MAC fit: only the identification is another one */
+            nv_make(&r, HISTORY_MAGIC ^ 0x00000100U, RESET_LIMIT, ctrl, ST_REACTING);
         }
 
         setup();
@@ -4004,8 +4041,7 @@ static void test_history_nv_faults(void)
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
 
     /* --- a reset in the middle of a write job --------------------------------- */
-    /* a memory stack that keeps the previous instance of the block: the older
-     * count after a loss of the supply ... */
+    /* before anything was written: the older count after a loss of the supply */
     setup();
     nv_set(HISTORY_MAGIC, 1U, safety, 0U);
     CHECK_EQ(power_cycle(), SHM_E_OK);
@@ -4015,25 +4051,24 @@ static void test_history_nv_faults(void)
     Stub_NvM_SetJobCycles(2U);
     CHECK_EQ(power_cycle(), SHM_E_OK);
     CHECK(history_is(1U, safety, 0U));
-    /* ... one that leaves a block that is half written: no history at all */
+    /* while one of the two NV blocks was written (TC-57): the same */
     Stub_NvM_SetJobCycles(100U);
     Stub_NvM_TearOnReset(true);
     run_into_reaction(SHM_PARTITION_CTRL);
     Stub_NvM_SetJobCycles(2U);
     CHECK_EQ(power_cycle(), SHM_E_OK);
-    CHECK(Stub_NvM_Block() != NULL);
-    CHECK(history_is(0U, 0U, 0U));
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK(history_is(1U, safety, 0U));
+    CHECK_EQ(nv_status(), 0U);
     /* with the supply present the RAM has it in both cases */
     Stub_NvM_SetJobCycles(100U);
     run_into_reaction(SHM_PARTITION_CTRL);
     Stub_NvM_SetJobCycles(2U);
     CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
     Stub_NvM_TearOnReset(false);
-    CHECK(history_is(1U, ctrl, 0U));
+    CHECK(history_is(2U, ctrl, 0U));
     CHECK((nv_status() & NV_PENDING) != 0U);
     (void)settle();
-    CHECK(nv_is(1U, ctrl, 0U));
+    CHECK(nv_is(2U, ctrl, 0U));
 
     /* --- no history in RAM to follow: nothing is written, and it is told ------- */
     setup();
@@ -4257,6 +4292,350 @@ static void test_diag_erase(void)
     CHECK_EQ(Stub_NvM_Refused(), 0U);
 }
 
+/* ========================================================================= */
+/* TC-56: the copy of the history carries a MAC of the HSM                   */
+/* ========================================================================= */
+#define NV_NOT_AUTHENTIC    SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC
+#define FORGED              Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_HistoryForged)
+
+static void test_history_mac(void)
+{
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    const uint32_t done = ST_REACTING | ST_ALARM | ST_RESET;
+    Dcm_NegativeResponseCodeType nrc = 0xEEU;
+    ShM_Tc3xx_SafeStateNvRecordType n;
+    ShM_Tc3xx_SafeStateNvRecordType other;
+    uint32_t variant;
+    uint32_t i;
+
+    /* --- what the monitor stores is signed by the HSM -------------------------- */
+    setup();
+    (void)settle();
+    /* nv_is() computes the MAC itself, with the key of the history */
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK(nv_record_is(Stub_NvM_Copy(0U), 0U, 0U, 0U));
+    CHECK(nv_record_is(Stub_NvM_Copy(1U), 0U, 0U, 0U));
+    CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Generate);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
+    /* a record of another content has another MAC */
+    nv_make(&n, HISTORY_MAGIC, 1U, ctrl, ST_REACTING | ST_ALARM);
+    nv_make(&other, HISTORY_MAGIC, 0U, 0U, 0U);
+    CHECK(memcmp(n.mac, other.mac, sizeof(n.mac)) != 0);
+    /* the next start verifies all 128 bits with the job of the start-up code */
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Verify);
+    CHECK_EQ(Stub_Csm_LastVerifyBits(), 128U);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK_EQ(nv_status() & (NV_NO_DATA | NV_NOT_AUTHENTIC), 0U);
+    monitor_cycle();
+    CHECK(found(1U, ctrl, ST_REACTING | ST_ALARM, false));
+    CHECK_EQ(FORGED, 0U);
+
+    /* --- a record this ECU did not write does not lock it ---------------------- */
+    /* complete and with the right CRC, and it says that the limit is reached */
+    for (variant = 0U; variant < 5U; variant++)
+    {
+        setup();
+        nv_make(&n, HISTORY_MAGIC, RESET_LIMIT, ctrl, done);
+
+        switch (variant)
+        {
+            case 0U:    /* no MAC */
+                (void)memset(n.mac, 0, sizeof(n.mac));
+                break;
+            case 1U:    /* the MAC of another key of the same HSM */
+                record_mac(&n.record, KEY_COMCMD, n.mac);
+                break;
+            case 2U:    /* one bit of the MAC, first byte */
+                n.mac[0] ^= 0x01U;
+                break;
+            case 3U:    /* one bit of the MAC, last byte */
+                n.mac[15] ^= 0x80U;
+                break;
+            default:    /* the MAC of a record this ECU did write */
+                nv_make(&other, HISTORY_MAGIC, 0U, 0U, 0U);
+                (void)memcpy(n.mac, other.mac, sizeof(n.mac));
+                break;
+        }
+
+        Stub_NvM_SetBlock(&n);
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK(history_is(0U, 0U, 0U));
+        CHECK_EQ(status(), 0U);
+        /* told apart from a record that is damaged or missing */
+        CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
+        CHECK_EQ(Stub_Dem_Total(), 0U);
+        monitor_cycle();
+        CHECK(found_nothing());
+        /* reported as a security event, once per start */
+        CHECK_EQ(FORGED, 1U);
+        (void)settle();
+        /* replaced by a record of this ECU; the finding stays for this start */
+        CHECK(nv_is(0U, 0U, 0U));
+        CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC);
+        for (i = 0U; i < 5U; i++)
+        {
+            monitor_cycle();
+        }
+        CHECK_EQ(FORGED, 1U);
+        CHECK_EQ(Stub_Dem_Total(), 0U);
+        /* only trusted code is told */
+        as(SHM_PARTITION_COM);
+        CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
+    }
+
+    /* --- a record of this ECU is taken, also the one that locks ---------------- */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, done);
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    CHECK_EQ(nv_status() & (NV_NO_DATA | NV_NOT_AUTHENTIC), 0U);
+    monitor_cycle();
+    CHECK(found(RESET_LIMIT, ctrl, done, true));
+    CHECK_EQ(FORGED, 0U);
+    (void)settle();
+
+    /* --- a forged record does not end a lock while the RAM has the history ----- */
+    nv_make(&n, HISTORY_MAGIC, 0U, 0U, 0U);
+    (void)memset(n.mac, 0x5A, sizeof(n.mac));
+    Stub_NvM_SetBlock(&n);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    CHECK(history_is(RESET_LIMIT, ctrl, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
+    (void)settle();
+    /* and is replaced by the record of the lock */
+    CHECK(nv_is(RESET_LIMIT, ctrl, 0U));
+    CHECK_EQ(FORGED, 1U);
+    /* After a loss of the supply it does, as a destroyed block does: this
+     * configuration does not fail closed (TC-58 does). It is reported. */
+    Stub_NvM_SetBlock(&n);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
+    monitor_cycle();
+    CHECK_EQ(FORGED, 1U);
+
+    /* --- the HSM cannot verify: no record is authentic, none is called forged -- */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_Csm_FailCall(1U, E_NOT_OK);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Verify);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    monitor_cycle();
+    CHECK_EQ(FORGED, 0U);
+    /* a Csm that reports success without a result: not authentic */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, done);
+    Stub_Csm_NoVerifyResult(true);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
+    /* a record with a damaged CRC is not handed to the HSM at all */
+    setup();
+    nv_make(&n, HISTORY_MAGIC, 1U, ctrl, 0U);
+    n.record.count = 2U;
+    Stub_NvM_SetBlock(&n);
+    i = Stub_Csm_CallCount();
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Csm_CallCount(), i);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+
+    /* --- the HSM does not sign: nothing is stored without MAC ------------------ */
+    setup();
+    (void)settle();
+    CHECK_EQ(NV_WRITES, 1U);
+    Stub_Csm_FailCall(1U, E_NOT_OK);
+    request_by(SHM_PARTITION_CTRL);
+    monitor_cycle();
+    /* the reaction did not wait for it */
+    CHECK_EQ(status() & (ST_REACTING | ST_ALARM), ST_REACTING | ST_ALARM);
+    CHECK_EQ(NV_WRITES, 1U);
+    CHECK_EQ(nv_work()->attempts, 1U);
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* tried again in the next cycle */
+    monitor_cycle();
+    CHECK_EQ(NV_WRITES, 2U);
+    monitor_cycle();
+    CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
+    monitor_cycle();
+    CHECK_EQ(nv_work()->attempts, 0U);
+    CHECK_EQ(NV_WRITES, 2U);
+
+    /* a MAC of another length is no MAC: three attempts, then it is reported,
+     * and the diagnostic routine does not claim that the history is erased */
+    setup();
+    nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(2U, ctrl, 0U));
+    Stub_Csm_SetMacLength(8U);
+    CHECK_EQ(erase(DCM_INITIAL, &nrc), DCM_E_PENDING);
+    CHECK(history_is(0U, 0U, 0U));
+    for (i = 0U; i < 10U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(NV_WRITES, 0U);
+    CHECK_EQ(nv_work()->attempts, 3U);
+    CHECK_EQ(nv_status(), NV_PENDING | NV_FAILED);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+    CHECK_EQ(erase(DCM_PENDING, &nrc), E_NOT_OK);
+    CHECK_EQ(nrc, DCM_E_GENERALPROGRAMMINGFAILURE);
+    /* the memory still holds the authentic record of before */
+    CHECK(nv_is(2U, ctrl, 0U));
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+    /* the next start stores what the RAM kept */
+    Stub_Csm_SetMacLength(16U);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    (void)settle();
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), 0U);
+}
+
+/* ========================================================================= */
+/* TC-57: the copy of the history is a redundant block of the NVRAM Manager  */
+/* ========================================================================= */
+static void test_history_redundant(void)
+{
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    const uint32_t safety = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_SAFETY, SHM_CHANNEL_NONE);
+    const uint32_t done = ST_REACTING | ST_ALARM | ST_RESET;
+    ShM_Tc3xx_SafeStateNvRecordType n;
+    uint32_t copy;
+
+    /* --- both NV blocks are written -------------------------------------------- */
+    setup();
+    (void)settle();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK(nv_record_is(Stub_NvM_Copy(0U), 1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK(nv_record_is(Stub_NvM_Copy(1U), 1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK_EQ(NV_WRITES, 2U);
+
+    /* --- one NV block is lost: the other one has the history ------------------- */
+    for (copy = 0U; copy < 2U; copy++)
+    {
+        setup();
+        nv_set(HISTORY_MAGIC, RESET_LIMIT - 1U, ctrl, done);
+        Stub_NvM_DamageCopy(copy);
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+        CHECK(history_is(RESET_LIMIT - 1U, ctrl, 0U));
+        CHECK_EQ(nv_status() & (NV_NO_DATA | NV_NOT_AUTHENTIC), 0U);
+        monitor_cycle();
+        CHECK(found(RESET_LIMIT - 1U, ctrl, done, false));
+        /* the NVRAM Manager restores the first one from the second */
+        CHECK_EQ(Stub_NvM_Recoveries(), (copy == 0U) ? 1U : 0U);
+        /* and the write of this start brings both up to date */
+        (void)settle();
+        CHECK(nv_record_is(Stub_NvM_Copy(0U), RESET_LIMIT - 1U, ctrl, 0U));
+        CHECK(nv_record_is(Stub_NvM_Copy(1U), RESET_LIMIT - 1U, ctrl, 0U));
+        CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
+        CHECK_EQ(Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_HistoryForged), 0U);
+        /* the lock is kept as well */
+        setup();
+        nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, done);
+        Stub_NvM_DamageCopy(copy);
+        CHECK_EQ(power_cycle(), SHM_E_FAULT);
+        CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    }
+
+    /* A NVRAM Manager that does not restore: this unit does not repair either
+     * while it has nothing to store. The lost redundancy is a matter of the
+     * NVRAM Manager (NVM_E_LOSS_OF_REDUNDANCY). */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_DamageCopy(0U);
+    Stub_NvM_Recover(false);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK_EQ(settle(), 1U);
+    CHECK_EQ(NV_WRITES, 0U);
+    CHECK(Stub_NvM_Copy(0U) == NULL);
+    /* the next record goes to the lost block first: a reset at that time
+     * leaves the good one as it is */
+    Stub_NvM_SetJobCycles(100U);
+    Stub_NvM_TearOnReset(true);
+    run_into_reaction(SHM_PARTITION_SAFETY);
+    Stub_NvM_SetJobCycles(2U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+    Stub_NvM_TearOnReset(false);
+    /* and a write that is not interrupted restores the redundancy */
+    run_into_reaction(SHM_PARTITION_SAFETY);
+    CHECK(nv_record_is(Stub_NvM_Copy(0U), 2U, safety, ST_REACTING | ST_ALARM));
+    CHECK(nv_record_is(Stub_NvM_Copy(1U), 2U, safety, ST_REACTING | ST_ALARM));
+
+    /* --- both NV blocks are lost: no history, as without the copy -------------- */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, done);
+    Stub_NvM_DamageCopy(0U);
+    Stub_NvM_DamageCopy(1U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    /* a fault of the memory, not a manipulation */
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    (void)settle();
+    CHECK(nv_record_is(Stub_NvM_Copy(0U), 0U, 0U, 0U));
+    CHECK(nv_record_is(Stub_NvM_Copy(1U), 0U, 0U, 0U));
+    CHECK_EQ(Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_HistoryForged), 0U);
+
+    /* --- the supply is lost while the record of a reaction is written ---------- */
+    /* during the first NV block: the other one still has the older count */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, safety, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    Stub_NvM_SetJobCycles(100U);
+    Stub_NvM_TearOnReset(true);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK(history_is(2U, ctrl, done));
+    Stub_NvM_SetJobCycles(2U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(Stub_NvM_Copy(1U) == NULL);
+    CHECK(history_is(1U, safety, 0U));
+    CHECK_EQ(nv_status(), 0U);
+    monitor_cycle();
+    CHECK(found_nothing());
+    /* during the second NV block: the first one has the new count already */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, safety, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    Stub_NvM_SetJobCycles(8U);
+    Stub_NvM_TearOnReset(true);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK(Stub_NvM_Pending());
+    CHECK(nv_record_is(Stub_NvM_Copy(1U), 2U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK(nv_record_is(Stub_NvM_Copy(0U), 1U, safety, 0U));
+    Stub_NvM_SetJobCycles(2U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    Stub_NvM_TearOnReset(false);
+    CHECK(history_is(2U, ctrl, 0U));
+    monitor_cycle();
+    CHECK(found(2U, ctrl, ST_REACTING | ST_ALARM, false));
+    (void)settle();
+    CHECK(nv_record_is(Stub_NvM_Copy(0U), 2U, ctrl, 0U));
+    CHECK(nv_record_is(Stub_NvM_Copy(1U), 2U, ctrl, 0U));
+    /* in no case was the block left without a complete record */
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+
+    /* --- the redundancy is against faults, not against manipulation ------------ */
+    /* A first NV block that was replaced together with the CRC of the NVRAM
+     * Manager is what the NVRAM Manager delivers; the authentic second one is
+     * not looked at. The MAC keeps the record from being used. */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    nv_make(&n, HISTORY_MAGIC, RESET_LIMIT, safety, done);
+    (void)memset(n.mac, 0, sizeof(n.mac));
+    Stub_NvM_SetCopy(0U, &n);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
+    CHECK_EQ(Stub_NvM_Recoveries(), 0U);
+}
+
 int main(void)
 {
     RUN("TC-24", "IR-001 IR-002", test_port_identity);
@@ -4287,6 +4666,8 @@ int main(void)
     RUN("TC-53", "IR-035 IR-036", test_history_nv);
     RUN("TC-54", "IR-035 IR-036 IR-037", test_history_nv_faults);
     RUN("TC-55", "IR-038", test_diag_erase);
+    RUN("TC-56", "IR-039", test_history_mac);
+    RUN("TC-57", "IR-041", test_history_redundant);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 
