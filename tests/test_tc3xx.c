@@ -3629,6 +3629,14 @@ static void test_reset_history_faults(void)
 #define NV_READ_POLLS       (20000U)            /* steps of the example    */
 #define NV_READ_RETRIES     (2U)                /* of the example          */
 #define NV_READ_ATTEMPTS    (1U + NV_READ_RETRIES)
+#define NV_RETRY_WAIT_MS    (10U)               /* of the example          */
+#define WAIT_TICKS          (NV_RETRY_WAIT_MS * STUB_GPT_TICKS_PER_MS)
+#define GPT_STEP            (250U)              /* of the timer model      */
+/* reads of the timer in one wait, and steps of the memory stack run
+ * meanwhile: the read that finds the time over runs none */
+#define WAIT_READS          (WAIT_TICKS / GPT_STEP)
+#define WAIT_POLLS          (WAIT_READS - 1U)
+#define WAIT_POLL_LIMIT     (NV_RETRY_WAIT_MS * 10000U) /* of the example callout */
 #define NV_RETRIED          SHM_TC3XX_SAFESTATE_NV_RETRIED
 #define READ_RETRY          Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryRead)
 #define NV_WRITE_CYCLES     (50U)               /* cycles of the example   */
@@ -3879,13 +3887,14 @@ static void test_history_nv_faults(void)
     }
 
     /* the request is not accepted, in any attempt: no step of the memory
-     * stack is run */
+     * stack is run for it */
     setup();
     nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
     Stub_NvM_RejectRequests(STUB_NVM_OP_READ, NV_READ_ATTEMPTS);
     CHECK(lost_start(power_cycle()));
     CHECK_EQ(Stub_NvM_Rejected(), NV_READ_ATTEMPTS);
-    CHECK_EQ(Stub_NvM_MainCount(), 0U);
+    /* none for a read; the wait before each repetition runs it (TC-64) */
+    CHECK_EQ(Stub_NvM_MainCount(), NV_READ_RETRIES * WAIT_POLLS);
     CHECK(lost_history());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
 
@@ -5136,6 +5145,229 @@ static void test_history_read_retry(void)
     CHECK_EQ(Stub_NvM_Refused(), 0U);
 }
 
+/* ========================================================================= */
+/* TC-64: the wait before the read of the copy is repeated                   */
+/* ========================================================================= */
+static void test_history_read_wait(void)
+{
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    ShM_Tc3xx_SafeStateNvRecordType n;
+    uint32_t failing;
+    uint32_t i;
+
+    CHECK_EQ(ShM_Tc3xx_SafeStateConfig.nvRetryWaitMs, NV_RETRY_WAIT_MS);
+    CHECK_EQ(ShM_Tc3xx_SafeStateConfig.nvReadRetries, NV_READ_RETRIES);
+
+    /* --- no repetition, no wait ------------------------------------------------ */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Gpt_Starts(), 0U);
+    CHECK_EQ(Stub_Gpt_Reads(), 0U);
+    CHECK_EQ(Stub_Gpt_Now(), 0U);
+
+    /* --- one wait of the configured time before each repetition, none after the
+     *     last attempt; the memory stack is run meanwhile -------------------------- */
+    for (failing = 1U; failing <= (NV_READ_ATTEMPTS + 1U); failing++)
+    {
+        const uint32_t waits = (failing < NV_READ_ATTEMPTS) ? failing : NV_READ_RETRIES;
+
+        setup();
+        nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+        Stub_NvM_RejectRequests(STUB_NVM_OP_READ, failing);
+        if (failing < NV_READ_ATTEMPTS)
+        {
+            CHECK_EQ(power_cycle(), SHM_E_OK);
+            CHECK(history_is(1U, ctrl, 0U));
+            /* the two steps of the read job that was accepted at last */
+            CHECK_EQ(Stub_NvM_MainCount(), (waits * WAIT_POLLS) + 2U);
+        }
+        else
+        {
+            CHECK(lost_start(power_cycle()));
+            CHECK_EQ(Stub_NvM_MainCount(), waits * WAIT_POLLS);
+        }
+        CHECK_EQ(Stub_Gpt_Starts(), waits);
+        CHECK_EQ(Stub_Gpt_Stops(), waits);
+        CHECK(!Stub_Gpt_Running());
+        CHECK_EQ(Stub_Gpt_LastTarget(), WAIT_TICKS);
+        CHECK_EQ(Stub_Gpt_Reads(), waits * WAIT_READS);
+        CHECK_EQ(Stub_Gpt_Now(), waits * WAIT_TICKS);
+    }
+    /* the same after a failed read job and after an error of the Csm */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    Stub_Csm_FailCalls(1U, E_NOT_OK);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Gpt_Starts(), 2U);
+    CHECK_EQ(Stub_Gpt_Now(), 2U * WAIT_TICKS);
+
+    /* --- what is not repeated is not waited for -------------------------------- */
+    setup();
+    nv_make(&n, HISTORY_MAGIC, 0U, 0U, 0U);
+    n.mac[0] ^= 0x01U;
+    Stub_NvM_SetBlock(&n);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_Gpt_Starts(), 0U);
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_Stall(true);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_Gpt_Starts(), 0U);
+    CHECK_EQ(Stub_NvM_MainCount(), NV_READ_POLLS);
+    Stub_NvM_Stall(false);
+
+    /* --- an HSM that needs time after the reset: ready within the waits of the
+     *     start, the copy is used; later, the start has no authentic copy --------- */
+    {
+        static const struct
+        {
+            uint32_t readyAt;       /* ticks after the reset */
+            uint32_t attempts;      /* 0: none delivers the record */
+        } cases[7] =
+        {
+            { 1U, 2U },
+            { WAIT_TICKS / 2U, 2U },
+            { WAIT_TICKS, 2U },
+            { WAIT_TICKS + 1U, 3U },
+            { 2U * WAIT_TICKS, 3U },
+            { (2U * WAIT_TICKS) + 1U, 0U },
+            { 5U * WAIT_TICKS, 0U }
+        };
+
+        for (i = 0U; i < 7U; i++)
+        {
+            const uint32_t attempts = (cases[i].attempts != 0U) ? cases[i].attempts
+                                                                : NV_READ_ATTEMPTS;
+            uint32_t calls;
+
+            setup();
+            nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
+            Stub_Csm_ReadyAt(cases[i].readyAt);
+            calls = Stub_Csm_CallCount();
+            if (cases[i].attempts != 0U)
+            {
+                CHECK_EQ(power_cycle(), SHM_E_OK);
+                CHECK(history_is(2U, ctrl, 0U));
+                CHECK_EQ(nv_status(), NV_RETRIED);
+            }
+            else
+            {
+                CHECK(lost_start(power_cycle()));
+                CHECK(lost_history());
+                CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
+            }
+            CHECK_EQ(Stub_Csm_CallCount(), calls + attempts);
+            CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), attempts);
+            CHECK_EQ(Stub_Gpt_Now(), (attempts - 1U) * WAIT_TICKS);
+            Stub_Csm_ReadyAt(0U);
+            monitor_cycle();
+            CHECK_EQ(FORGED, 0U);
+            CHECK_EQ(READ_RETRY, 1U);
+        }
+
+        /* --- a memory stack that accepts no read request yet: the same ---------- */
+        for (i = 0U; i < 7U; i++)
+        {
+            const uint32_t attempts = (cases[i].attempts != 0U) ? cases[i].attempts
+                                                                : NV_READ_ATTEMPTS;
+
+            setup();
+            nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+            Stub_NvM_ReadyAt(cases[i].readyAt);
+            if (cases[i].attempts != 0U)
+            {
+                /* the lock of the record, with its cause */
+                CHECK_EQ(power_cycle(), SHM_E_FAULT);
+                CHECK(history_is(RESET_LIMIT, ctrl, 0U));
+                CHECK_EQ(Stub_NvM_Rejected(), attempts - 1U);
+                CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+                CHECK_EQ(nv_status(), NV_RETRIED);
+            }
+            else
+            {
+                CHECK(lost_start(power_cycle()));
+                CHECK_EQ(Stub_NvM_Rejected(), NV_READ_ATTEMPTS);
+                CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 0U);
+                CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
+            }
+            CHECK_EQ(Stub_Gpt_Now(), (attempts - 1U) * WAIT_TICKS);
+            Stub_NvM_ReadyAt(0U);
+        }
+    }
+
+    /* --- a warm start waits in the same way; the time starts with the reset ---- */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_Csm_ReadyAt(WAIT_TICKS);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Gpt_Now(), WAIT_TICKS);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK_EQ(Stub_Gpt_Now(), WAIT_TICKS);
+    CHECK_EQ(Stub_Gpt_Starts(), 2U);
+    CHECK(history_is(1U, ctrl, 0U));
+    Stub_Csm_ReadyAt(0U);
+
+    /* --- the timer of the example: any step, and one that does not count ------- */
+    /* a step that does not divide the time, and one beyond it */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_Gpt_SetStep(3000U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Gpt_Reads(), 4U);
+    CHECK_EQ(Stub_Gpt_Now(), WAIT_TICKS);
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_Gpt_SetStep(0xFFFFFFFFU);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_Gpt_Reads(), 1U);
+    CHECK_EQ(Stub_Gpt_Now(), WAIT_TICKS);
+    /* the timer does not count: the wait ends with the limit of its loop, the
+     * timer is stopped and the start goes on */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_Gpt_Stuck(true);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK_EQ(Stub_Gpt_Reads(), WAIT_POLL_LIMIT + 1U);
+    CHECK_EQ(Stub_NvM_MainCount(), WAIT_POLL_LIMIT + 4U);
+    CHECK_EQ(Stub_Gpt_Now(), 0U);
+    CHECK_EQ(Stub_Gpt_Starts(), 1U);
+    CHECK_EQ(Stub_Gpt_Stops(), 1U);
+    CHECK(!Stub_Gpt_Running());
+    Stub_Gpt_Stuck(false);
+
+    /* the callout with the shortest and the longest time the unit hands over */
+    setup();
+    as_startup();
+    ShM_Tc3xx_Cbk_NvRetryWait(1U);
+    CHECK_EQ(Stub_Gpt_LastTarget(), STUB_GPT_TICKS_PER_MS);
+    CHECK_EQ(Stub_Gpt_Now(), STUB_GPT_TICKS_PER_MS);
+    CHECK_EQ(Stub_Gpt_Reads(), STUB_GPT_TICKS_PER_MS / GPT_STEP);
+    Stub_Gpt_SetStep(100000U);
+    ShM_Tc3xx_Cbk_NvRetryWait(SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT);
+    CHECK_EQ(Stub_Gpt_LastTarget(), SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT * STUB_GPT_TICKS_PER_MS);
+    CHECK_EQ(Stub_Gpt_Now(), (SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT + 1U) * STUB_GPT_TICKS_PER_MS);
+    CHECK_EQ(Stub_Gpt_Starts(), 2U);
+    CHECK_EQ(Stub_Gpt_Stops(), 2U);
+
+    /* --- no wait at run time: the monitor repeats a write in its next cycle ---- */
+    setup();
+    Stub_NvM_FailJobs(STUB_NVM_OP_WRITE, 2U, NVM_REQ_NOT_OK);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    (void)settle();
+    CHECK_EQ(Stub_Gpt_Starts(), 0U);
+    CHECK_EQ(Stub_Gpt_Reads(), 0U);
+
+    /* a channel is started once, stopped once, and never with a time of 0 */
+    CHECK_EQ(Stub_Gpt_Violations(), 0U);
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+}
+
 int main(void)
 {
     RUN("TC-24", "IR-001 IR-002", test_port_identity);
@@ -5170,6 +5402,7 @@ int main(void)
     RUN("TC-57", "IR-041", test_history_redundant);
     RUN("TC-61", "IR-038 IR-040", test_end_of_line);
     RUN("TC-62", "IR-042", test_history_read_retry);
+    RUN("TC-64", "IR-043", test_history_read_wait);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

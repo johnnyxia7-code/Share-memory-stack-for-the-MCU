@@ -515,6 +515,15 @@ static bool ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
         while (again && (repeated < cfg->nvReadRetries))
         {
             repeated++;
+
+            /* A memory stack or an HSM that is not ready yet gets time. No
+             * job of the block is pending here: a pending one is not
+             * repeated. */
+            if (cfg->nvRetryWaitMs != 0U)
+            {
+                ShM_Tc3xx_Cbk_NvRetryWait(cfg->nvRetryWaitMs);
+            }
+
             authentic = ShM_Tc3xx_SafeState_NvReadOnce(out, &again);
         }
 
@@ -717,7 +726,8 @@ ShM_ReturnType ShM_Tc3xx_SafeState_Init(void)
         result = SHM_E_ACCESS;
     }
     else if ((cfg->smuAlarm > SHM_TC3XX_SAFESTATE_MAX_ALARM)
-          || (cfg->nvReadRetries > SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES))
+          || (cfg->nvReadRetries > SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES)
+          || (cfg->nvRetryWaitMs > SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT))
     {
         result = SHM_E_CONFIG;
     }

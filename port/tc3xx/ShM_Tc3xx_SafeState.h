@@ -86,6 +86,8 @@
 
 /** Largest value of ShM_Tc3xx_SafeStateConfigType::nvReadRetries. */
 #define SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES  (7U)
+/** Largest value of ShM_Tc3xx_SafeStateConfigType::nvRetryWaitMs. */
+#define SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT (1000U)
 
 /** Length of the AES-128 CMAC of the copy in the non-volatile memory. */
 #define SHM_TC3XX_SAFESTATE_NV_MAC_LEN      (16U)
@@ -245,8 +247,15 @@ typedef struct
      *  holding no data (NVM_REQ_NV_INVALIDATED), and a record that was
      *  read and is damaged or not authentic. The start then takes at most
      *  (nvReadRetries + 1) times nvReadPolls calls of the callout and as
-     *  many jobs of the HSM. */
+     *  many jobs of the HSM, and nvReadRetries times nvRetryWaitMs. */
     uint32_t                                   nvReadRetries;
+    /** ShM_Tc3xx_SafeState_Init(): time in milliseconds that is waited
+     *  before each repetition of the read, for a memory stack or an HSM
+     *  that is not ready yet. The wait is done by the callout
+     *  ShM_Tc3xx_Cbk_NvRetryWait(). 0: no wait, the callout is not called.
+     *  At most SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT; a larger value is a
+     *  configuration error. */
+    uint32_t                                   nvRetryWaitMs;
     /** Monitor cycles a write job may take before it is reported as failed. */
     uint32_t                                   nvWriteCycles;
     /** Synchronous Csm jobs (AES-128 CMAC in the HSM) that generate and
@@ -297,6 +306,25 @@ bool ShM_Tc3xx_Cbk_WarmStart(void);
  * history is pending. Not called if no block is configured.
  */
 void ShM_Tc3xx_Cbk_NvMainFunction(void);
+
+/**
+ * @brief  Callout, provided by the integration: waits before the read of the
+ *         history is repeated.
+ *
+ * Called by ShM_Tc3xx_SafeState_Init() only, before the OS runs, in
+ * supervisor mode: once before each repetition of the read, i.e. at most
+ * ShM_Tc3xx_SafeStateConfigType::nvReadRetries times per start; not before
+ * the first attempt and not after the last one. Not called if nvRetryWaitMs
+ * is 0 or no block is configured. No job of the block is pending while it
+ * runs, so it may run the memory stack.
+ *
+ * The callout shall return after that time also if its time base does not
+ * run: the time of the start-up is bounded by it.
+ *
+ * @param  milliseconds  ShM_Tc3xx_SafeStateConfigType::nvRetryWaitMs, 1 ...
+ *                       SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT
+ */
+void ShM_Tc3xx_Cbk_NvRetryWait(uint32_t milliseconds);
 
 /**
  * @brief  Reads the history, withdraws every request and arms the monitor,

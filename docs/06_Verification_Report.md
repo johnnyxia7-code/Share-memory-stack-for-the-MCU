@@ -28,9 +28,9 @@ None of these tools is qualified according to ISO 26262-8 clause 11.
 | `test_shm` | TC-01 … TC-21, TC-41: requirement based, interface, boundary and fault injection tests, 5113 checks | all passed (GCC release, Clang release, GCC with sanitizers) |
 | `test_badcfg` | TC-22: start-up with a configuration that violates a rule, 36 checks | passed |
 | `test_limits` | TC-37: the stack at the upper limits of its configuration (16 partitions, 64 channels, 8 readers, 4000 byte payload, queue of 1024 slots, authenticated), 4426 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
-| `test_tc3xx` | TC-24 … TC-34, TC-38 … TC-40, TC-42 … TC-57, TC-61, TC-62: TC3xx port including the read-back of the memory protection registers, the safe state reaction, the MPU trap test, the ProtectionHook handler, the ECU reaction (SMU alarm, watchdog) with its history over a reset, the limit of the reset loop, the copy of the history in non-volatile memory with its MAC and its redundant block, and the diagnostic routine that erases it, freshness value manager, PduR adapter and their interaction with the stack, against mocks; the first start of an ECU with the erase routine as the step at the end of line; the repetition of the read of the copy at the start; the example configuration as delivered (a start without an authentic copy of the history is locked, the read is repeated twice); 2159 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
-| `test_tc3xx_failopen` | the same test cases with the example built with `SHM_TC3XX_NV_FAIL_CLOSED=(false)`: a start without an authentic copy of the history has no history. The expected results that depend on the option are selected in the test from the configuration; 2137 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
-| `test_tc3xx_altcfg1` … `test_tc3xx_altcfg6` | TC-35, TC-36, TC-58 … TC-60, TC-63: the port with other port configurations (no read isolation, optional items absent, trusted partition, partition that cannot be verified, trap test without read access, without target and with a probe task the port does not know, no safe state event, ECU reaction with partitions that are stored only or not supervised, without direct fault signalling command, without reset, without reset limit and healing, without NvM block and with one that has no time for its jobs, with an alarm number that does not exist, and with the rule that a start without an authentic copy of the history is locked: with a reset limit, without one, and without NvM block; the read of the copy without repetition, with the largest number of repetitions and with one more than allowed); 324 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
+| `test_tc3xx` | TC-24 … TC-34, TC-38 … TC-40, TC-42 … TC-57, TC-61, TC-62, TC-64: TC3xx port including the read-back of the memory protection registers, the safe state reaction, the MPU trap test, the ProtectionHook handler, the ECU reaction (SMU alarm, watchdog) with its history over a reset, the limit of the reset loop, the copy of the history in non-volatile memory with its MAC and its redundant block, and the diagnostic routine that erases it, freshness value manager, PduR adapter and their interaction with the stack, against mocks; the first start of an ECU with the erase routine as the step at the end of line; the repetition of the read of the copy at the start and the wait before it; the example configuration as delivered (a start without an authentic copy of the history is locked, the read is repeated twice, each time after 10 ms); 2363 checks | all passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
+| `test_tc3xx_failopen` | the same test cases with the example built with `SHM_TC3XX_NV_FAIL_CLOSED=(false)`: a start without an authentic copy of the history has no history. The expected results that depend on the option are selected in the test from the configuration; 2341 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
+| `test_tc3xx_altcfg1` … `test_tc3xx_altcfg8` | TC-35, TC-36, TC-58 … TC-60, TC-63, TC-65, TC-66: the port with other port configurations (no read isolation, optional items absent, trusted partition, partition that cannot be verified, trap test without read access, without target and with a probe task the port does not know, no safe state event, ECU reaction with partitions that are stored only or not supervised, without direct fault signalling command, without reset, without reset limit and healing, without NvM block and with one that has no time for its jobs, with an alarm number that does not exist, and with the rule that a start without an authentic copy of the history is locked: with a reset limit, without one, and without NvM block; the read of the copy without repetition, with the largest number of repetitions and with one more than allowed; the wait before a repetition unused, at its maximum, above it, and switched off); 370 checks | passed (GCC release, Clang release, GCC with sanitizers, GCC `-m32`) |
 | `test_stress` | TC-23: 7 threads acting as partitions; 400 000 state writes read by two readers, 200 000 queue messages, 20 000 authenticated queue messages; every payload is self-checking | passed in all runs (more than 40 runs), no event raised |
 
 How to reproduce:
@@ -121,6 +121,10 @@ ctest --test-dir build --output-on-failure
 | faults that must not be repeated: block reported empty, record with wrong CRC, record with wrong MAC (also after a failed attempt), Csm success without result, read job stalled, NVRAM Manager without answer | TC-54, TC-56, TC-62 | one read request (none without answer), at most one verify job for the record; start without authentic copy |
 | read job that reports success and delivers no data, with an authentic record left in the image from before; the same in a repetition | TC-62 | the image is cleared before every attempt: start without authentic copy |
 | read of the copy without repetition (one failure decides), with 7 repetitions (7 failing jobs, then the record), with 8 configured | TC-58, TC-59, TC-63 | one request; 8 requests and the record used; `SHM_E_CONFIG` before anything is read or armed |
+| HSM (Csm) not ready, or NVRAM Manager accepting no read request, until 1 tick, 5 ms, 10 ms, 10 ms + 1 tick, 20 ms, 20 ms + 1 tick, 50 ms after the reset, with the example (2 repetitions, 10 ms wait) | TC-64 | ready within the waits: the record is used, also a lock record; later: start without authentic copy after exactly 20 ms of waiting |
+| the same components not ready for 1 tick, with repetitions and no wait | TC-66 | start without authentic copy: all attempts at once; the timer is not used |
+| timer of the wait: step that does not divide the time, step beyond it, timer that does not count | TC-64 | exactly the configured time; one reading; wait ended by the limit of its loop, timer stopped, start goes on |
+| wait configured without repetition, at its maximum (1000 ms, 7 times), above it (1001 ms) | TC-58, TC-59, TC-65 | never used; 7 waits of that length; `SHM_E_CONFIG` before anything is read or waited for |
 | Csm fails at the generation, or delivers a MAC of 8 bytes | TC-56 | nothing is written without MAC; alarm not delayed; three attempts, then reported; the erase routine answers generalProgrammingFailure and the previous record stays |
 | fail-closed configuration (the example, and a configuration of its own): block unwritten, erased, both NV blocks damaged, record with wrong MAC in both or in the first NV block, read failing, not accepted or stalled, no answer from the NVRAM Manager, Csm failing or without result, damaged record; RAM and copy lost together | TC-52 … TC-54, TC-56 … TC-58, TC-61 | that start is locked with a cause of its own, no reset requested, the lock stored as a signed record; only the erase routine and a reset end it |
 | fail-closed configuration: copy lost while the RAM has the history; no reset limit; no NvM block | TC-54, TC-58, TC-59, TC-60 | not locked |
@@ -165,7 +169,7 @@ confirmation measures of the test case catalog checklist (ISO 26262, IEEE 1012):
 largely and 1 partially compliant, none not compliant. It is not an independent review. It covers
 revision 1.0 of the catalog (TC-01 … TC-37); TC-38 … TC-40 of revision 1.1, TC-41 … TC-45 of
 revision 1.2, TC-46 … TC-49 of revision 1.3, TC-50 … TC-52 of revision 1.4, TC-53 … TC-55 of revision 1.5, TC-56 … TC-60 of
-revision 1.6, TC-61 of revision 1.7 and TC-62, TC-63 of revision 1.8 were added afterwards and are not reviewed. Revision 1.8 also changed TC-54 and TC-56 … TC-59: the faults of the read last through all attempts of the start, and the
+revision 1.6, TC-61 of revision 1.7, TC-62, TC-63 of revision 1.8 and TC-64 … TC-66 of revision 1.9 were added afterwards and are not reviewed. Revision 1.9 changed TC-58 and TC-59 for the wait. Revision 1.8 also changed TC-54 and TC-56 … TC-59: the faults of the read last through all attempts of the start, and the
 repetition is switched off in TC-58 and at its maximum in TC-59. Revision 1.7 also changed the
 precondition of TC-24 … TC-57 (an ECU with a stored history record) and gives two expected results where the
 fail-closed option decides.
@@ -265,7 +269,8 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | IR-039 | TC-56 |  |
 | IR-040 | TC-58, TC-59, TC-60, TC-61 |  |
 | IR-041 | TC-57 |  |
-| IR-042 | TC-58, TC-59, TC-62, TC-63 |  |
+| IR-042 | TC-58, TC-59, TC-62, TC-63, TC-66 |  |
+| IR-043 | TC-58, TC-59, TC-64, TC-65, TC-66 |  |
 
 | Test case | Function | Requirements |
 |---|---|---|
@@ -326,12 +331,15 @@ Generated by `tools/trace.py`; the tool fails if the specification and the test 
 | TC-55 | `test_diag_erase` | IR-038 |
 | TC-56 | `test_history_mac` | IR-039 |
 | TC-57 | `test_history_redundant` | IR-041 |
-| TC-58 | `test_fail_closed` | IR-040, IR-042 |
-| TC-59 | `test_fail_closed_no_limit` | IR-040, IR-042 |
+| TC-58 | `test_fail_closed` | IR-040, IR-042, IR-043 |
+| TC-59 | `test_fail_closed_no_limit` | IR-040, IR-042, IR-043 |
 | TC-60 | `test_fail_closed_no_block` | IR-040 |
 | TC-61 | `test_end_of_line` | IR-038, IR-040 |
 | TC-62 | `test_history_read_retry` | IR-042 |
 | TC-63 | `test_read_retries_out_of_range` | IR-042 |
+| TC-64 | `test_history_read_wait` | IR-043 |
+| TC-65 | `test_retry_wait_out_of_range` | IR-043 |
+| TC-66 | `test_read_retry_without_wait` | IR-042, IR-043 |
 
 ## 4 Structural coverage (ISO 26262-6 Table 9)
 
@@ -352,12 +360,12 @@ Rationale for the code that is not covered (2 statements, 2 branches):
 | `ShM_Proto_Verify` | `if ((ret == SHM_E_OK) && (flow != SHM_FLOW_EXPECTED)) ret = SHM_E_FAULT;` | Logical program-flow check (SM-06). It can only fire if a verification step was skipped by a hardware fault or a glitch. Not reachable by a functional test. To be verified on the target by fault injection with a debugger (skip of a step), see chapter 6. |
 | `ShM_Prv_Accept` | `else if (ret == SHM_E_FAULT) ShM_Prv_EnterFault(...)` | Reaction to the case above. |
 
-Port and adapters, tests `test_tc3xx`, `test_tc3xx_failopen` and `test_tc3xx_altcfg1` … `test_tc3xx_altcfg6`:
+Port and adapters, tests `test_tc3xx`, `test_tc3xx_failopen` and `test_tc3xx_altcfg1` … `test_tc3xx_altcfg8`:
 
 | Unit | Statement coverage | Branch coverage |
 |---|---|---|
 | `port/tc3xx/ShM_Port_Tc3xx.c` | 403 / 403 = 100 % | 354 / 354 = 100 % |
-| `port/tc3xx/ShM_Tc3xx_SafeState.c` | 415 / 415 = 100 % | 280 / 280 = 100 % |
+| `port/tc3xx/ShM_Tc3xx_SafeState.c` | 418 / 418 = 100 % | 284 / 284 = 100 % |
 | `port/tc3xx/ShM_Tc3xx_Diag.c` | 27 / 27 = 100 % | 18 / 18 = 100 % |
 | `bsw/ShM_FvM.c`, `bsw/ShM_PduR.c` | 179 / 179 = 100 % | 110 / 110 = 100 % |
 
@@ -399,14 +407,14 @@ be measured with the qualified tool chain of the project.
 | | Back-to-back comparison | not applicable (no model) |
 | 8 – test case derivation | Analysis of requirements, equivalence classes, boundary values, error guessing | done |
 | 9 – structural coverage | Statement, branch | done with rationale; MC/DC open |
-| 10 – integration verification | Tests in the target environment, with the real OS, MPU and HSM | open. The port for AURIX TC3xx and AUTOSAR is tested on a PC against mocks only (TC-24 … TC-36, TC-38 … TC-40, TC-42 … TC-63); it was not compiled for TriCore. The MPU trap test ran against a simulated trap only, the ECU reaction against a model of the SMU command interface and of the Watchdog Manager only, its history over a simulated reset only, and the copy in non-volatile memory and the erase routine against a model of a redundant block of the NVRAM Manager, a software CMAC in place of the HSM, and with direct calls in place of the Dcm: whether the RAM sections keep their content over a real reset, how the real memory stack behaves at the start and when a write is interrupted, and whether the two Csm jobs of the HSM work before the OS runs, is not tested. Open items: [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), chapter 10 |
+| 10 – integration verification | Tests in the target environment, with the real OS, MPU and HSM | open. The port for AURIX TC3xx and AUTOSAR is tested on a PC against mocks only (TC-24 … TC-36, TC-38 … TC-40, TC-42 … TC-66); it was not compiled for TriCore. The MPU trap test ran against a simulated trap only, the ECU reaction against a model of the SMU command interface and of the Watchdog Manager only, its history over a simulated reset only, and the copy in non-volatile memory and the erase routine against a model of a redundant block of the NVRAM Manager, a software CMAC in place of the HSM, and with direct calls in place of the Dcm: whether the RAM sections keep their content over a real reset, how the real memory stack behaves at the start and when a write is interrupted, and whether the two Csm jobs of the HSM work before the OS runs, is not tested. Open items: [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), chapter 10 |
 
 ### 6.2 ISO/SAE 21434
 
 | Activity | Status |
 |---|---|
 | Component level threat analysis, cybersecurity requirements, controls | done (04) – assumptions to be confirmed in the item TARA |
-| Verification that the requirements are implemented | done on host (TC-07, TC-12, TC-13, TC-15, TC-16, TC-18, TC-19; for the TC3xx integration TC-24, TC-26, TC-28, TC-30, TC-31, TC-34, and TC-55, TC-56, TC-58, TC-61, TC-62 for the history of the ECU reaction) |
+| Verification that the requirements are implemented | done on host (TC-07, TC-12, TC-13, TC-15, TC-16, TC-18, TC-19; for the TC3xx integration TC-24, TC-26, TC-28, TC-30, TC-31, TC-34, and TC-55, TC-56, TC-58, TC-61, TC-62, TC-64 for the history of the ECU reaction) |
 | Functional testing of security controls on the target (MPU traps, HSM key policy) | open. The trap test of the port (TC-43 … TC-45) is the means for the MPU part; it ran on a PC against a simulated trap only |
 | Vulnerability scanning, fuzzing of shared memory content, penetration test | open – the single-bit and index tests are a small, structured subset |
 | Fault injection (glitch) evaluation of the verification path | open |

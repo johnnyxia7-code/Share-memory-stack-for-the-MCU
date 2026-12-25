@@ -209,6 +209,11 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
  * decision locks the ECU until a workshop visit, and one refused request or
  * one failed job shall not be enough for it. */
 #define SHM_TC3XX_NV_READ_RETRIES       (2U)
+/* Before each repetition the start-up waits 10 ms (ShM_Tc3xx_Cbk_NvRetryWait
+ * in ShM_Tc3xx_Cbk.c): a memory stack or an HSM that is not ready at the
+ * first request gets 20 ms in all. To be set from what the real ones need
+ * after a reset, against the start-up budget. */
+#define SHM_TC3XX_NV_RETRY_WAIT_MS      (10U)
 #define SHM_TC3XX_NV_WRITE_CYCLES       (50U)
 
 /* The copy is a redundant NvM block and carries an AES-128 CMAC of the HSM.
@@ -260,6 +265,7 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .nv                = &ShM_Tc3xx_SafeStateNv,
     .nvReadPolls       = SHM_TC3XX_NV_READ_POLLS,
     .nvReadRetries     = SHM_TC3XX_NV_READ_RETRIES,
+    .nvRetryWaitMs     = SHM_TC3XX_NV_RETRY_WAIT_MS,
     .nvWriteCycles     = SHM_TC3XX_NV_WRITE_CYCLES,
     .nvMacGenerateJob  = CsmConf_CsmJob_ShM_History_Generate,
     .nvMacVerifyJob    = CsmConf_CsmJob_ShM_History_Verify,

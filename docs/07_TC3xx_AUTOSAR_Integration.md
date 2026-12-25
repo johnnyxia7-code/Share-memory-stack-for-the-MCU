@@ -659,7 +659,7 @@ the MAC verified.
 
 **Repetition of the read.** A fault of the memory stack or of the HSM that may be gone at the
 next request does not decide the start at once: the read, and with it the verification, is
-repeated up to `nvReadRetries` times, without a wait in between.
+repeated up to `nvReadRetries` times, each time after a wait of `nvRetryWaitMs` milliseconds.
 
 | What the attempt ended with | Repeated |
 |---|---|
@@ -676,7 +676,26 @@ The attempts are shared by all causes of one start. The first attempt that deliv
 authentic record ends the read, and the start uses that record exactly as without a fault: its
 count, its cause, its lock. If no attempt does, the start has no authentic copy and what follows
 below applies, as it did before with the first failure. The worst case of the start-up is
-(`nvReadRetries` + 1) × (`nvReadPolls` runs of the callout + one verify job of the HSM).
+(`nvReadRetries` + 1) × (`nvReadPolls` runs of the callout + one verify job of the HSM) +
+`nvReadRetries` × `nvRetryWaitMs`.
+
+**Wait before a repetition.** A memory stack or an HSM that is not ready at the first request
+needs time, not a second request at once. Before each repetition the unit calls the callout
+`ShM_Tc3xx_Cbk_NvRetryWait(nvRetryWaitMs)`: not before the first attempt, not after the last
+one, and not at all if `nvRetryWaitMs` is 0. The unit has no time base of its own before the OS
+runs, so the wait itself is the callout of the integration. No job of the block is pending
+while it runs (a pending job is never repeated), so the callout may run the memory stack.
+`nvRetryWaitMs` is limited to `SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT` (1000 ms); a larger value
+is a configuration error like too many repetitions.
+
+The example (`ShM_Tc3xx_Cbk.c`) waits with a one-shot channel of the GPT driver that it polls,
+because neither an interrupt nor the OS runs yet: `Gpt_StartTimer` with the time in ticks,
+`Gpt_GetTimeElapsed` until the time is over, `Gpt_StopTimer`. Between two readings of the timer
+it runs `ShM_Tc3xx_Cbk_NvMainFunction`, so that an NVRAM Manager that was busy gets its steps.
+The loop also ends after `SHM_CBK_WAIT_POLLS_PER_MS` passes per millisecond, so that a timer
+that does not count cannot hold the start-up; the start then goes on with the next attempt as
+if the time were over. The example waits 10 ms before each of its two repetitions: an HSM or a
+memory stack that is ready within 20 ms after the first request does not cost the copy.
 
 A start that needed a repetition tells it with the status bit `NV_RETRIED`, whatever the result:
 a memory stack or an HSM that needs a second request at the start is a finding, also when the
@@ -715,11 +734,11 @@ is availability, and it is paid in four cases that have nothing to do with an at
 
 The repetition keeps a fault that is gone at the next request from becoming a lock that lasts:
 with the two repetitions of the example a read job, a read request or a verify job may fail
-twice in one start. It does not help against a fault that lasts longer than the attempts take.
-The attempts follow each other without a wait, so a memory stack or an HSM that needs time
-after the reset is not covered: both have to be ready before `ShM_Integration_InitPreOs`
-(AoU-T25, AoU-T28), or the project waits for them in front of that call. A read job that does
-not end is not repeated either. A project for which the remaining cases are too hard sets the
+twice in one start. With the wait before each repetition a memory stack or an HSM that needs
+time after the reset is covered as far as the waits reach: `nvReadRetries` × `nvRetryWaitMs`,
+20 ms in the example. It does not help against a fault that lasts longer than that; both
+should be ready before `ShM_Integration_InitPreOs` (AoU-T25, AoU-T28), and the wait is the
+margin, not the plan. A read job that does not end is not repeated either. A project for which the remaining cases are too hard sets the
 option to `false`. With `false` the ECU stays available
 after a fault of the data flash, the MAC still keeps a forged record from locking the ECU and
 tells a manipulation from a fault, and whoever can destroy the block ends a lock. Which of the
@@ -759,11 +778,14 @@ security event `ShM_HistoryForged`, once per start, from the 10 ms task of the b
   workshop erase.
 - An HSM that cannot verify, or a NVRAM Manager that cannot read, in every attempt of one cold
   start has the same effect as a lost block at that start: with `nvFailClosed` a lock that lasts
-  until the erase routine has run. The repetition has no wait and does not cover a read job that
-  does not end.
-- The repetition multiplies the worst case of the start-up time by 1 + `nvReadRetries`. It is
-  reached only if every attempt runs into `nvReadPolls`, which the first one ends; with failing
-  jobs it is the time of the failing jobs.
+  until the erase routine has run. The repetition does not cover a read job that does not end,
+  and its waits cover `nvReadRetries` × `nvRetryWaitMs` and no more.
+- The repetition adds to the start-up time of a start with a fault: the failing jobs again, and
+  `nvRetryWaitMs` before each repetition (20 ms in all in the example, 7 s with both items at
+  their limits). A start without a fault is not delayed.
+- The wait is as good as the callout of the integration: a callout that returns at once gives
+  no wait, one that does not return holds the start-up until the watchdog acts. The limit of
+  the loop in the example has to be set on the target (AoU-T29).
 - Code that runs in supervisor mode on the host cores can use the generate job and is not held
   back by the MAC. The MAC is a protection against access to the data flash from outside the
   trusted code.
@@ -776,6 +798,7 @@ security event `ShM_HistoryForged`, once per start, from the 10 ms task of the b
 | `nv` | work data and image, in the privileged section (initialised or not) | `ShM_Tc3xx_SafeStateNv` |
 | `nvReadPolls` | runs of the memory stack the start-up waits for the read, per attempt | 20000 |
 | `nvReadRetries` | repetitions of the read and the verification at the start after a fault that may pass; 0 … 7 | 2 (`SHM_TC3XX_NV_READ_RETRIES`) |
+| `nvRetryWaitMs` | wait before each repetition, handed to `ShM_Tc3xx_Cbk_NvRetryWait`; 0 … 1000 ms, 0: no wait and no call | 10 (`SHM_TC3XX_NV_RETRY_WAIT_MS`) |
 | `nvWriteCycles` | cycles of the monitor after which a pending write is reported | 50 (500 ms) |
 | `nvMacGenerateJob`, `nvMacVerifyJob` | synchronous Csm jobs, AES-128 CMAC, same key | `CsmConf_CsmJob_ShM_History_Generate`, `_Verify` |
 | `nvFailClosed` | a start that needs the copy and finds no authentic one is locked | `true` (`SHM_TC3XX_NV_FAIL_CLOSED`, can be set by the build) |
@@ -800,6 +823,12 @@ security event `ShM_HistoryForged`, once per start, from the 10 ms task of the b
   read ran into `nvReadPolls`.
 - `ShM_Tc3xx_Cbk_NvMainFunction`: the main functions of NvM, Fee and the flash driver, as far as
   they are not run by interrupts before the OS is started.
+- `ShM_Tc3xx_Cbk_NvRetryWait`, if `nvRetryWaitMs` is not 0: a wait of the given time that works
+  before the OS runs and returns also if its time base does not count. For the callout of the
+  example: `Gpt_Init` before `ShM_Integration_InitPreOs`, a one-shot GPT channel without
+  notification that nothing else uses, its tick rate in `SHM_CBK_WAIT_TICKS_PER_MS`, and
+  `SHM_CBK_WAIT_POLLS_PER_MS` above the number of passes the loop reaches in one millisecond on
+  the target (AoU-T29).
 - `resetDelay` longer than one MAC generation and one write of the block, where the count shall
   be in the memory before the reset. It is not a safety argument: the RAM carries the count over
   the warm reset.
@@ -807,8 +836,9 @@ security event `ShM_HistoryForged`, once per start, from the 10 ms task of the b
   security event in the example). `ShM_HistoryRead` is set and never reset by the example: it
   tells that the memory stack or the HSM needed a second request at a start, also when the start
   went well.
-- `nvReadRetries` chosen against the start-up budget: each attempt can take `nvReadPolls` runs of
-  the callout and one verify job.
+- `nvReadRetries` and `nvRetryWaitMs` chosen against the start-up budget and against the time the
+  real memory stack and HSM need after a reset: each attempt can take `nvReadPolls` runs of the
+  callout and one verify job, each repetition the wait in addition.
 - With `nvFailClosed`, as in the example: the erase routine of 3.10 and a reset at the end of
   line, and after an exchange or reprogramming of the data flash content. Until then the ECU
   starts locked. The routine works in the locked start (TC-55, TC-61).
@@ -1037,11 +1067,13 @@ CPU0, supervisor mode, before the other cores run
     driver initialisation ... Fls_17_Dmu_Init, Fee_Init, NvM_Init
     driver initialisation ... Crypto driver, CryIf_Init, Csm_Init, HSM ready
     driver initialisation ... Smu (RUN state, alarm reactions), Wdg, WdgM_Init
+    driver initialisation ... Gpt_Init (channel of the wait before a repeated read)
     ShM_Integration_InitPreOs()
       ShM_Tc3xx_SafeState_Init() reads the copy of the history from the NVRAM Manager
                                  (single block read, bounded), has its MAC verified by
                                  the HSM (one synchronous job), repeats both up to
                                  nvReadRetries times after a fault that may pass,
+                                 each time after ShM_Tc3xx_Cbk_NvRetryWait(),
                                  reads the history in RAM, withdraws requests, arms
                                  the monitor;
                                  reset limit reached, or no authentic copy where one is
@@ -1114,10 +1146,11 @@ They refine the assumptions of the [safety and security manual](05_Safety_and_Se
 | AoU-T22 | The request objects are in the private sections of their partitions, the state of the monitor is in the privileged section, and `ecuReaction` is set for every partition with safety functions and for every partition whose memory protection the others depend on. | AoU-03, AoU-14 |
 | AoU-T23 | The actuators stay in their safe state from a reset until `ShM_Integration_InitPreOs` has returned, also in a start that turns out to be locked. In a locked start the applications do not run their safety functions, and the watchdog is served. `healCycles` is longer than the time a persisting cause needs to be detected again. | AoU-14 |
 | AoU-T24 | The history lies in a section that no non-trusted OS-Application can write, the request objects in the private sections of their partitions, and the start-up code initialises neither after a warm reset. `ShM_Tc3xx_Cbk_WarmStart` returns `true` exactly for the resets after which that RAM is retained, for every reset reason of the MCU driver in use; the reset status is cleared only after `ShM_Integration_InitPreOs`. `ShM_Tc3xx_SafeState_ClearHistory` is reachable for authorised callers only. | AoU-03, AoU-14 |
-| AoU-T25 | If `nvBlock` is configured: the NvM block has 36 bytes, the management type `NVM_BLOCK_REDUNDANT` with a CRC of the NVRAM Manager, no permanent RAM block and immediate priority, and is used by `ShM_Tc3xx_SafeState.c` only. The NVRAM Manager handles the redundant block as its specification says: it reads the second NV block if the first is not in order, and writes the two one after the other, the one that was not read first. The Dem event of the NVRAM Manager for a lost redundancy is configured and handled. NvM, Fee and the flash driver are initialised before `ShM_Integration_InitPreOs`, allow a single block read at that point and have no other job pending then. `ShM_Tc3xx_Cbk_NvMainFunction` runs what the read needs. The repetition of the read (`nvReadRetries`) has no wait and does not replace this: it covers a job or a request that fails, not a memory stack that is not ready yet. The work data `nv` lies in a section that no non-trusted OS-Application can write. | AoU-03, AoU-17 |
+| AoU-T25 | If `nvBlock` is configured: the NvM block has 36 bytes, the management type `NVM_BLOCK_REDUNDANT` with a CRC of the NVRAM Manager, no permanent RAM block and immediate priority, and is used by `ShM_Tc3xx_SafeState.c` only. The NVRAM Manager handles the redundant block as its specification says: it reads the second NV block if the first is not in order, and writes the two one after the other, the one that was not read first. The Dem event of the NVRAM Manager for a lost redundancy is configured and handled. NvM, Fee and the flash driver are initialised before `ShM_Integration_InitPreOs`, allow a single block read at that point and have no other job pending then. `ShM_Tc3xx_Cbk_NvMainFunction` runs what the read needs. The repetition of the read (`nvReadRetries`) with its wait (`nvRetryWaitMs`) is a margin for this, not a replacement: it covers a job or a request that fails and a memory stack that is ready within the configured waits. The work data `nv` lies in a section that no non-trusted OS-Application can write. | AoU-03, AoU-17 |
 | AoU-T26 | The data flash endurance covers the writes of the block, each to both NV blocks: two per reaction (the reaction and the start after it), one per healing and one per erase. Write access to the data flash through the programming and debug interfaces is locked in the field (AoU-T08); the NVRAM Manager, Fee and the flash driver do not run in a partition that the reset limit shall hold back. | AoU-12, AoU-17 |
 | AoU-T27 | `ShM_Tc3xx_Diag_EraseHistory_Start` is called by the Dcm in a trusted context, only in a session and with a security level or authentication that the ECU reserves for the workshop; the Dcm limits the number of pending responses. After a positive response the tester resets the ECU. The cause of the lock is repaired before the history is erased. | AoU-12, AoU-14 |
-| AoU-T28 | If `nvBlock` is configured: `nvMacGenerateJob` and `nvMacVerifyJob` are synchronous AES-128 CMAC jobs executed by the HSM, with a key that is used for nothing else, is individual per ECU and never leaves the HSM. No non-trusted OS-Application can use the generate job. Csm, CryIf, the crypto driver and the HSM are ready before `ShM_Integration_InitPreOs` and answer in bounded time without the OS; the repetition of the verification does not wait for an HSM that is still starting. The HSM computes and compares the MAC correctly. With `nvFailClosed` the erase routine is run and the ECU reset at the end of line, after an exchange of the data flash content and after an update from a version that stored the record without MAC. | AoU-12, AoU-17 |
+| AoU-T28 | If `nvBlock` is configured: `nvMacGenerateJob` and `nvMacVerifyJob` are synchronous AES-128 CMAC jobs executed by the HSM, with a key that is used for nothing else, is individual per ECU and never leaves the HSM. No non-trusted OS-Application can use the generate job. Csm, CryIf, the crypto driver and the HSM are ready before `ShM_Integration_InitPreOs` and answer in bounded time without the OS; the repetition of the verification waits `nvRetryWaitMs` each time and no longer for an HSM that is still starting. The HSM computes and compares the MAC correctly. With `nvFailClosed` the erase routine is run and the ECU reset at the end of line, after an exchange of the data flash content and after an update from a version that stored the record without MAC. | AoU-12, AoU-17 |
+| AoU-T29 | If `nvRetryWaitMs` is not 0: `ShM_Tc3xx_Cbk_NvRetryWait` waits the time it is given, works before the OS runs and without interrupts, and returns in bounded time also if its time base does not count. For the callout of the example: the GPT driver is initialised before `ShM_Integration_InitPreOs`, the channel `ShM_StartupWait` is a one-shot channel without notification that nothing else uses, `SHM_CBK_WAIT_TICKS_PER_MS` is its tick rate, and `SHM_CBK_WAIT_POLLS_PER_MS` is larger than the number of passes of the wait loop the target reaches in one millisecond. The watchdog covers a callout that does not return. | AoU-17 |
 
 Residual security risk (threat T17 of the cybersecurity concept): an attacker who can rewrite the
 data flash can set the trip counter back. To replay messages recorded in an earlier trip the same
@@ -1171,11 +1204,11 @@ Residual security risk of the copy and of the erase routine (threats T22 … T24
 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
-- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-63 against mocks of Os, Csm, Fee, NvM,
+- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-66 against mocks of Os, Csm, Fee, NvM, Gpt,
   PduR, Dem, IdsM, WdgM, Mcu and a simulation of PSW, DSYNC, the memory protection registers, the
-  command interface of the SMU, other registers and address segments: 4620 checks, all pass. The
-  test cases of the example run twice, with the example as delivered (`nvFailClosed`, 2159
-  checks) and built without the option (2137 checks).
+  command interface of the SMU, other registers and address segments: 5074 checks, all pass. The
+  test cases of the example run twice, with the example as delivered (`nvFailClosed`, 2363
+  checks) and built without the option (2341 checks).
 - The SMU and the Watchdog Manager are simulated: the model of the SMU takes the two commands,
   sets the alarm bit and the status as the register description says, and can refuse them; the
   model of the Watchdog Manager counts checkpoints and reset requests. No real alarm was raised
@@ -1190,8 +1223,14 @@ Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)
   a read delivers the first NV block that is in order and can restore the first from the second,
   a reset drops a pending job and, on request of the test, leaves the NV block it was writing
   damaged. On request of the test a read job, a read request or a call of the Csm fails a given
-  number of times and then works; whether a real memory stack or HSM recovers at the next
-  request without a wait was not tested. The CRC of the NVRAM Manager is modelled as a flag per NV block, not computed. What
+  number of times and then works, or the Csm and the read requests of the NVRAM Manager fail
+  until a given time was waited; whether and when a real memory stack or HSM recovers was not
+  tested.
+- The timer is a model of one one-shot GPT channel written from the R22-11 specification of
+  the GPT driver: time passes by a fixed step with every call of `Gpt_GetTimeElapsed` while
+  the channel runs, the channel stays at its target time, and the model can be told not to
+  count. No real time was measured: the tests show that the wait is requested where and as
+  long as configured, not how long the loop of the example takes on a target. The CRC of the NVRAM Manager is modelled as a flag per NV block, not computed. What
   the tests show is therefore the behaviour of this unit if the NVRAM Manager behaves as
   specified; the redundancy itself is not verified here.
 - The HSM is the Csm mock with a software AES-CMAC and one key for the two jobs of the history.
@@ -1227,7 +1266,14 @@ Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)
   read left there). Because the read was restructured for the repetition, 8 of the 61 mutants no
   longer fitted the code; they were rewritten as 11: 10 detected, one changes nothing (the
   result of the read preset to "authentic" where no block is configured and the result is not
-  used). The other 53 were repeated and detected.
+  used). The other 53 were repeated and detected. The wait before a repetition was
+  checked with 29 mutants in the unit, in the callout of the example and in the example
+  configuration (where and how often the callout is called, the time handed over, the
+  configuration check, target time, start and stop of the timer, end and limit of the loop, the
+  run of the memory stack): 28 were detected at once, 5 of them only by the other
+  configurations, and the last one after it was rewritten because it did not compile. Two of
+  them (the loop of the wait without its limit, and with a limit that is not counted) are
+  detected by the test with the timer that does not count, which then does not end.
 - 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_Tc3xx_SafeState.c`,
   `ShM_Tc3xx_Diag.c`, `ShM_FvM.c` and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
@@ -1252,7 +1298,8 @@ Open:
 | Copy of the history with the real NVRAM Manager, Fee and flash driver: a single block read before `NvM_ReadAll` and before the OS runs, the main functions the read needs (`ShM_Tc3xx_Cbk_NvMainFunction`), its duration in the start-up budget, immediate priority of the block, the result codes for a block that was never written, and coexistence with `ShM_FvM_Init`, which uses Fee directly afterwards | tested against a model only; vendor implementations differ in what is allowed before `NvM_ReadAll`. A read that does not work costs availability of the limit, not the reaction: the count is then 0 at every cold start and the status tells it (AoU-T25) |
 | Redundant block with the real NVRAM Manager and Fee: that the block CRC is configured, which NV block is written first, what a read delivers after the supply was lost during each of the two writes, and whether and when the redundancy is restored | decides whether an interrupted write loses one reaction or the whole count (AoU-T25); tested against a model only, to be tested with supply interruption on the target |
 | MAC of the copy with the real Csm, crypto driver and HSM: the two jobs synchronous and usable before the OS runs, their duration in the start-up budget and in the task of the monitor, the key policy (generate job not usable by non-trusted OS-Applications, key individual per ECU), result and length conventions of `Csm_MacGenerate` / `Csm_MacVerify` in single-call mode | tested against a software CMAC in the mock; a verify job that does not work costs the count at every cold start (or locks every cold start, with `nvFailClosed`), a generate job that does not work is reported as `NV_FAILED` (AoU-T28) |
-| The decision on `nvFailClosed`: the example sets it. Open with it: the erase routine as a step at the end of line and after a repair or update of the data flash, with a Dcm that is usable in a locked start; and the number of repetitions of the read (`nvReadRetries`, 2 in the example) against the start-up time and against how long the real memory stack and HSM can fail after a reset. The repetition has no wait and was tested against models only | project specific |
+| The decision on `nvFailClosed`: the example sets it. Open with it: the erase routine as a step at the end of line and after a repair or update of the data flash, with a Dcm that is usable in a locked start; and the number of repetitions of the read and the wait before each (`nvReadRetries`, `nvRetryWaitMs`; 2 and 10 ms in the example) against the start-up time and against how long the real memory stack and HSM can fail after a reset. Tested against models only | project specific |
+| Wait before a repeated read on the target: `Gpt_Init` and a polled one-shot channel before the OS runs, the tick rate of the channel, the limit of the loop of the example (`SHM_CBK_WAIT_POLLS_PER_MS`) against the passes per millisecond the target reaches, the measured duration | tested against a model of the GPT driver only; a limit that is too small shortens the wait without a report (AoU-T29) |
 | Protection against an older authentic record that is written back (T24) | not implemented; needs a monotonic counter or secure storage of the HSM |
 | Erase routine with the real Dcm: signature of the start operation as generated for the routine, context in which the Dcm calls it, session and security level, limit of pending responses, behaviour on `DCM_CANCEL` | the routine was called directly by the test; the Dcm types in the stub header are written from the R22-11 specification of the Dcm (AoU-T27) |
 | Write time of the block against `resetDelay`, and the number of writes against the endurance of the data flash | timing and wear are not measured |

@@ -12,6 +12,10 @@
  *
  * Example warm start callout: tells the ECU reaction whether the RAM with its
  * history kept its content since the previous run.
+ *
+ * Example callouts for the read of the history copy before the OS runs: one
+ * step of the memory stack, and the wait before the read is repeated, timed
+ * with a channel of the GPT driver.
  */
 #include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_SafeState.h"
@@ -21,6 +25,7 @@
 #include "Fee.h"
 #include "Fls_17_Dmu.h"
 #include "Mcu.h"
+#include "Gpt.h"
 #include "IdsM.h"
 
 /* ------------------------------------------------------------------------- */
@@ -59,6 +64,39 @@ void ShM_Tc3xx_Cbk_NvMainFunction(void)
     NvM_MainFunction();
     Fee_MainFunction();
     Fls_17_Dmu_MainFunction();
+}
+
+/* Ticks per millisecond of the GPT channel ShM_StartupWait (1 MHz). */
+#define SHM_CBK_WAIT_TICKS_PER_MS   (1000U)
+/* Upper limit for the passes of the wait loop per millisecond: ends the wait
+ * if the timer does not run. To be set above what the target reaches in one
+ * millisecond; a smaller value shortens the wait. */
+#define SHM_CBK_WAIT_POLLS_PER_MS   (10000U)
+
+/* The wait before the read of the history is repeated: a one-shot timer of
+ * the GPT driver, polled, because no interrupt and no OS runs yet. The
+ * channel is used by nothing else and has no notification; Gpt_Init() was
+ * called. The memory stack is run meanwhile: no job of the block is pending,
+ * and an NVRAM Manager that was busy gets its steps. The products cannot
+ * overflow: the ECU reaction passes at most
+ * SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT milliseconds. */
+void ShM_Tc3xx_Cbk_NvRetryWait(uint32_t milliseconds)
+{
+    const Gpt_ValueType target = (Gpt_ValueType)(milliseconds * SHM_CBK_WAIT_TICKS_PER_MS);
+    const uint32_t limit = milliseconds * SHM_CBK_WAIT_POLLS_PER_MS;
+    uint32_t polls = 0U;
+
+    Gpt_StartTimer(GptConf_GptChannelConfiguration_ShM_StartupWait, target);
+
+    /* an expired one-shot channel returns its target time [SWS_Gpt_00299] */
+    while ((Gpt_GetTimeElapsed(GptConf_GptChannelConfiguration_ShM_StartupWait) < target)
+        && (polls < limit))
+    {
+        ShM_Tc3xx_Cbk_NvMainFunction();
+        polls++;
+    }
+
+    Gpt_StopTimer(GptConf_GptChannelConfiguration_ShM_StartupWait);
 }
 
 /* The diagnostic routine erased the history, and with it a lock: on record

@@ -548,6 +548,8 @@ static uint32_t Stub_CsmCalls;
 static uint32_t Stub_CsmFailNth;
 static Std_ReturnType Stub_CsmFailResult;
 static uint32_t Stub_CsmFailRun;
+static uint32_t Stub_CsmReadyAt;
+static uint32_t Stub_NvMReadyAt;
 static Std_ReturnType Stub_CsmFailRunResult;
 static uint32 Stub_CsmMacLength;
 static uint32 Stub_CsmLastJob;
@@ -564,6 +566,16 @@ void Stub_Csm_FailCall(uint32_t nth, Std_ReturnType result)
 {
     Stub_CsmFailNth = nth;
     Stub_CsmFailResult = result;
+}
+
+void Stub_Csm_ReadyAt(uint32_t ticks)
+{
+    Stub_CsmReadyAt = ticks;
+}
+
+void Stub_NvM_ReadyAt(uint32_t ticks)
+{
+    Stub_NvMReadyAt = ticks;
 }
 
 void Stub_Csm_FailCalls(uint32_t count, Std_ReturnType result)
@@ -605,6 +617,12 @@ static Std_ReturnType Stub_Csm_Process(uint32 jobId, Crypto_OperationModeType mo
 
     Stub_CsmCalls++;
     Stub_CsmLastJob = jobId;
+
+    if (Stub_Gpt_Now() < Stub_CsmReadyAt)
+    {
+        /* the HSM has not started yet */
+        return E_NOT_OK;
+    }
 
     if (Stub_CsmFailRun != 0U)
     {
@@ -1495,6 +1513,11 @@ static bool Stub_NvM_Accept(NvM_BlockIdType block, Stub_NvM_OpType op)
     {
         Stub_NvMRefused++;
     }
+    else if ((op == STUB_NVM_OP_READ) && (Stub_Gpt_Now() < Stub_NvMReadyAt))
+    {
+        /* the memory stack is still busy with its own start-up */
+        Stub_NvMRejected++;
+    }
     else if (Stub_NvMRejectCount[op] > 0U)
     {
         Stub_NvMRejectCount[op]--;
@@ -1692,6 +1715,130 @@ void Stub_NvM_Reset(void)
     Stub_NvMMainCount = 0U;
 }
 
+/* --- Gpt ------------------------------------------------------------------ */
+static bool Stub_GptRunning;
+static bool Stub_GptStuck;
+static Gpt_ValueType Stub_GptTarget;
+static Gpt_ValueType Stub_GptElapsed;
+static Gpt_ValueType Stub_GptStep = 250U;
+static uint32_t Stub_GptNow;
+static uint32_t Stub_GptStarts;
+static uint32_t Stub_GptStops;
+static uint32_t Stub_GptReads;
+static uint32_t Stub_GptViolations;
+
+void Gpt_StartTimer(Gpt_ChannelType Channel, Gpt_ValueType Value)
+{
+    /* a running channel is not started again [SWS_Gpt_00084]; the target
+     * time is not 0 [SWS_Gpt_00218] */
+    if ((Channel != GptConf_GptChannelConfiguration_ShM_StartupWait) || Stub_GptRunning
+     || (Value == 0U))
+    {
+        Stub_GptViolations++;
+    }
+    else
+    {
+        Stub_GptRunning = true;
+        Stub_GptTarget = Value;
+        Stub_GptElapsed = 0U;
+        Stub_GptStarts++;
+    }
+}
+
+void Gpt_StopTimer(Gpt_ChannelType Channel)
+{
+    if ((Channel != GptConf_GptChannelConfiguration_ShM_StartupWait) || (!Stub_GptRunning))
+    {
+        Stub_GptViolations++;
+    }
+    else
+    {
+        Stub_GptRunning = false;
+        Stub_GptStops++;
+    }
+}
+
+Gpt_ValueType Gpt_GetTimeElapsed(Gpt_ChannelType Channel)
+{
+    Stub_GptReads++;
+
+    if (Channel != GptConf_GptChannelConfiguration_ShM_StartupWait)
+    {
+        Stub_GptViolations++;
+    }
+    else if (Stub_GptRunning && (!Stub_GptStuck) && (Stub_GptElapsed < Stub_GptTarget))
+    {
+        /* one-shot: the channel stops at its target time [SWS_Gpt_00185] and
+         * returns it from then on [SWS_Gpt_00299] */
+        const Gpt_ValueType left = Stub_GptTarget - Stub_GptElapsed;
+        const Gpt_ValueType step = (Stub_GptStep < left) ? Stub_GptStep : left;
+
+        Stub_GptElapsed += step;
+        Stub_GptNow += step;
+    }
+    else
+    {
+        /* stopped, expired or not counting: the value stays [SWS_Gpt_00297] */
+    }
+
+    return Stub_GptElapsed;
+}
+
+void Stub_Gpt_SetStep(Gpt_ValueType ticks)
+{
+    Stub_GptStep = ticks;
+}
+
+void Stub_Gpt_Stuck(bool stuck)
+{
+    Stub_GptStuck = stuck;
+}
+
+uint32_t Stub_Gpt_Now(void)
+{
+    return Stub_GptNow;
+}
+
+uint32_t Stub_Gpt_Starts(void)
+{
+    return Stub_GptStarts;
+}
+
+uint32_t Stub_Gpt_Stops(void)
+{
+    return Stub_GptStops;
+}
+
+uint32_t Stub_Gpt_Reads(void)
+{
+    return Stub_GptReads;
+}
+
+Gpt_ValueType Stub_Gpt_LastTarget(void)
+{
+    return Stub_GptTarget;
+}
+
+bool Stub_Gpt_Running(void)
+{
+    return Stub_GptRunning;
+}
+
+uint32_t Stub_Gpt_Violations(void)
+{
+    return Stub_GptViolations;
+}
+
+/* What a reset does to the timer: Gpt_Init() leaves the channel stopped. The
+ * counters of the test are kept. */
+static void Stub_Gpt_OnReset(void)
+{
+    Stub_GptRunning = false;
+    Stub_GptTarget = 0U;
+    Stub_GptElapsed = 0U;
+    Stub_GptNow = 0U;
+}
+
 static Mcu_ResetType Stub_McuReason = MCU_POWER_ON_RESET;
 
 Mcu_ResetType Mcu_GetResetReason(void)
@@ -1734,6 +1881,7 @@ void Stub_Mcu_Reset(Mcu_ResetType reason)
     (void)memset(Stub_IdsMContext, 0, sizeof(Stub_IdsMContext));
 
     Stub_NvM_Reset();
+    Stub_Gpt_OnReset();
 }
 
 void Stub_Reset(void)
@@ -1782,6 +1930,15 @@ void Stub_Reset(void)
     Stub_CsmFailNth = 0U;
     Stub_CsmFailResult = E_NOT_OK;
     Stub_CsmFailRun = 0U;
+    Stub_CsmReadyAt = 0U;
+    Stub_NvMReadyAt = 0U;
+    Stub_Gpt_OnReset();
+    Stub_GptStuck = false;
+    Stub_GptStep = 250U;
+    Stub_GptStarts = 0U;
+    Stub_GptStops = 0U;
+    Stub_GptReads = 0U;
+    Stub_GptViolations = 0U;
     Stub_CsmFailRunResult = E_NOT_OK;
     Stub_CsmMacLength = 16U;
     Stub_CsmLastJob = 0xFFFFFFFFU;

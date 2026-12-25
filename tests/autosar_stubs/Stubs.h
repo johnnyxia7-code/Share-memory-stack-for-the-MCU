@@ -16,6 +16,7 @@
 #include "Dem.h"
 #include "WdgM.h"
 #include "Mcu.h"
+#include "Gpt.h"
 #include "NvM.h"
 #include "IdsM.h"
 
@@ -213,11 +214,35 @@ uint32_t Stub_Smu_IllegalWrites(void);
 /** Called at every alarm command, before the model evaluates it. */
 void Stub_Smu_OnAlarm(void (*hook)(void));
 
+/* --- Gpt: one one-shot channel, polled --------------------------------------
+ * Time passes only while the channel runs and is asked for its elapsed time:
+ * each call of Gpt_GetTimeElapsed() takes the step set here. Stub_Gpt_Now()
+ * is the time waited since the last reset, in ticks. */
+#define STUB_GPT_TICKS_PER_MS   (1000U)
+/** Ticks per call of Gpt_GetTimeElapsed(); 250 after Stub_Reset(). */
+void Stub_Gpt_SetStep(Gpt_ValueType ticks);
+/** The timer does not count. */
+void Stub_Gpt_Stuck(bool stuck);
+uint32_t Stub_Gpt_Now(void);
+uint32_t Stub_Gpt_Starts(void);
+uint32_t Stub_Gpt_Stops(void);
+uint32_t Stub_Gpt_Reads(void);
+Gpt_ValueType Stub_Gpt_LastTarget(void);
+bool Stub_Gpt_Running(void);
+/** Start of a running channel, stop of one that does not run, a target of 0,
+ *  another channel. */
+uint32_t Stub_Gpt_Violations(void);
+/** The Csm returns E_NOT_OK, and the NVRAM Manager accepts no read request,
+ *  until that much time was waited since the reset. Kept by Stub_Mcu_Reset().
+ *  0: ready at once. */
+void Stub_Csm_ReadyAt(uint32_t ticks);
+void Stub_NvM_ReadyAt(uint32_t ticks);
+
 /* --- Mcu, reset ----------------------------------------------------------- */
 void Stub_Mcu_SetResetReason(Mcu_ResetType reason);
 /** What a reset does to the models: the SMU is back in the RUN state without
  *  alarm, the Watchdog Manager, Dem and IdsM start again, a job of the NVRAM
- *  Manager is lost, the core is in supervisor mode outside every
+ *  Manager is lost, the timer of the GPT driver is stopped and its time is 0, the core is in supervisor mode outside every
  *  OS-Application. Everything else, the content of the non-volatile memory
  *  and the RAM of the software under test included, is left as it is. */
 void Stub_Mcu_Reset(Mcu_ResetType reason);

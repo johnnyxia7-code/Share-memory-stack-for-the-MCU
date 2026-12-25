@@ -68,7 +68,7 @@ level safety and security analyses have to show why it is not needed.
    the host and is not suitable for a target. For AURIX TC3xx with AUTOSAR Classic use
    `port/tc3xx/` and `bsw/` and follow
    [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), which adds the assumptions
-   AoU-T01 … AoU-T28.
+   AoU-T01 … AoU-T29.
 5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels and, on TC3xx
    with a copy of the history in non-volatile memory, the key of that copy.
 6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
@@ -79,8 +79,10 @@ level safety and security analyses have to show why it is not needed.
    reaction, the supervised entities of the Watchdog Manager, the task of the monitor; the reset
    limit, the redundant NvM block and the two Csm jobs for the copy of the history, the decision
    what a start without an authentic copy does (`nvFailClosed`, chapter 3.9), how often the read
-   of the copy is repeated at the start (`nvReadRetries`, against the start-up time), and the
-   diagnostic routine that erases the history (chapter 3.10).
+   of the copy is repeated at the start and how long is waited before each repetition
+   (`nvReadRetries`, `nvRetryWaitMs`, against the start-up time; the callout
+   `ShM_Tc3xx_Cbk_NvRetryWait` and its timer), and the diagnostic routine that erases the history
+   (chapter 3.10).
 9. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
    stack measurements, the complete test suite of `tests/` compiled for the target, and the
    concurrency stress test on real cores.
@@ -176,11 +178,13 @@ partitions in `SHM_STATE_UNINIT`.
   fault or attacker releases a lock instead.
 - The read of the copy and the verification of its MAC are repeated within the start after a
   fault that may pass (`nvReadRetries`, two repetitions in the example, at most 7): a read
-  request that is not accepted, a read job that fails, an error of the Csm. There is no wait
-  between the attempts, and nothing is repeated after a read job that does not end, a damaged
-  record or the answer "not authentic". A memory stack or an HSM that is not ready when
-  `ShM_Integration_InitPreOs` is called is therefore not covered. The repetition multiplies the
-  worst case of the start-up time by 1 + `nvReadRetries`.
+  request that is not accepted, a read job that fails, an error of the Csm. Nothing is repeated
+  after a read job that does not end, a damaged record or the answer "not authentic".
+- Before each repetition the start-up waits (`nvRetryWaitMs`, 10 ms in the example, at most
+  1000 ms). The wait is a callout of the integration; the one of the example polls a GPT timer
+  and gives up after a limited number of passes if the timer does not count. A memory stack or
+  an HSM that needs longer than `nvReadRetries` × `nvRetryWaitMs` after the first request is not
+  covered. A start with a fault takes that much longer; a start without a fault is not delayed.
 - An HSM that cannot verify the MAC in any attempt of a start has the effect of a lost copy at
   that start.
 - The erase routine relies on the access control of the Dcm. It does not check session, security

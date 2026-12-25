@@ -135,8 +135,11 @@ add_test(NAME tc3xx_autosar_port_fail_open COMMAND test_tc3xx_failopen)
 # the port with other configurations: no read isolation, optional items
 # absent (variant 1), a partition that cannot be verified (variant 2), a start
 # without an authentic copy of the history is locked (variant 3), the same
-# without reset limit (variant 4), the same without NvM block (variant 5)
-foreach(variant IN ITEMS 1 2 3 4 5 6)
+# without reset limit (variant 4), the same without NvM block (variant 5),
+# the read of the history copy with too many repetitions (variant 6), with
+# too long a wait before them (variant 7), with repetitions and no wait
+# (variant 8)
+foreach(variant IN ITEMS 1 2 3 4 5 6 7 8)
     add_executable(test_tc3xx_altcfg${variant} tests/test_tc3xx_altcfg.c
         tests/tc3xx_mpu_model.c
         $<TARGET_OBJECTS:shm_autosar>
@@ -152,3 +155,5 @@ target_compile_definitions(test_tc3xx_altcfg3 PRIVATE ALTCFG_FAILCLOSED)
 target_compile_definitions(test_tc3xx_altcfg4 PRIVATE ALTCFG_FAILCLOSED ALTCFG_NO_LIMIT)
 target_compile_definitions(test_tc3xx_altcfg5 PRIVATE ALTCFG_FAILCLOSED ALTCFG_NO_NV)
 target_compile_definitions(test_tc3xx_altcfg6 PRIVATE ALTCFG_FAILCLOSED ALTCFG_BAD_RETRIES)
+target_compile_definitions(test_tc3xx_altcfg7 PRIVATE ALTCFG_FAILCLOSED ALTCFG_BAD_WAIT)
+target_compile_definitions(test_tc3xx_altcfg8 PRIVATE ALTCFG_FAILCLOSED ALTCFG_NO_WAIT)

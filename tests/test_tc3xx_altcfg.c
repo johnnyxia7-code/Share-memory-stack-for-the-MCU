@@ -18,8 +18,14 @@
  * Variant 6 (ALTCFG_FAILCLOSED and ALTCFG_BAD_RETRIES): as variant 3, but
  *   with more repetitions of the read at the start than the unit allows.
  *
- * The read of the copy at the start is not repeated in variant 3 and
- * repeated as often as allowed in variant 4.
+ * Variant 7 (ALTCFG_FAILCLOSED and ALTCFG_BAD_WAIT): as variant 3, but with
+ *   a longer wait before the repetition of the read than the unit allows.
+ * Variant 8 (ALTCFG_FAILCLOSED and ALTCFG_NO_WAIT): as variant 3, but with
+ *   two repetitions of the read and no wait before them.
+ *
+ * The read of the copy at the start is not repeated in variant 3, which
+ * configures a wait all the same, and repeated as often as allowed, each
+ * time after the longest wait allowed, in variant 4.
  */
 #include <string.h>
 #include "ShM.h"
@@ -163,10 +169,20 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .nvReadPolls = FC_READ_POLLS,
 #if defined(ALTCFG_BAD_RETRIES)
     .nvReadRetries = SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES + 1U,
+    .nvRetryWaitMs = 0U,
+#elif defined(ALTCFG_BAD_WAIT)
+    .nvReadRetries = 1U,
+    .nvRetryWaitMs = SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT + 1U,
+#elif defined(ALTCFG_NO_WAIT)
+    .nvReadRetries = 2U,
+    .nvRetryWaitMs = 0U,
 #elif defined(ALTCFG_NO_LIMIT)
     .nvReadRetries = SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES,
+    .nvRetryWaitMs = SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT,
 #else
+    /* a wait that is never used: nothing is repeated */
     .nvReadRetries = 0U,
+    .nvRetryWaitMs = 5U,
 #endif
     .nvWriteCycles = 50U,
     .nvMacGenerateJob = CsmConf_CsmJob_ShM_History_Generate,
@@ -414,17 +430,18 @@ static Std_ReturnType erase(Dcm_OpStatusType op)
     return ShM_Tc3xx_Diag_EraseHistory_Start(op, &nrc);
 }
 
-#if defined(ALTCFG_BAD_RETRIES)
+#if defined(ALTCFG_BAD_RETRIES) || defined(ALTCFG_BAD_WAIT)
 /* ========================================================================= */
 /* TC-63: more repetitions of the read than the unit allows                  */
+/* TC-65: a longer wait before a repetition than the unit allows             */
 /* ========================================================================= */
-static void test_read_retries_out_of_range(void)
+static void read_config_out_of_range(void)
 {
     ShM_Tc3xx_SafeStateHistoryInfoType info;
 
-    /* The number bounds the time of the start-up: a value above the limit is
-     * a configuration error, found before anything is read, verified or
-     * armed. */
+    /* Both numbers bound the time of the start-up: a value above its limit is
+     * a configuration error, found before anything is read, verified, waited
+     * for or armed. */
     fresh();
     nv_set(1U, 0x00000077U, 0U);
     history_set(2U, 0x00000055U, 0U);
@@ -448,6 +465,66 @@ static void test_read_retries_out_of_range(void)
     monitor_cycles(1U);
     CHECK(Stub_WdgM_Resets() >= 1U);
     CHECK(nv_is(1U, 0x00000077U, 0U));
+    /* and nothing was waited for */
+    CHECK_EQ(Stub_Gpt_Starts() + Stub_Gpt_Reads(), 0U);
+}
+
+#if defined(ALTCFG_BAD_RETRIES)
+static void test_read_retries_out_of_range(void)
+{
+    CHECK_EQ(ShM_Tc3xx_SafeStateConfig.nvReadRetries, SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES + 1U);
+    CHECK_EQ(ShM_Tc3xx_SafeStateConfig.nvRetryWaitMs, 0U);
+    read_config_out_of_range();
+}
+#else
+static void test_retry_wait_out_of_range(void)
+{
+    CHECK(ShM_Tc3xx_SafeStateConfig.nvReadRetries <= SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES);
+    CHECK_EQ(ShM_Tc3xx_SafeStateConfig.nvRetryWaitMs, SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT + 1U);
+    read_config_out_of_range();
+}
+#endif
+#elif defined(ALTCFG_NO_WAIT)
+/* ========================================================================= */
+/* TC-66: repetitions of the read without a wait                             */
+/* ========================================================================= */
+static void test_read_retry_without_wait(void)
+{
+    const uint32_t why = 0x00000077U;
+
+    /* A fault that is gone at the next request is survived as with a wait. */
+    fresh();
+    nv_set(1U, why, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 2U, NVM_REQ_NOT_OK);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 3U);
+    CHECK(history_is(1U, why, 0U));
+    CHECK_EQ(nv_status(), NV_RETRIED);
+    /* the callout of the wait is not called: the timer was never used */
+    CHECK_EQ(Stub_Gpt_Starts() + Stub_Gpt_Reads(), 0U);
+
+    /* An HSM that needs time is not: the three attempts follow each other at
+     * once, and the start has no authentic copy. */
+    fresh();
+    nv_set(1U, why, 0U);
+    Stub_Csm_ReadyAt(1U);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+    CHECK_EQ(Stub_Csm_CallCount(), 3U);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 3U);
+    CHECK(history_is(FC_LIMIT, CAUSE_NV, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
+    CHECK_EQ(Stub_Gpt_Starts() + Stub_Gpt_Reads(), 0U);
+    CHECK_EQ(Stub_Gpt_Now(), 0U);
+    Stub_Csm_ReadyAt(0U);
+
+    /* the same for a memory stack that accepts no read request yet */
+    fresh();
+    nv_set(1U, why, 0U);
+    Stub_NvM_ReadyAt(1U);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+    CHECK_EQ(Stub_NvM_Rejected(), 3U);
+    CHECK_EQ(Stub_NvM_MainCount(), 0U);
+    CHECK_EQ(Stub_Gpt_Starts() + Stub_Gpt_Reads(), 0U);
 }
 #elif defined(ALTCFG_NO_NV)
 static void test_fail_closed_no_block(void)
@@ -577,6 +654,8 @@ static void test_fail_closed(void)
          * of the HSM at most, and one failure is enough for the lock */
         CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
         CHECK(Stub_Csm_CallCount() <= 1U);
+        /* and the wait that is configured is not used */
+        CHECK_EQ(Stub_Gpt_Starts() + Stub_Gpt_Reads(), 0U);
         if (variant == 5U)
         {
             /* the job is still pending: the monitor waits for its end */
@@ -677,6 +756,14 @@ static void test_fail_closed_no_limit(void)
     /* this configuration repeats the read as often as the unit allows */
     CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U + SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES);
     CHECK_EQ(nv_status() & NV_RETRIED, NV_RETRIED);
+    /* each time after the longest wait the unit allows */
+    CHECK_EQ(Stub_Gpt_Starts(), SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES);
+    CHECK_EQ(Stub_Gpt_Stops(), SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES);
+    CHECK_EQ(Stub_Gpt_LastTarget(),
+             SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT * STUB_GPT_TICKS_PER_MS);
+    CHECK_EQ(Stub_Gpt_Now(), SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES
+                             * SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT * STUB_GPT_TICKS_PER_MS);
+    CHECK_EQ(Stub_Gpt_Violations(), 0U);
     /* and the last of them finds the record */
     fresh();
     {
@@ -1113,12 +1200,16 @@ int main(void)
 {
 #if defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_BAD_RETRIES)
     RUN("TC-63", "IR-042", test_read_retries_out_of_range);
+#elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_BAD_WAIT)
+    RUN("TC-65", "IR-043", test_retry_wait_out_of_range);
+#elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_WAIT)
+    RUN("TC-66", "IR-042 IR-043", test_read_retry_without_wait);
 #elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_NV)
     RUN("TC-60", "IR-040", test_fail_closed_no_block);
 #elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_LIMIT)
-    RUN("TC-59", "IR-040 IR-042", test_fail_closed_no_limit);
+    RUN("TC-59", "IR-040 IR-042 IR-043", test_fail_closed_no_limit);
 #elif defined(ALTCFG_FAILCLOSED)
-    RUN("TC-58", "IR-040 IR-042", test_fail_closed);
+    RUN("TC-58", "IR-040 IR-042 IR-043", test_fail_closed);
 #elif !defined(ALTCFG_UNVERIFIABLE)
     RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029 IR-030 IR-031 IR-032 IR-033 IR-034 IR-035 IR-036 IR-038",
         test_alternative_configuration);
