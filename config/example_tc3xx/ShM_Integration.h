@@ -39,8 +39,10 @@
  * was reset.
  *
  * ShM_Integration_Task_Bsw_10ms() reports the Dem event ShM_HistoryStorage
- * when the copy cannot be brought up to date, and the security event
- * ShM_HistoryForged when the stored record carries a wrong MAC.
+ * when the copy cannot be brought up to date, the Dem event ShM_HistoryRead
+ * when the read of the copy or the verification of its MAC had to be
+ * repeated at this start, and the security event ShM_HistoryForged when the
+ * stored record carries a wrong MAC.
  */
 #ifndef SHM_INTEGRATION_H
 #define SHM_INTEGRATION_H

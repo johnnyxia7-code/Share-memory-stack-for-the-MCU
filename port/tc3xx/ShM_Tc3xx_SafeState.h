@@ -82,6 +82,10 @@
 #define SHM_TC3XX_SAFESTATE_NV_PENDING      (0x02U)    /**< the non-volatile memory does not hold the present history yet  */
 #define SHM_TC3XX_SAFESTATE_NV_FAILED       (0x04U)    /**< it could not be stored: attempts used up, or a job is overdue  */
 #define SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC (0x08U)   /**< this start read a complete record whose MAC is wrong: changed outside this module */
+#define SHM_TC3XX_SAFESTATE_NV_RETRIED      (0x10U)    /**< this start had to repeat the read or the verification of the MAC */
+
+/** Largest value of ShM_Tc3xx_SafeStateConfigType::nvReadRetries. */
+#define SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES  (7U)
 
 /** Length of the AES-128 CMAC of the copy in the non-volatile memory. */
 #define SHM_TC3XX_SAFESTATE_NV_MAC_LEN      (16U)
@@ -146,6 +150,7 @@ typedef struct
     uint32_t                      cycles;      /**< monitor cycles the job is pending       */
     uint32_t                      attempts;    /**< failed attempts to store the image      */
     uint32_t                      noData;      /**< 0, NV_NO_DATA, or NV_NO_DATA | NV_NOT_AUTHENTIC */
+    uint32_t                      retried;     /**< repetitions the read of this start needed */
 } ShM_Tc3xx_SafeStateNvType;
 
 /** State of the monitor. Lives in RAM only trusted code can write. */
@@ -229,6 +234,19 @@ typedef struct
     /** ShM_Tc3xx_SafeState_Init(): calls of ShM_Tc3xx_Cbk_NvMainFunction()
      *  the read job may take. */
     uint32_t                                   nvReadPolls;
+    /** ShM_Tc3xx_SafeState_Init(): how often the read of the copy and the
+     *  verification of its MAC are repeated before the start decides that
+     *  there is no authentic copy; 0 ... SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES,
+     *  a larger value is a configuration error. Repeated is what may be
+     *  gone at the next request: a read request that was not accepted, a
+     *  read job that ended with a failure, a Csm that returned an error.
+     *  Not repeated: a read job that did not end within nvReadPolls, a
+     *  NVRAM Manager that does not tell its state, a block reported as
+     *  holding no data (NVM_REQ_NV_INVALIDATED), and a record that was
+     *  read and is damaged or not authentic. The start then takes at most
+     *  (nvReadRetries + 1) times nvReadPolls calls of the callout and as
+     *  many jobs of the HSM. */
+    uint32_t                                   nvReadRetries;
     /** Monitor cycles a write job may take before it is reported as failed. */
     uint32_t                                   nvWriteCycles;
     /** Synchronous Csm jobs (AES-128 CMAC in the HSM) that generate and

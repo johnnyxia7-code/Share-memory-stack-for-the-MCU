@@ -78,8 +78,9 @@ level safety and security analyses have to show why it is not needed.
    ([07](07_TC3xx_AUTOSAR_Integration.md), chapter 3.7): the software alarm of the SMU and its
    reaction, the supervised entities of the Watchdog Manager, the task of the monitor; the reset
    limit, the redundant NvM block and the two Csm jobs for the copy of the history, the decision
-   what a start without an authentic copy does (`nvFailClosed`, chapter 3.9), and the diagnostic
-   routine that erases the history (chapter 3.10).
+   what a start without an authentic copy does (`nvFailClosed`, chapter 3.9), how often the read
+   of the copy is repeated at the start (`nvReadRetries`, against the start-up time), and the
+   diagnostic routine that erases the history (chapter 3.10).
 9. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
    stack measurements, the complete test suite of `tests/` compiled for the target, and the
    concurrency stress test on real cores.
@@ -169,11 +170,19 @@ partitions in `SHM_STATE_UNINIT`.
   (`nvFailClosed`). On, as in the example: that start is locked, with a cause of its own. A new
   ECU, an ECU whose data flash was erased, replaced or reprogrammed, and an ECU after a software
   update from a version without MAC therefore need the erase routine and a reset once, as a
-  step at the end of line or in the workshop. A fault of the data flash, one failed read or one
-  failed MAC verification at a cold start, or an attacker who destroys the block, locks the ECU
-  until that routine has run. Off: such a start has no history, so the same fault or attacker
-  releases a lock instead.
-- An HSM that cannot verify the MAC at a start has the effect of a lost copy at that start.
+  step at the end of line or in the workshop. A fault of the data flash, a read or a MAC
+  verification that fails in every attempt of a cold start, or an attacker who destroys the
+  block, locks the ECU until that routine has run. Off: such a start has no history, so the same
+  fault or attacker releases a lock instead.
+- The read of the copy and the verification of its MAC are repeated within the start after a
+  fault that may pass (`nvReadRetries`, two repetitions in the example, at most 7): a read
+  request that is not accepted, a read job that fails, an error of the Csm. There is no wait
+  between the attempts, and nothing is repeated after a read job that does not end, a damaged
+  record or the answer "not authentic". A memory stack or an HSM that is not ready when
+  `ShM_Integration_InitPreOs` is called is therefore not covered. The repetition multiplies the
+  worst case of the start-up time by 1 + `nvReadRetries`.
+- An HSM that cannot verify the MAC in any attempt of a start has the effect of a lost copy at
+  that start.
 - The erase routine relies on the access control of the Dcm. It does not check session, security
   level or authentication itself.
 - Writing the cause to the event memory is done by the example at the start that follows.

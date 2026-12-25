@@ -72,6 +72,8 @@ void Stub_Hw_DisableTraps(bool disable);
 void Stub_Csm_SetJobKey(uint32 jobId, const uint8_t *key);
 /** The n-th call from now on fails with @p result (0: no failure). */
 void Stub_Csm_FailCall(uint32_t nth, Std_ReturnType result);
+/** The next @p count calls of the Csm return @p result. */
+void Stub_Csm_FailCalls(uint32_t count, Std_ReturnType result);
 void Stub_Csm_SetMacLength(uint32 length);
 uint32_t Stub_Csm_CallCount(void);
 uint32 Stub_Csm_LastJob(void);
@@ -146,6 +148,9 @@ void Stub_NvM_RejectRequests(Stub_NvM_OpType op, uint32_t count);
 /** A read job that fails hands out what the memory holds all the same, as an
  *  NVRAM Manager may do when the CRC of the block does not fit. */
 void Stub_NvM_FailedReadCopies(bool copies);
+/** A read job reports success and delivers no data: the destination keeps
+ *  what it held. */
+void Stub_NvM_ReadWithoutData(bool none);
 /** Jobs make no progress. */
 void Stub_NvM_Stall(bool stall);
 /** NvM_GetErrorStatus() returns E_NOT_OK. */

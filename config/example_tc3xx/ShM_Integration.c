@@ -21,6 +21,7 @@ static bool ShM_Integration_HistoryValid;
 /* The failure to store the history is in the event memory. */
 static bool ShM_Integration_NvReported;
 static bool ShM_Integration_NvForgedReported;
+static bool ShM_Integration_NvRetryReported;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
@@ -33,6 +34,7 @@ ShM_ReturnType ShM_Integration_InitPreOs(void)
     ShM_Integration_HistoryValid = false;
     ShM_Integration_NvReported = false;
     ShM_Integration_NvForgedReported = false;
+    ShM_Integration_NvRetryReported = false;
 
     if (reaction == SHM_E_FAULT)
     {
@@ -171,6 +173,17 @@ static void ShM_Integration_ReportNv(void)
     {
         IdsM_SetSecurityEvent(IdsMConf_IdsMEvent_ShM_HistoryForged);
         ShM_Integration_NvForgedReported = true;
+    }
+
+    /* The read at the start worked only when it was repeated, or not at
+     * all: the memory stack or the HSM needs attention before it fails for
+     * good. Once per start. */
+    if (((status & SHM_TC3XX_SAFESTATE_NV_RETRIED) != 0U)
+     && (!ShM_Integration_NvRetryReported))
+    {
+        (void)Dem_SetEventStatus(DemConf_DemEventParameter_ShM_HistoryRead,
+                                 DEM_EVENT_STATUS_FAILED);
+        ShM_Integration_NvRetryReported = true;
     }
 }
 

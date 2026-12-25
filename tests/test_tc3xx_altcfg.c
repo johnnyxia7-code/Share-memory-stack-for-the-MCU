@@ -15,6 +15,11 @@
  *   without reset limit.
  * Variant 5 (ALTCFG_FAILCLOSED and ALTCFG_NO_NV): as variant 3, but without
  *   block of the NVRAM Manager.
+ * Variant 6 (ALTCFG_FAILCLOSED and ALTCFG_BAD_RETRIES): as variant 3, but
+ *   with more repetitions of the read at the start than the unit allows.
+ *
+ * The read of the copy at the start is not repeated in variant 3 and
+ * repeated as often as allowed in variant 4.
  */
 #include <string.h>
 #include "ShM.h"
@@ -156,6 +161,13 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
 #endif
     .nv = &Nv,
     .nvReadPolls = FC_READ_POLLS,
+#if defined(ALTCFG_BAD_RETRIES)
+    .nvReadRetries = SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES + 1U,
+#elif defined(ALTCFG_NO_LIMIT)
+    .nvReadRetries = SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES,
+#else
+    .nvReadRetries = 0U,
+#endif
     .nvWriteCycles = 50U,
     .nvMacGenerateJob = CsmConf_CsmJob_ShM_History_Generate,
     .nvMacVerifyJob = CsmConf_CsmJob_ShM_History_Verify,
@@ -301,6 +313,7 @@ static void history_keys(void)
 #define NV_NO_DATA          SHM_TC3XX_SAFESTATE_NV_NO_DATA
 #define NV_PENDING          SHM_TC3XX_SAFESTATE_NV_PENDING
 #define NV_NOT_AUTHENTIC    SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC
+#define NV_RETRIED          SHM_TC3XX_SAFESTATE_NV_RETRIED
 #define CAUSE_NV            SHM_TC3XX_SAFESTATE_CAUSE_NV
 #define LOCKED              (SHM_TC3XX_SAFESTATE_LOCKED | SHM_TC3XX_SAFESTATE_ALARM)
 
@@ -401,7 +414,42 @@ static Std_ReturnType erase(Dcm_OpStatusType op)
     return ShM_Tc3xx_Diag_EraseHistory_Start(op, &nrc);
 }
 
-#if defined(ALTCFG_NO_NV)
+#if defined(ALTCFG_BAD_RETRIES)
+/* ========================================================================= */
+/* TC-63: more repetitions of the read than the unit allows                  */
+/* ========================================================================= */
+static void test_read_retries_out_of_range(void)
+{
+    ShM_Tc3xx_SafeStateHistoryInfoType info;
+
+    /* The number bounds the time of the start-up: a value above the limit is
+     * a configuration error, found before anything is read, verified or
+     * armed. */
+    fresh();
+    nv_set(1U, 0x00000077U, 0U);
+    history_set(2U, 0x00000055U, 0U);
+    Stub_Mcu_Reset(MCU_WATCHDOG_RESET);
+    (void)memset(&Monitor, 0, sizeof(Monitor));
+    Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_CONFIG);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Rejected(), 0U);
+    CHECK_EQ(Stub_NvM_MainCount(), 0U);
+    CHECK_EQ(Stub_Csm_CallCount(), 0U);
+    /* the history is not touched and nothing is handed out */
+    CHECK(history_is(2U, 0x00000055U, 0U));
+    CHECK_EQ(ShM_Tc3xx_SafeState_TakeHistory(&info), SHM_E_NO_NEW_DATA);
+    /* the start-up of the example does not start the data exchange */
+    CHECK_EQ(ShM_Integration_InitPreOs(), SHM_E_CONFIG);
+    CHECK(ShM_Tc3xx_SafeState_IsPending());
+    /* also after a loss of the supply */
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_CONFIG);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 0U);
+    /* the monitor that was never armed asks for the safe state */
+    monitor_cycles(1U);
+    CHECK(Stub_WdgM_Resets() >= 1U);
+    CHECK(nv_is(1U, 0x00000077U, 0U));
+}
+#elif defined(ALTCFG_NO_NV)
 static void test_fail_closed_no_block(void)
 {
     /* Without a block of the NVRAM Manager there is no copy that could be
@@ -525,6 +573,10 @@ static void test_fail_closed(void)
         CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
         CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), LOCKED);
         CHECK(history_is(FC_LIMIT, CAUSE_NV, 0U));
+        /* this configuration does not repeat the read: one request, one job
+         * of the HSM at most, and one failure is enough for the lock */
+        CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+        CHECK(Stub_Csm_CallCount() <= 1U);
         if (variant == 5U)
         {
             /* the job is still pending: the monitor waits for its end */
@@ -622,6 +674,22 @@ static void test_fail_closed_no_limit(void)
     CHECK_EQ(start(MCU_WATCHDOG_RESET), SHM_E_OK);
     CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
     CHECK(taken(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, false));
+    /* this configuration repeats the read as often as the unit allows */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U + SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES);
+    CHECK_EQ(nv_status() & NV_RETRIED, NV_RETRIED);
+    /* and the last of them finds the record */
+    fresh();
+    {
+        ShM_Tc3xx_SafeStateNvRecordType n;
+
+        nv_make(&n, 4U, 0x00000077U, 0U);
+        Stub_NvM_SetBlock(&n);
+    }
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES, NVM_REQ_NOT_OK);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U + SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES);
+    CHECK(history_is(4U, 0x00000077U, 0U));
+    CHECK_EQ(nv_status(), NV_RETRIED);
 }
 #endif
 #endif
@@ -1043,12 +1111,14 @@ static void test_unverifiable_partition(void)
 
 int main(void)
 {
-#if defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_NV)
+#if defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_BAD_RETRIES)
+    RUN("TC-63", "IR-042", test_read_retries_out_of_range);
+#elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_NV)
     RUN("TC-60", "IR-040", test_fail_closed_no_block);
 #elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_LIMIT)
-    RUN("TC-59", "IR-040", test_fail_closed_no_limit);
+    RUN("TC-59", "IR-040 IR-042", test_fail_closed_no_limit);
 #elif defined(ALTCFG_FAILCLOSED)
-    RUN("TC-58", "IR-040", test_fail_closed);
+    RUN("TC-58", "IR-040 IR-042", test_fail_closed);
 #elif !defined(ALTCFG_UNVERIFIABLE)
     RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029 IR-030 IR-031 IR-032 IR-033 IR-034 IR-035 IR-036 IR-038",
         test_alternative_configuration);

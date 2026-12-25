@@ -25,5 +25,6 @@ Std_ReturnType Dem_SetEventStatus(Dem_EventIdType EventId, Dem_EventStatusType E
 #define DemConf_DemEventParameter_ShM_SafeStateReset    ((Dem_EventIdType)0x0106U)
 #define DemConf_DemEventParameter_ShM_ResetLimit        ((Dem_EventIdType)0x0107U)
 #define DemConf_DemEventParameter_ShM_HistoryStorage    ((Dem_EventIdType)0x0108U)
+#define DemConf_DemEventParameter_ShM_HistoryRead       ((Dem_EventIdType)0x0109U)
 
 #endif /* DEM_H */

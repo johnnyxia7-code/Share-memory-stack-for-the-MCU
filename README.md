@@ -36,7 +36,7 @@ as a Safety Element out of Context.
 | [04 Cybersecurity concept](docs/04_Cybersecurity_Concept.md) | assets, attacker model, threat scenarios and risk treatment, controls, key management |
 | [05 Safety and security manual](docs/05_Safety_and_Security_Manual.md) | assumptions of use, integration steps, port requirements, configuration rules, MISRA deviations |
 | [06 Verification report](docs/06_Verification_Report.md) | test results, fault injection, traceability matrix, coverage, static analysis, open work |
-| [Test case catalog](reports/ShM_Test_Case_Catalog.xlsx), [review](reports/ShM_Test_Case_Catalog_Review.xlsx) | all 61 test cases with precondition, inputs, expected result, requirements, level; review against 28 confirmation measures |
+| [Test case catalog](reports/ShM_Test_Case_Catalog.xlsx), [review](reports/ShM_Test_Case_Catalog_Review.xlsx) | all 63 test cases with precondition, inputs, expected result, requirements, level; review against 28 confirmation measures |
 | [07 TC3xx and AUTOSAR integration](docs/07_TC3xx_AUTOSAR_Integration.md) | port functions, memory map and MPU strategy, MPU read-back, trap test, safe state and ECU reaction (SMU, watchdog, reset limit, history in non-volatile memory with HSM MAC and redundant NvM block, erase routine), trip counter in Fee, HSM jobs, PduR, start-up, assumptions, open items on target |
 
 ## Repository layout
@@ -77,7 +77,7 @@ ctest --test-dir build --output-on-failure
 Options: `-DSHM_SANITIZE=ON` (ASan + UBSan), `-DSHM_COVERAGE=ON` (gcov, then
 `python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src`).
 
-Current results: 61 test cases, about 13 800 checks (the TC3xx test cases run with both settings
+Current results: 63 test cases, about 14 200 checks (the TC3xx test cases run with both settings
 of the fail-closed option of the example), 99.7 % statement and 99.6 % branch coverage of
 the stack (the rest is one defensive check with a written rationale), 100 % statement and branch
 coverage of the TC3xx port and the adapters in their host variant, no compiler, sanitizer or

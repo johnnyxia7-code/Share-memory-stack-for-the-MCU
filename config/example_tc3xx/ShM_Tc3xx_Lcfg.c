@@ -204,6 +204,11 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
  * as failed after 500 ms. The write of a reaction that the watchdog reset
  * overtakes (SHM_TC3XX_RESET_DELAY_CYCLES) is repeated in the next start. */
 #define SHM_TC3XX_NV_READ_POLLS         (20000U)
+/* The read and the verification of the MAC are repeated twice before the
+ * start decides that there is no authentic copy: with nvFailClosed that
+ * decision locks the ECU until a workshop visit, and one refused request or
+ * one failed job shall not be enough for it. */
+#define SHM_TC3XX_NV_READ_RETRIES       (2U)
 #define SHM_TC3XX_NV_WRITE_CYCLES       (50U)
 
 /* The copy is a redundant NvM block and carries an AES-128 CMAC of the HSM.
@@ -254,6 +259,7 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .nvBlock           = NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory,
     .nv                = &ShM_Tc3xx_SafeStateNv,
     .nvReadPolls       = SHM_TC3XX_NV_READ_POLLS,
+    .nvReadRetries     = SHM_TC3XX_NV_READ_RETRIES,
     .nvWriteCycles     = SHM_TC3XX_NV_WRITE_CYCLES,
     .nvMacGenerateJob  = CsmConf_CsmJob_ShM_History_Generate,
     .nvMacVerifyJob    = CsmConf_CsmJob_ShM_History_Verify,

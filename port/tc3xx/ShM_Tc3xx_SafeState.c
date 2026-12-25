@@ -349,10 +349,14 @@ static bool ShM_Tc3xx_SafeState_NvDiffers(const ShM_Tc3xx_SafeStateRecordType *h
  * wrote, otherwise the bits the start is told. The CRC is checked first: a
  * damaged record is a fault of the memory, a complete record with a wrong
  * MAC was written by someone else. A MAC that cannot be verified makes no
- * record authentic. */
-static uint32_t ShM_Tc3xx_SafeState_NvCheck(const ShM_Tc3xx_SafeStateNvRecordType *image)
+ * record authentic; that the Csm gave no answer is told apart from its
+ * answer, because only the first is worth another attempt. */
+static uint32_t ShM_Tc3xx_SafeState_NvCheck(const ShM_Tc3xx_SafeStateNvRecordType *image,
+                                            bool *noAnswer)
 {
     uint32_t result = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
+
+    *noAnswer = false;
 
     if (ShM_Tc3xx_SafeState_RecordOk(&image->record))
     {
@@ -374,6 +378,10 @@ static uint32_t ShM_Tc3xx_SafeState_NvCheck(const ShM_Tc3xx_SafeStateNvRecordTyp
                 result |= SHM_TC3XX_SAFESTATE_NV_NOT_AUTHENTIC;
             }
         }
+        else
+        {
+            *noAnswer = true;
+        }
     }
     return result;
 }
@@ -392,73 +400,125 @@ static bool ShM_Tc3xx_SafeState_NvSign(ShM_Tc3xx_SafeStateNvRecordType *image)
         && (length == SHM_TC3XX_SAFESTATE_NV_MAC_LEN);
 }
 
-/* @return true if @p out is the authentic record of the non-volatile memory */
-static bool ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
+/* One attempt to read the copy and to have its MAC verified.
+ * @return true if @p out is the authentic record of the non-volatile memory;
+ *         otherwise @p again tells whether the cause may be gone at the next
+ *         request: the read request was not accepted, the read job ended
+ *         with a failure, or the Csm returned an error. A job that is still
+ *         pending and a NVRAM Manager that does not tell its state are not
+ *         asked again: the image may be in use. A block that is reported
+ *         as holding no data (invalidated, never written), and a record
+ *         that was read and is damaged or not authentic, stay what they
+ *         are. */
+static bool ShM_Tc3xx_SafeState_NvReadOnce(ShM_Tc3xx_SafeStateRecordType *out, bool *again)
 {
+    static const ShM_Tc3xx_SafeStateNvRecordType none =
+    {
+        { 0U, 0U, 0U, 0U, 0U },
+        { 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U }
+    };
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+    ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
+    NvM_RequestResultType result = NVM_REQ_NOT_OK;
     bool authentic = false;
 
-    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+    *again = false;
+    nv->noData = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
+    nv->stored = none.record;
 
-    if (cfg->nvBlock != SHM_TC3XX_SAFESTATE_NO_NV)
+    if (ShM_Tc3xx_SafeState_NvResult() == NVM_REQ_PENDING)
     {
-        static const ShM_Tc3xx_SafeStateNvRecordType none =
-        {
-            { 0U, 0U, 0U, 0U, 0U },
-            { 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U }
-        };
-        ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
-        NvM_RequestResultType result = NVM_REQ_NOT_OK;
+        /* Not the state after a reset: a job of the block is running, or
+         * the NVRAM Manager does not answer. The image is left to that
+         * job and nothing is read. */
+        nv->state = SHM_SS_NV_WAIT;
+    }
+    else
+    {
+        nv->image = none;
+        nv->state = SHM_SS_NV_IDLE;
 
-        nv->noData = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
-        nv->stored = none.record;
-        nv->cycles = 0U;
-        nv->attempts = 0U;
-
-        if (ShM_Tc3xx_SafeState_NvResult() == NVM_REQ_PENDING)
+        if (NvM_ReadBlock(cfg->nvBlock, &nv->image) == E_OK)
         {
-            /* Not the state after a reset: a job of the block is running, or
-             * the NVRAM Manager does not answer. The image is left to that
-             * job and nothing is read. */
-            nv->state = SHM_SS_NV_WAIT;
+            uint32_t polls = 0U;
+
+            result = ShM_Tc3xx_SafeState_NvResult();
+
+            while ((result == NVM_REQ_PENDING) && (polls < cfg->nvReadPolls))
+            {
+                ShM_Tc3xx_Cbk_NvMainFunction();
+                result = ShM_Tc3xx_SafeState_NvResult();
+                polls++;
+            }
+
+            if (result == NVM_REQ_PENDING)
+            {
+                /* The NVRAM Manager may still write into the image: the
+                 * monitor leaves it alone until the job has ended. */
+                nv->state = SHM_SS_NV_WAIT;
+            }
+            else if ((result != NVM_REQ_OK) && (result != NVM_REQ_NV_INVALIDATED))
+            {
+                *again = true;
+            }
+            else
+            {
+                /* read, and checked below; or the block holds no data */
+            }
         }
         else
         {
-            nv->image = none;
-            nv->state = SHM_SS_NV_IDLE;
-
-            if (NvM_ReadBlock(cfg->nvBlock, &nv->image) == E_OK)
-            {
-                uint32_t polls = 0U;
-
-                result = ShM_Tc3xx_SafeState_NvResult();
-
-                while ((result == NVM_REQ_PENDING) && (polls < cfg->nvReadPolls))
-                {
-                    ShM_Tc3xx_Cbk_NvMainFunction();
-                    result = ShM_Tc3xx_SafeState_NvResult();
-                    polls++;
-                }
-
-                if (result == NVM_REQ_PENDING)
-                {
-                    /* The NVRAM Manager may still write into the image: the
-                     * monitor leaves it alone until the job has ended. */
-                    nv->state = SHM_SS_NV_WAIT;
-                }
-            }
+            *again = true;
         }
+    }
 
-        if (result == NVM_REQ_OK)
+    if (result == NVM_REQ_OK)
+    {
+        bool noAnswer;
+
+        nv->noData = ShM_Tc3xx_SafeState_NvCheck(&nv->image, &noAnswer);
+
+        if (nv->noData == 0U)
         {
-            nv->noData = ShM_Tc3xx_SafeState_NvCheck(&nv->image);
-
-            if (nv->noData == 0U)
-            {
-                nv->stored = nv->image.record;
-                *out = nv->image.record;
-                authentic = true;
-            }
+            nv->stored = nv->image.record;
+            *out = nv->image.record;
+            authentic = true;
         }
+        else
+        {
+            *again = noAnswer;
+        }
+    }
+    return authentic;
+}
+
+/* The read at the start, repeated as configured before the start decides
+ * that there is no authentic copy. The loop is bounded by the configuration
+ * check of ShM_Tc3xx_SafeState_Init().
+ * @return true if @p out is the authentic record of the non-volatile memory */
+static bool ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
+{
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+    bool authentic = false;
+
+    if (cfg->nvBlock != SHM_TC3XX_SAFESTATE_NO_NV)
+    {
+        ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
+        uint32_t repeated = 0U;
+        bool again;
+
+        nv->cycles = 0U;
+        nv->attempts = 0U;
+
+        authentic = ShM_Tc3xx_SafeState_NvReadOnce(out, &again);
+
+        while (again && (repeated < cfg->nvReadRetries))
+        {
+            repeated++;
+            authentic = ShM_Tc3xx_SafeState_NvReadOnce(out, &again);
+        }
+
+        nv->retried = repeated;
     }
     return authentic;
 }
@@ -656,7 +716,8 @@ ShM_ReturnType ShM_Tc3xx_SafeState_Init(void)
     {
         result = SHM_E_ACCESS;
     }
-    else if (cfg->smuAlarm > SHM_TC3XX_SAFESTATE_MAX_ALARM)
+    else if ((cfg->smuAlarm > SHM_TC3XX_SAFESTATE_MAX_ALARM)
+          || (cfg->nvReadRetries > SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES))
     {
         result = SHM_E_CONFIG;
     }
@@ -892,6 +953,11 @@ uint32_t ShM_Tc3xx_SafeState_GetNvStatus(void)
         else
         {
             /* this start read an authentic record */
+        }
+
+        if (nv->retried != 0U)
+        {
+            status |= SHM_TC3XX_SAFESTATE_NV_RETRIED;
         }
 
         if (!ShM_Tc3xx_SafeState_HistoryRead(&wanted))

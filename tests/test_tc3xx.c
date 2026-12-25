@@ -3627,6 +3627,10 @@ static void test_reset_history_faults(void)
 #define NV_PENDING          SHM_TC3XX_SAFESTATE_NV_PENDING
 #define NV_FAILED           SHM_TC3XX_SAFESTATE_NV_FAILED
 #define NV_READ_POLLS       (20000U)            /* steps of the example    */
+#define NV_READ_RETRIES     (2U)                /* of the example          */
+#define NV_READ_ATTEMPTS    (1U + NV_READ_RETRIES)
+#define NV_RETRIED          SHM_TC3XX_SAFESTATE_NV_RETRIED
+#define READ_RETRY          Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryRead)
 #define NV_WRITE_CYCLES     (50U)               /* cycles of the example   */
 #define NV_WRITES           Stub_NvM_Requests(STUB_NVM_OP_WRITE)
 
@@ -3855,28 +3859,35 @@ static void test_history_nv_faults(void)
      *     if the NVRAM Manager hands out the content it reports as failed. ------- */
     for (i = 0U; i < 8U; i++)
     {
+        /* a block reported as holding no data is not read again (TC-62) */
+        const bool empty = (failures[i % 4U] == NVM_REQ_NV_INVALIDATED);
+        const uint32_t retried = empty ? 0U : NV_RETRIED;
+
         setup();
         nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
         Stub_NvM_FailedReadCopies(i >= 4U);
-        Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, failures[i % 4U]);
+        Stub_NvM_FailJobs(STUB_NVM_OP_READ, NV_READ_ATTEMPTS, failures[i % 4U]);
         CHECK(lost_start(power_cycle()));
+        CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), empty ? 1U : NV_READ_ATTEMPTS);
         CHECK(lost_history());
-        CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+        CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | retried);
         CHECK_EQ(settle(), 3U);
         CHECK(lost_nv());
-        CHECK_EQ(nv_status(), NV_NO_DATA);
+        CHECK_EQ(nv_status(), NV_NO_DATA | retried);
         monitor_cycle();
         CHECK(lost_found());
     }
 
-    /* the request is not accepted: no step of the memory stack is run */
+    /* the request is not accepted, in any attempt: no step of the memory
+     * stack is run */
     setup();
     nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
-    Stub_NvM_RejectRequests(STUB_NVM_OP_READ, 1U);
+    Stub_NvM_RejectRequests(STUB_NVM_OP_READ, NV_READ_ATTEMPTS);
     CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Rejected(), NV_READ_ATTEMPTS);
     CHECK_EQ(Stub_NvM_MainCount(), 0U);
     CHECK(lost_history());
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
 
     /* the job does not end: the start-up gives up after the configured steps;
      * the monitor asks for nothing while that job may still use the image */
@@ -3884,6 +3895,8 @@ static void test_history_nv_faults(void)
     nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
     Stub_NvM_Stall(true);
     CHECK(lost_start(power_cycle()));
+    /* a job that may still be running is not asked for again */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
     CHECK_EQ(Stub_NvM_MainCount(), NV_READ_POLLS);
     CHECK(lost_history());
     CHECK(Stub_NvM_Pending());
@@ -3968,10 +3981,10 @@ static void test_history_nv_faults(void)
 
     setup();
     run_into_reaction(SHM_PARTITION_CTRL);
-    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, NV_READ_ATTEMPTS, NVM_REQ_NOT_OK);
     CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
     CHECK(history_is(1U, ctrl, 0U));
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
     (void)settle();
     CHECK(nv_is(1U, ctrl, 0U));
 
@@ -4460,9 +4473,13 @@ static void test_history_mac(void)
         }
 
         Stub_NvM_SetBlock(&n);
+        i = Stub_Csm_CallCount();
         CHECK(lost_start(power_cycle()));
         CHECK(lost_history());
         CHECK_EQ(status(), lost_status());
+        /* the answer of the HSM is final: read once, verified once */
+        CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+        CHECK_EQ(Stub_Csm_CallCount(), i + 1U);
         /* told apart from a record that is damaged or missing */
         CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
         CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
@@ -4521,14 +4538,15 @@ static void test_history_mac(void)
     monitor_cycle();
     CHECK_EQ(FORGED, 1U);
 
-    /* --- the HSM cannot verify: no record is authentic, none is called forged -- */
+    /* --- the HSM cannot verify, in any attempt of the start (TC-62 for the
+     *     attempts): no record is authentic, none is called forged ---------------- */
     setup();
     nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
-    Stub_Csm_FailCall(1U, E_NOT_OK);
+    Stub_Csm_FailCalls(NV_READ_ATTEMPTS, E_NOT_OK);
     CHECK(lost_start(power_cycle()));
     CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Verify);
     CHECK(lost_history());
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
     monitor_cycle();
     CHECK_EQ(FORGED, 0U);
     /* a Csm that reports success without a result: not authentic */
@@ -4629,7 +4647,7 @@ static void test_history_redundant(void)
         CHECK_EQ(power_cycle(), SHM_E_OK);
         CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
         CHECK(history_is(RESET_LIMIT - 1U, ctrl, 0U));
-        CHECK_EQ(nv_status() & (NV_NO_DATA | NV_NOT_AUTHENTIC), 0U);
+        CHECK_EQ(nv_status() & (NV_NO_DATA | NV_NOT_AUTHENTIC | NV_RETRIED), 0U);
         monitor_cycle();
         CHECK(found(RESET_LIMIT - 1U, ctrl, done, false));
         /* the NVRAM Manager restores the first one from the second */
@@ -4681,8 +4699,9 @@ static void test_history_redundant(void)
     Stub_NvM_DamageCopy(1U);
     CHECK(lost_start(power_cycle()));
     CHECK(lost_history());
-    /* a fault of the memory, not a manipulation */
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* a fault of the memory, not a manipulation; read again in vain */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), NV_READ_ATTEMPTS);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
     (void)settle();
     /* both are written again with what the start decided */
     CHECK(lost_copy(0U));
@@ -4884,6 +4903,239 @@ static void test_end_of_line(void)
     CHECK_EQ(Stub_NvM_Violations(), 0U);
 }
 
+/* ========================================================================= */
+/* TC-62: the read of the copy at the start is repeated before it is given up */
+/* ========================================================================= */
+static void test_history_read_retry(void)
+{
+    static const NvM_RequestResultType failures[3] =
+        { NVM_REQ_NOT_OK, NVM_REQ_INTEGRITY_FAILED, NVM_REQ_BLOCK_SKIPPED };
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    ShM_Tc3xx_SafeStateNvRecordType n;
+    uint32_t failing;
+    uint32_t calls;
+    uint32_t i;
+
+    /* --- no fault: one read, one verification, nothing to tell ----------------- */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    calls = Stub_Csm_CallCount();
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(Stub_Csm_CallCount(), calls + 1U);
+    CHECK_EQ(nv_status(), 0U);
+    monitor_cycle();
+    CHECK_EQ(READ_RETRY, 0U);
+
+    /* --- the read job fails and works when it is asked for again: the start
+     *     has the history, and with it the lock. Told, and reported once. --------- */
+    for (i = 0U; i < 3U; i++)
+    {
+        for (failing = 1U; failing <= NV_READ_RETRIES; failing++)
+        {
+            setup();
+            nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+            Stub_NvM_FailJobs(STUB_NVM_OP_READ, failing, failures[i]);
+            CHECK_EQ(power_cycle(), SHM_E_OK);
+            CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), failing + 1U);
+            CHECK(history_is(1U, ctrl, 0U));
+            CHECK_EQ(status(), 0U);
+            CHECK_EQ(nv_status(), NV_RETRIED);
+            monitor_cycle();
+            /* the record holds no reaction of the previous run */
+            CHECK(found_nothing());
+            CHECK_EQ(READ_RETRY, 1U);
+            monitor_cycle();
+            monitor_cycle();
+            CHECK_EQ(READ_RETRY, 1U);
+            CHECK_EQ(Stub_Dem_Total(), 1U);
+            CHECK_EQ(NV_WRITES, 0U);
+            /* only trusted code is told */
+            as(SHM_PARTITION_COM);
+            CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
+        }
+    }
+
+    /* an authentic lock is found in the last attempt, with its own cause */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, NV_READ_RETRIES, NVM_REQ_NOT_OK);
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), NV_READ_ATTEMPTS);
+    CHECK(history_is(RESET_LIMIT, ctrl, 0U));
+    CHECK_EQ(nv_status(), NV_RETRIED);
+
+    /* one failure more than there are attempts: a start without the copy */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, NV_READ_ATTEMPTS, NVM_REQ_NOT_OK);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), NV_READ_ATTEMPTS);
+    CHECK(lost_history());
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
+    monitor_cycle();
+    CHECK_EQ(READ_RETRY, 1U);
+    /* the job that would have worked was not asked for */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), NV_READ_ATTEMPTS);
+
+    /* --- the read request is not accepted, then accepted ----------------------- */
+    for (failing = 1U; failing <= NV_READ_RETRIES; failing++)
+    {
+        setup();
+        nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
+        Stub_NvM_RejectRequests(STUB_NVM_OP_READ, failing);
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK_EQ(Stub_NvM_Rejected(), failing);
+        CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+        CHECK(history_is(2U, ctrl, 0U));
+        CHECK_EQ(nv_status(), NV_RETRIED);
+    }
+
+    /* --- the HSM gives no answer, then verifies: the record is read again and
+     *     handed to it again; nothing is called forged ---------------------------- */
+    for (failing = 1U; failing <= NV_READ_RETRIES; failing++)
+    {
+        setup();
+        nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
+        calls = Stub_Csm_CallCount();
+        Stub_Csm_FailCalls(failing, E_NOT_OK);
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK_EQ(Stub_Csm_CallCount(), calls + failing + 1U);
+        CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Verify);
+        CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), failing + 1U);
+        CHECK(history_is(2U, ctrl, 0U));
+        CHECK_EQ(nv_status(), NV_RETRIED);
+        monitor_cycle();
+        CHECK_EQ(FORGED, 0U);
+        CHECK_EQ(READ_RETRY, 1U);
+    }
+    /* in every attempt: a start without the copy, with as many jobs and no more */
+    setup();
+    nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
+    calls = Stub_Csm_CallCount();
+    Stub_Csm_FailCalls(NV_READ_ATTEMPTS + 5U, E_NOT_OK);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_Csm_CallCount(), calls + NV_READ_ATTEMPTS);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), NV_READ_ATTEMPTS);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
+    Stub_Csm_FailCalls(0U, E_NOT_OK);
+    /* a failed job and an HSM without answer in the same start share the attempts */
+    setup();
+    nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    Stub_Csm_FailCalls(1U, E_NOT_OK);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), NV_READ_ATTEMPTS);
+    CHECK(history_is(2U, ctrl, 0U));
+
+    /* --- not repeated: what will not change, and what may still be running ----- */
+    /* the block holds no data */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NV_INVALIDATED);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* a record that is damaged: not read again, not handed to the HSM */
+    setup();
+    nv_make(&n, HISTORY_MAGIC, 1U, ctrl, 0U);
+    n.record.crc ^= 0x00010000U;
+    Stub_NvM_SetBlock(&n);
+    calls = Stub_Csm_CallCount();
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(Stub_Csm_CallCount(), calls);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* a record with a wrong MAC: the answer of the HSM is final. Also after
+     * an attempt that failed. */
+    setup();
+    nv_make(&n, HISTORY_MAGIC, 0U, 0U, 0U);
+    n.mac[7] ^= 0x10U;
+    Stub_NvM_SetBlock(&n);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    calls = Stub_Csm_CallCount();
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 2U);
+    CHECK_EQ(Stub_Csm_CallCount(), calls + 1U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING | NV_RETRIED);
+    /* a Csm that reports success without a result */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_Csm_NoVerifyResult(true);
+    calls = Stub_Csm_CallCount();
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_Csm_CallCount(), calls + 1U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
+    Stub_Csm_NoVerifyResult(false);
+    /* a job that does not end: the image may be in use, no second request */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_Stall(true);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(Stub_NvM_MainCount(), NV_READ_POLLS);
+    CHECK(Stub_NvM_Pending());
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    Stub_NvM_Stall(false);
+    /* a NVRAM Manager that does not tell its state: nothing is asked for */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_FailStatus(true);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Rejected(), 0U);
+    CHECK_EQ(nv_status() & NV_RETRIED, 0U);
+    Stub_NvM_FailStatus(false);
+    monitor_cycle();
+    CHECK_EQ(READ_RETRY, 0U);
+
+    /* --- every attempt starts from an empty image: what an earlier read, or an
+     *     earlier run, left there is not taken for the result of this one -------- */
+    /* a read job that reports success and delivers nothing */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
+    nv_make(&nv_work()->image, HISTORY_MAGIC, 0U, 0U, 0U);
+    Stub_NvM_ReadWithoutData(true);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    Stub_NvM_ReadWithoutData(false);
+    /* the same in a repetition, after an attempt whose failed job handed out
+     * the record all the same */
+    setup();
+    nv_set(HISTORY_MAGIC, 0U, 0U, 0U);
+    Stub_NvM_FailedReadCopies(true);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_INTEGRITY_FAILED);
+    Stub_NvM_ReadWithoutData(true);
+    CHECK(lost_start(power_cycle()));
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 2U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
+    Stub_NvM_ReadWithoutData(false);
+    Stub_NvM_FailedReadCopies(false);
+
+    /* --- a warm start reads the copy in the same way; the RAM decides ---------- */
+    setup();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 2U);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK_EQ(nv_status() & (NV_NO_DATA | NV_RETRIED), NV_RETRIED);
+
+    /* --- the count of the repetitions is work data: any value is one bit of
+     *     the status, and the next start sets it again ---------------------------- */
+    setup();
+    CHECK_EQ(nv_work()->retried, 0U);
+    nv_work()->retried = 0xFFFFFFFFU;
+    CHECK_EQ(nv_status(), NV_RETRIED);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(nv_work()->retried, 0U);
+    CHECK_EQ(nv_status(), 0U);
+
+    /* no request while a job was pending, no change of the data of a job */
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+    CHECK_EQ(Stub_NvM_Refused(), 0U);
+}
+
 int main(void)
 {
     RUN("TC-24", "IR-001 IR-002", test_port_identity);
@@ -4917,6 +5169,7 @@ int main(void)
     RUN("TC-56", "IR-039", test_history_mac);
     RUN("TC-57", "IR-041", test_history_redundant);
     RUN("TC-61", "IR-038 IR-040", test_end_of_line);
+    RUN("TC-62", "IR-042", test_history_read_retry);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

@@ -547,6 +547,8 @@ static Stub_CsmJobType Stub_CsmJobs[STUB_CSM_JOBS];
 static uint32_t Stub_CsmCalls;
 static uint32_t Stub_CsmFailNth;
 static Std_ReturnType Stub_CsmFailResult;
+static uint32_t Stub_CsmFailRun;
+static Std_ReturnType Stub_CsmFailRunResult;
 static uint32 Stub_CsmMacLength;
 static uint32 Stub_CsmLastJob;
 static uint32 Stub_CsmLastVerifyBits;
@@ -562,6 +564,12 @@ void Stub_Csm_FailCall(uint32_t nth, Std_ReturnType result)
 {
     Stub_CsmFailNth = nth;
     Stub_CsmFailResult = result;
+}
+
+void Stub_Csm_FailCalls(uint32_t count, Std_ReturnType result)
+{
+    Stub_CsmFailRun = count;
+    Stub_CsmFailRunResult = result;
 }
 
 void Stub_Csm_SetMacLength(uint32 length)
@@ -597,6 +605,12 @@ static Std_ReturnType Stub_Csm_Process(uint32 jobId, Crypto_OperationModeType mo
 
     Stub_CsmCalls++;
     Stub_CsmLastJob = jobId;
+
+    if (Stub_CsmFailRun != 0U)
+    {
+        Stub_CsmFailRun--;
+        return Stub_CsmFailRunResult;
+    }
 
     if (Stub_CsmFailNth != 0U)
     {
@@ -1243,7 +1257,7 @@ bool Stub_WdgM_SupervisionCycle(void)
 /* ========================================================================= */
 /* Dem / IdsM                                                                */
 /* ========================================================================= */
-#define STUB_DIAG_IDS       (8U)
+#define STUB_DIAG_IDS       (16U)
 
 static uint32_t Stub_DemCount[STUB_DIAG_IDS];
 static uint32_t Stub_DemTotal;
@@ -1255,7 +1269,7 @@ Std_ReturnType Dem_SetEventStatus(Dem_EventIdType EventId, Dem_EventStatusType E
 {
     if (EventStatus == DEM_EVENT_STATUS_FAILED)
     {
-        Stub_DemCount[EventId & 0x7U]++;
+        Stub_DemCount[EventId & 0xFU]++;
         Stub_DemTotal++;
     }
 
@@ -1264,14 +1278,14 @@ Std_ReturnType Dem_SetEventStatus(Dem_EventIdType EventId, Dem_EventStatusType E
 
 void IdsM_SetSecurityEvent(IdsM_SecurityEventIdType securityEventId)
 {
-    Stub_IdsMCount[securityEventId & 0x7U]++;
+    Stub_IdsMCount[securityEventId & 0xFU]++;
     Stub_IdsMTotal++;
 }
 
 void IdsM_SetSecurityEventWithContextData(IdsM_SecurityEventIdType securityEventId,
                                           const uint8 *contextData, uint16 contextDataSize)
 {
-    Stub_IdsMCount[securityEventId & 0x7U]++;
+    Stub_IdsMCount[securityEventId & 0xFU]++;
     Stub_IdsMTotal++;
 
     if (contextDataSize == sizeof(Stub_IdsMContext))
@@ -1282,7 +1296,7 @@ void IdsM_SetSecurityEventWithContextData(IdsM_SecurityEventIdType securityEvent
 
 uint32_t Stub_Dem_Count(Dem_EventIdType event)
 {
-    return Stub_DemCount[event & 0x7U];
+    return Stub_DemCount[event & 0xFU];
 }
 
 uint32_t Stub_Dem_Total(void)
@@ -1292,7 +1306,7 @@ uint32_t Stub_Dem_Total(void)
 
 uint32_t Stub_IdsM_Count(IdsM_SecurityEventIdType event)
 {
-    return Stub_IdsMCount[event & 0x7U];
+    return Stub_IdsMCount[event & 0xFU];
 }
 
 uint32_t Stub_IdsM_Total(void)
@@ -1346,6 +1360,7 @@ static uint32_t Stub_NvMMainCount;
 static uint32_t Stub_NvMViolations;
 static bool Stub_NvMStall;
 static bool Stub_NvMFailedReadCopies;
+static bool Stub_NvMReadWithoutData;
 static bool Stub_NvMFailStatus;
 static bool Stub_NvMTear;
 
@@ -1418,6 +1433,11 @@ void Stub_NvM_Stall(bool stall)
 void Stub_NvM_FailedReadCopies(bool copies)
 {
     Stub_NvMFailedReadCopies = copies;
+}
+
+void Stub_NvM_ReadWithoutData(bool none)
+{
+    Stub_NvMReadWithoutData = none;
 }
 
 void Stub_NvM_FailStatus(bool fail)
@@ -1563,7 +1583,11 @@ static void Stub_NvM_ReadCopies(void)
 
     if (Stub_NvMState[copy] == STUB_NVM_VALID)
     {
-        if (Stub_NvMJobResult == NVM_REQ_OK)
+        if ((Stub_NvMJobResult == NVM_REQ_OK) && Stub_NvMReadWithoutData)
+        {
+            /* a faulty NVRAM Manager: success, and the destination untouched */
+        }
+        else if (Stub_NvMJobResult == NVM_REQ_OK)
         {
             (void)memcpy(Stub_NvMDestination, Stub_NvMBlock[copy], STUB_NVM_BLOCK_LEN);
             Stub_NvMLastRead = copy;
@@ -1757,6 +1781,8 @@ void Stub_Reset(void)
     Stub_CsmCalls = 0U;
     Stub_CsmFailNth = 0U;
     Stub_CsmFailResult = E_NOT_OK;
+    Stub_CsmFailRun = 0U;
+    Stub_CsmFailRunResult = E_NOT_OK;
     Stub_CsmMacLength = 16U;
     Stub_CsmLastJob = 0xFFFFFFFFU;
     Stub_CsmLastVerifyBits = 0U;
@@ -1789,6 +1815,7 @@ void Stub_Reset(void)
     Stub_NvMTear = false;
     Stub_NvMStall = false;
     Stub_NvMFailedReadCopies = false;
+    Stub_NvMReadWithoutData = false;
     Stub_NvMFailStatus = false;
     (void)memset(Stub_NvMFailCount, 0, sizeof(Stub_NvMFailCount));
     (void)memset(Stub_NvMRejectCount, 0, sizeof(Stub_NvMRejectCount));
