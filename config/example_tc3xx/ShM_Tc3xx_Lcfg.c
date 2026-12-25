@@ -6,6 +6,7 @@
  * files IfxStm_reg.h and IfxCpu_reg.h); check them for the derivative in use.
  */
 #include "ShM_Tc3xx.h"
+#include "ShM_Tc3xx_SafeState.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_Lcfg.h"
 #include "Csm.h"
@@ -17,6 +18,7 @@
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Safety;
 static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Safety;
+static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Safety;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
@@ -24,6 +26,7 @@ static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Safety;
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Ctrl;
 static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Ctrl;
+static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Ctrl;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
@@ -31,12 +34,15 @@ static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Ctrl;
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Com;
 static ShM_Tc3xx_TrapTestType ShM_Tc3xx_TrapTest_Com;
+static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Com;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
 #define SHM_START_SEC_PRIVILEGED
 #include "ShM_MemMap.h"
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Privileged;
+/* State of the safe state monitor: only trusted code can write it. */
+static ShM_Tc3xx_SafeStateMonitorType ShM_Tc3xx_SafeStateMonitor;
 /* Target of the MPU trap test: no non-trusted OS-Application can read or
  * write this section, and nothing uses the word. */
 static volatile uint32_t ShM_Tc3xx_ProbeTarget;
@@ -135,4 +141,43 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
     .safeStateEvents = SHM_TC3XX_EVENT_BIT(SHM_EVT_MEMPROT) |
                        SHM_TC3XX_EVENT_BIT(SHM_EVT_INTERNAL_FAULT),
     .otherReaction = PRO_SHUTDOWN
+};
+
+/* ------------------------------------------------------------------------- */
+/* ECU reaction to a safe state request (ShM_Tc3xx_SafeState.h)              */
+/* ------------------------------------------------------------------------- */
+
+/* Number of the software alarm (ALM10[n]) reserved for ShM. The integration
+ * configures its reaction in the SMU: here assumed to be the fault
+ * signalling protocol, which opens the external safety path. */
+#define SHM_TC3XX_SMU_SW_ALARM          (3U)
+
+/* Time for the external safety path and for the storage of the event before
+ * the watchdog resets the ECU: 5 cycles of the 10 ms task of the monitor. */
+#define SHM_TC3XX_RESET_DELAY_CYCLES    (5U)
+
+/* A request of every partition leads to the ECU reaction: a deviating memory
+ * protection of the QM partition endangers the ASIL partitions as well. */
+static const ShM_Tc3xx_SafeStatePartitionCfgType ShM_Tc3xx_SafeStatePartitions[SHM_NUM_PARTITIONS] =
+{
+    /* SHM_PARTITION_SAFETY */
+    { &ShM_Tc3xx_SafeStateRequest_Safety, true, true,
+      WdgMConf_WdgMSupervisedEntity_ShM_Safety, WdgMConf_WdgMCheckpoint_ShM_Safety_Alive },
+    /* SHM_PARTITION_CTRL */
+    { &ShM_Tc3xx_SafeStateRequest_Ctrl, true, true,
+      WdgMConf_WdgMSupervisedEntity_ShM_Ctrl, WdgMConf_WdgMCheckpoint_ShM_Ctrl_Alive },
+    /* SHM_PARTITION_COM */
+    { &ShM_Tc3xx_SafeStateRequest_Com, true, true,
+      WdgMConf_WdgMSupervisedEntity_ShM_Com, WdgMConf_WdgMCheckpoint_ShM_Com_Alive }
+};
+
+const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
+{
+    .partitions        = ShM_Tc3xx_SafeStatePartitions,
+    .monitor           = &ShM_Tc3xx_SafeStateMonitor,
+    .monitorEntity     = WdgMConf_WdgMSupervisedEntity_ShM_Monitor,
+    .monitorCheckpoint = WdgMConf_WdgMCheckpoint_ShM_Monitor_Alive,
+    .smuAlarm          = SHM_TC3XX_SMU_SW_ALARM,
+    .activateFsp       = true,
+    .resetDelay        = SHM_TC3XX_RESET_DELAY_CYCLES
 };

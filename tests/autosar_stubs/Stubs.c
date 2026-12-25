@@ -90,6 +90,14 @@ void Stub_Os_SetContext(ApplicationType application, bool supervisor)
     Stub_Supervisor = supervisor;
 }
 
+bool Stub_Os_SetSupervisor(bool supervisor)
+{
+    const bool previous = Stub_Supervisor;
+
+    Stub_Supervisor = supervisor;
+    return previous;
+}
+
 void Stub_Os_SetTaskApplication(TaskType task, ApplicationType application)
 {
     Stub_TaskApp[task] = application;
@@ -1006,6 +1014,211 @@ void Stub_PduR_Clear(void)
 }
 
 /* ========================================================================= */
+/* SMU                                                                       */
+/* ========================================================================= */
+
+#define STUB_SMU_ADDR_CMD   (0xF0036820U)
+#define STUB_SMU_ADDR_STS   (0xF0036824U)
+#define STUB_SMU_ADDR_DBG   (0xF0036838U)
+#define STUB_SMU_ADDR_AG10  (0xF00369E8U)
+#define STUB_SMU_COMMANDS   (16U)
+
+static uint32_t Stub_SmuState;
+static uint32_t Stub_SmuStatus;
+static uint32_t Stub_SmuAlarms;
+static bool Stub_SmuFsp;
+static bool Stub_SmuToFault;
+static bool Stub_SmuLoseAlarm;
+static bool Stub_SmuFail[STUB_SMU_COMMANDS];
+static uint32_t Stub_SmuCount[STUB_SMU_COMMANDS];
+static uint32_t Stub_SmuIllegal;
+
+uint32_t ShM_HwSim_SmuRead(uint32_t address)
+{
+    uint32_t value = 0U;
+
+    if (address == STUB_SMU_ADDR_DBG)
+    {
+        value = Stub_SmuState;
+    }
+    else if (address == STUB_SMU_ADDR_STS)
+    {
+        value = Stub_SmuStatus;
+    }
+    else if (address == STUB_SMU_ADDR_AG10)
+    {
+        value = Stub_SmuAlarms;
+    }
+    else
+    {
+        /* SMU_CMD and everything else read as 0 */
+    }
+    return value;
+}
+
+void ShM_HwSim_SmuWrite(uint32_t address, uint32_t value)
+{
+    if ((address != STUB_SMU_ADDR_CMD) || !Stub_Supervisor)
+    {
+        Stub_SmuIllegal++;
+    }
+    else
+    {
+        const uint32_t command = value & 0xFU;
+        const uint32_t argument = (value >> 4U) & 0xFU;
+        bool failed = Stub_SmuFail[command];
+
+        Stub_SmuCount[command]++;
+
+        if (!failed)
+        {
+            if (command == STUB_SMU_CMD_ALARM)
+            {
+                /* by command only in the RUN and in the FAULT state */
+                if (Stub_SmuState == STUB_SMU_START)
+                {
+                    failed = true;
+                }
+                else if (!Stub_SmuLoseAlarm)
+                {
+                    Stub_SmuAlarms |= ((uint32_t)1U << argument);
+                    if (Stub_SmuToFault)
+                    {
+                        Stub_SmuState = STUB_SMU_FAULT;
+                        Stub_SmuFsp = true;
+                    }
+                }
+                else
+                {
+                    /* accepted, no alarm */
+                }
+            }
+            else if (command == STUB_SMU_CMD_FSP)
+            {
+                Stub_SmuFsp = true;
+            }
+            else
+            {
+                failed = true;
+            }
+        }
+
+        Stub_SmuStatus = (value & 0xFFU) | (failed ? 0x100U : 0U);
+    }
+}
+
+void Stub_Smu_SetState(uint32_t state)
+{
+    Stub_SmuState = state;
+}
+
+uint32_t Stub_Smu_State(void)
+{
+    return Stub_SmuState;
+}
+
+void Stub_Smu_AlarmLeadsToFault(bool enable)
+{
+    Stub_SmuToFault = enable;
+}
+
+void Stub_Smu_FailCommand(uint32_t command, bool fail)
+{
+    Stub_SmuFail[command & 0xFU] = fail;
+}
+
+void Stub_Smu_LoseAlarm(bool lose)
+{
+    Stub_SmuLoseAlarm = lose;
+}
+
+uint32_t Stub_Smu_Alarms(void)
+{
+    return Stub_SmuAlarms;
+}
+
+bool Stub_Smu_FspActive(void)
+{
+    return Stub_SmuFsp;
+}
+
+uint32_t Stub_Smu_Commands(uint32_t command)
+{
+    return Stub_SmuCount[command & 0xFU];
+}
+
+uint32_t Stub_Smu_IllegalWrites(void)
+{
+    return Stub_SmuIllegal;
+}
+
+/* ========================================================================= */
+/* WdgM                                                                      */
+/* ========================================================================= */
+
+#define STUB_WDGM_ENTITIES  (8U)
+
+static uint32_t Stub_WdgMCount[STUB_WDGM_ENTITIES];
+static uint32_t Stub_WdgMSince[STUB_WDGM_ENTITIES];
+static bool Stub_WdgMSupervised[STUB_WDGM_ENTITIES];
+static uint32_t Stub_WdgMResets;
+static bool Stub_WdgMExpired;
+static Std_ReturnType Stub_WdgMResult;
+
+Std_ReturnType WdgM_CheckpointReached(WdgM_SupervisedEntityIdType SEID,
+                                      WdgM_CheckpointIdType CheckpointID)
+{
+    (void)CheckpointID;
+    Stub_WdgMCount[SEID % STUB_WDGM_ENTITIES]++;
+    Stub_WdgMSince[SEID % STUB_WDGM_ENTITIES]++;
+    return Stub_WdgMResult;
+}
+
+void WdgM_PerformReset(void)
+{
+    Stub_WdgMResets++;
+}
+
+uint32_t Stub_WdgM_Indications(WdgM_SupervisedEntityIdType entity)
+{
+    return Stub_WdgMCount[entity % STUB_WDGM_ENTITIES];
+}
+
+uint32_t Stub_WdgM_Resets(void)
+{
+    return Stub_WdgMResets;
+}
+
+void Stub_WdgM_SetResult(Std_ReturnType result)
+{
+    Stub_WdgMResult = result;
+}
+
+void Stub_WdgM_Supervise(WdgM_SupervisedEntityIdType entity)
+{
+    Stub_WdgMSupervised[entity % STUB_WDGM_ENTITIES] = true;
+}
+
+bool Stub_WdgM_SupervisionCycle(void)
+{
+    uint32_t i;
+
+    if (Stub_WdgMResets != 0U)
+    {
+        Stub_WdgMExpired = true;
+    }
+    for (i = 0U; i < STUB_WDGM_ENTITIES; i++)
+    {
+        if (Stub_WdgMSupervised[i] && (Stub_WdgMSince[i] == 0U))
+        {
+            Stub_WdgMExpired = true;
+        }
+        Stub_WdgMSince[i] = 0U;
+    }
+    return !Stub_WdgMExpired;
+}
+
+/* ========================================================================= */
 /* Dem / IdsM                                                                */
 /* ========================================================================= */
 #define STUB_DIAG_IDS       (8U)
@@ -1131,6 +1344,23 @@ void Stub_Reset(void)
     Stub_FeeForce = false;
 
     Stub_PduR_Clear();
+
+    Stub_SmuState = STUB_SMU_RUN;
+    Stub_SmuStatus = 0U;
+    Stub_SmuAlarms = 0U;
+    Stub_SmuFsp = false;
+    Stub_SmuToFault = true;
+    Stub_SmuLoseAlarm = false;
+    (void)memset(Stub_SmuFail, 0, sizeof(Stub_SmuFail));
+    (void)memset(Stub_SmuCount, 0, sizeof(Stub_SmuCount));
+    Stub_SmuIllegal = 0U;
+
+    (void)memset(Stub_WdgMCount, 0, sizeof(Stub_WdgMCount));
+    (void)memset(Stub_WdgMSince, 0, sizeof(Stub_WdgMSince));
+    (void)memset(Stub_WdgMSupervised, 0, sizeof(Stub_WdgMSupervised));
+    Stub_WdgMResets = 0U;
+    Stub_WdgMExpired = false;
+    Stub_WdgMResult = E_OK;
 
     (void)memset(Stub_DemCount, 0, sizeof(Stub_DemCount));
     Stub_DemTotal = 0U;

@@ -8,6 +8,13 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(SHM_COVERAGE "Instrument the stack for gcov" OFF)
 option(SHM_SANITIZE "Build with ASan + UBSan" OFF)
 
+# Before the first target: the options of a directory reach only the targets
+# that are created after them, and the stack itself must be instrumented.
+if(SHM_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -g)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 set(SHM_WARNINGS
     -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion -Wshadow
     -Wcast-qual -Wcast-align -Wstrict-prototypes -Wmissing-prototypes
@@ -43,6 +50,7 @@ set(SHM_AUTOSAR_INCLUDES
 
 add_library(shm_autosar OBJECT
     port/tc3xx/ShM_Port_Tc3xx.c
+    port/tc3xx/ShM_Tc3xx_SafeState.c
     bsw/ShM_FvM.c
     bsw/ShM_PduR.c)
 target_include_directories(shm_autosar PRIVATE ${SHM_AUTOSAR_INCLUDES})
@@ -69,11 +77,6 @@ if(SHM_COVERAGE)
     target_compile_options(shm PRIVATE --coverage -O0 -g)
     target_compile_options(shm_autosar PRIVATE --coverage -O0 -g)
     add_link_options(--coverage)
-endif()
-
-if(SHM_SANITIZE)
-    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -g)
-    add_link_options(-fsanitize=address,undefined)
 endif()
 
 # --- tests -------------------------------------------------------------------

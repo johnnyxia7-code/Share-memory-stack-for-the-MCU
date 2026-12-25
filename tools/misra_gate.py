@@ -21,7 +21,7 @@ BASELINE = {
     "misra-c2012-2.5": (20, "DEV-04 macros of the public interface, of the memory "
                             "mapping and of the target-only register access, "
                             "unused inside the analysed files"),
-    "misra-c2012-20.1": (29, "DEV-05 AUTOSAR memory mapping: #include of "
+    "misra-c2012-20.1": (22, "DEV-05 AUTOSAR memory mapping: #include of "
                              "ShM_MemMap.h between declarations"),
     "misra-c2012-20.5": (11, "DEV-05 AUTOSAR memory mapping: #undef of the "
                              "section keyword in ShM_MemMap.h"),

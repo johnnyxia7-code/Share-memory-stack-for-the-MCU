@@ -6,101 +6,27 @@
  * Runs in ShM_Tc3xx_DispatchEvents(), i.e. in a QM context of the reporting
  * partition, never inside a safety function.
  *
- * Example safe state callout: stores the request in a word the reporting
- * context may write. It is called inside safety functions and in the
+ * Example safe state callout: hands the request to the ECU reaction
+ * (ShM_Tc3xx_SafeState.h). It is called inside safety functions and in the
  * ProtectionHook, so it does nothing else.
  */
 #include "ShM_Tc3xx.h"
-#include "ShM_Integration.h"
-#include "ShM_Lcfg.h"
+#include "ShM_Tc3xx_SafeState.h"
 #include "Dem.h"
 #include "IdsM.h"
 
 /* ------------------------------------------------------------------------- */
-/* Safe state requests: one word per partition in its private RAM, one for   */
-/* requests from supervisor mode without a partition                         */
+/* Safe state                                                                */
 /* ------------------------------------------------------------------------- */
-#define SHM_CBK_SAFE_STATE_REQUESTED    (0xD1C3A5E7U)
 
-#define SHM_START_SEC_PRIVATE_SAFETY
-#include "ShM_MemMap.h"
-static volatile uint32_t ShM_Cbk_SafeState_Safety;
-#define SHM_STOP_SEC
-#include "ShM_MemMap.h"
-
-#define SHM_START_SEC_PRIVATE_CTRL
-#include "ShM_MemMap.h"
-static volatile uint32_t ShM_Cbk_SafeState_Ctrl;
-#define SHM_STOP_SEC
-#include "ShM_MemMap.h"
-
-#define SHM_START_SEC_PRIVATE_COM
-#include "ShM_MemMap.h"
-static volatile uint32_t ShM_Cbk_SafeState_Com;
-#define SHM_STOP_SEC
-#include "ShM_MemMap.h"
-
-#define SHM_START_SEC_PRIVILEGED
-#include "ShM_MemMap.h"
-static volatile uint32_t ShM_Cbk_SafeState_Privileged;
-#define SHM_STOP_SEC
-#include "ShM_MemMap.h"
-
-static volatile uint32_t *const ShM_Cbk_SafeState[SHM_NUM_PARTITIONS] =
-{
-    &ShM_Cbk_SafeState_Safety, &ShM_Cbk_SafeState_Ctrl, &ShM_Cbk_SafeState_Com
-};
-
-/* A request without a partition comes from supervisor mode (start-up code,
- * a trusted task, the ProtectionHook), which may write the privileged word. */
+/* The request is stored where the reporting context may write, and raises
+ * the SMU alarm at once if that context is supervisor mode (ProtectionHook,
+ * start-up code). The monitor ShM_Tc3xx_SafeState_MainFunction() does the
+ * rest. */
 void ShM_Tc3xx_Cbk_SafeState(ShM_PartitionIdType partition, ShM_ChannelIdType channel,
                              ShM_EventType event)
 {
-    (void)channel;
-    (void)event;
-
-    if ((uint32_t)partition < SHM_NUM_PARTITIONS)
-    {
-        *ShM_Cbk_SafeState[partition] = SHM_CBK_SAFE_STATE_REQUESTED;
-    }
-    else
-    {
-        ShM_Cbk_SafeState_Privileged = SHM_CBK_SAFE_STATE_REQUESTED;
-    }
-}
-
-/* Anything but "never written" counts as a request. */
-bool ShM_Integration_SafeStateRequested(ShM_PartitionIdType partition)
-{
-    return (((uint32_t)partition >= SHM_NUM_PARTITIONS) || (*ShM_Cbk_SafeState[partition] != 0U));
-}
-
-bool ShM_Integration_EcuSafeStateRequested(void)
-{
-    bool requested = (ShM_Cbk_SafeState_Privileged != 0U);
-    uint32_t i;
-
-    for (i = 0U; i < SHM_NUM_PARTITIONS; i++)
-    {
-        if (*ShM_Cbk_SafeState[i] != 0U)
-        {
-            requested = true;
-        }
-    }
-
-    return requested;
-}
-
-void ShM_Integration_ClearSafeStateRequests(void)
-{
-    uint32_t i;
-
-    for (i = 0U; i < SHM_NUM_PARTITIONS; i++)
-    {
-        *ShM_Cbk_SafeState[i] = 0U;
-    }
-
-    ShM_Cbk_SafeState_Privileged = 0U;
+    ShM_Tc3xx_SafeState_Request(partition, channel, event);
 }
 
 #define SHM_CBK_NO_DEM      ((Dem_EventIdType)0U)

@@ -82,6 +82,8 @@ per partition (latched `FAULT`).
 | SM-15 | Safe state reaction to lost memory protection. Per partition configured (`memProtReaction`): report only, or enter the latched FAULT state in the call that detects the deviation. `ShM_EnterSafeState` gives the same reaction to a supervision outside the stack. On TC3xx the configured events also call a safe state callout of the integrator in the detecting context | `ShM_MainFunction`, `ShM_EnterSafeState`, port (`ShM_Tc3xx_CheckMpu`, `ShM_Tc3xx_MpuTrapTest`, `ShM_Tc3xx_Cbk_SafeState`) | continued exchange of data by a partition that is no longer isolated | partition silent, peers see the timeout (SM-07); ECU safe state requested |
 | SM-16 | Trap test of the MPU (TC3xx): a probe task of each partition accesses a word the partition must not access; the test passes only if the access ended in the ProtectionHook | port (`ShM_Tc3xx_MpuTrapTest`, `ShM_Tc3xx_MpuTrapProbe`) | MPU that does not trap although its registers are correct (latent fault of SM-01); protection never switched on; target accessible | event, SM-15 |
 | SM-17 | Handling of a memory protection error in the ProtectionHook (TC3xx): only the announced access of a probe task is taken for the test; every other error is reported, answered with the OS reaction configured for the partition and leads to the safe state request | port (`ShM_Tc3xx_ProtectionHook`) | access violation by a partition; a violation hidden behind the trap test | OS-Application or ECU stopped as configured; event; ECU safe state requested |
+| SM-18 | ECU reaction (TC3xx): a monitor in a trusted task turns a safe state request into a software alarm of the SMU and a command of the fault signalling protocol, checks that the SMU confirms both, and requests a watchdog reset if it does not or after a configured time. Requests made in supervisor mode raise the alarm in the requesting call. The reaction is latched in memory only trusted code can write | port (`ShM_Tc3xx_SafeState_Request`, `ShM_Tc3xx_SafeState_MainFunction`) | a safe state request that stays without reaction of the ECU; an SMU that does not take the alarm | SMU alarm reaction (fault signalling pin), watchdog reset |
+| SM-19 | Alive indication (TC3xx): a partition that asked for the safe state no longer reports its checkpoint to the Watchdog Manager; the monitor reports its own only while there is neither request nor reaction | port (`ShM_Tc3xx_SafeState_Alive`, `ShM_Tc3xx_SafeState_MainFunction`), Watchdog Manager | monitor of SM-18 that does not run, runs without supervisor mode or cannot reach the SMU | watchdog no longer served: reset |
 
 Diagnostic coverage claims for the individual mechanisms have to be made in the item level safety
 analysis. As orientation: CRC-32/P4 detects all errors of up to 5 bits in a protected block of up to
@@ -103,6 +105,7 @@ every single bit flip in a slot is either detected or does not alter the deliver
 | MPU setting changed | ≤ `T_main` (stack), period of `ShM_Tc3xx_CheckMpu` (all objects) | 0 – event; with `SHM_REACTION_FAIL_SILENT` the partition is in FAULT in the same call (SM-15); peers detect it within `T_to` + min(`T_rd`, `T_main`) |
 | MPU does not trap (TC3xx) | period of `ShM_Tc3xx_MpuTrapTest` | as above |
 | Access violation by a partition (TC3xx) | at the access (trap) | reaction of the OS in the ProtectionHook; safe state request in the hook |
+| Safe state requested for the ECU (TC3xx) | – | request in supervisor mode: SMU alarm in the requesting call. Request of a partition: SMU alarm ≤ one period of the monitor; watchdog reset `resetDelay` cycles later, or in the same cycle if the SMU does not confirm. Independent of the monitor: the alive supervision of the partition expires (SM-19) |
 | Guard word destroyed, published index corrupted | ≤ `T_main` | event; index repaired |
 
 Example for assumption TSR-A3 (1 ms channel, 10 ms detection): `T_to` = 5 ms, `T_rd` = 1 ms,
@@ -115,7 +118,10 @@ ShM has one safe state per partition: the latched FAULT state, in which the part
 publishes nor delivers data (SSR-014). Its peers are not told; they detect the silence by the
 reception timeout and apply their substitute values (AoU-08). What ShM cannot do is bring the
 vehicle function to a safe state. For that the port for TC3xx calls a callout of the integrator
-(SM-15) at the moment a configured event is detected.
+(SM-15) at the moment a configured event is detected, and its ECU reaction turns the request into
+an alarm of the SMU, the fault signalling protocol and a watchdog reset (SM-18). The alive
+supervision of the Watchdog Manager is the second, independent path (SM-19): it acts when the
+monitor of SM-18 does not.
 
 | Cause | Reaction of ShM | Request to the ECU (TC3xx) |
 |---|---|---|
@@ -191,9 +197,14 @@ Effect is stated without the mechanism; "Residual" with it.
 | 33 | PduR adapter | wrong PDU id mapping (configuration) | data on the wrong channel | data id and length are checked by ShM on the channel; routing configuration is reviewed (AoU-18) | assumption; ASIL data does not rely on the PduR (AoU-T11) |
 | 34 | PduR adapter | receive loop does not end with a fast writer | task overrun | at most `maxPerCycle` PDUs per channel and call (IR-016) | none |
 | 35 | MPU (hardware, OS configuration) | does not trap an illegal access although the registers read back correctly | private data of a partition can be corrupted unnoticed (latent fault of SM-01) | SM-16 trap test per partition; reaction SM-15 | detection time = period of the trap test; a fault limited to other addresses than the probe target is not found |
-| 36 | Partition | keeps publishing after its memory protection was found deviating | data computed from possibly corrupted private data reaches ASIL D readers with a valid CRC | SM-15: partition silent in the detecting call, readers detect the timeout; ECU safe state requested | reaction of the ECU is the integrator's (AoU-T16) |
+| 36 | Partition | keeps publishing after its memory protection was found deviating | data computed from possibly corrupted private data reaches ASIL D readers with a valid CRC | SM-15: partition silent in the detecting call, readers detect the timeout; ECU safe state requested, SM-18, SM-19 | the reaction of the SMU alarm, the external safety path and the watchdog are configured by the integrator (AoU-T19 … AoU-T21) |
 | 37 | ProtectionHook handler | takes a real violation for the trap test | violation not reported, partition not stopped | SM-17: only the probe task, only while its partition announced the access, never an ISR; the access itself is still refused by the MPU | a compromised partition can make its own probe task perform one refused access per announcement without being stopped (07, chapter 9) |
 | 38 | Trap test | does not run, or its result is wrong (probe task not activated or not preempting, hook not reached, state corrupted) | MPU fault stays latent | every such case fails the test (IR-024); result stored redundantly | none found on host |
+| 39 | Monitor of the ECU reaction | does not run, runs too late or runs without supervisor mode | a request of a partition is not turned into an SMU alarm | SM-19: the partition withholds its checkpoint and the checkpoint of the monitor is missing, the Watchdog Manager stops serving the watchdog; requests made in supervisor mode do not need the monitor for the alarm | reaction time of this path = alive supervision of the Watchdog Manager |
+| 40 | SMU command interface | SMU not in the RUN state, command refused, alarm not set | no alarm reaction although the monitor reacted | SM-18: state, command result and alarm status are read back; watchdog reset in the same cycle | an SMU that confirms the alarm but does not react is covered by the reset after `resetDelay` only; not at all with `SHM_TC3XX_SAFESTATE_NO_RESET` |
+| 41 | Safe state request | damaged or lost | request lost | every content other than the idle pattern is a request; the monitor latches the reaction in memory only trusted code can write | a faulty partition that overwrites its own request with the idle pattern within one period of the monitor withdraws it; the ProtectionHook and the checks of the other partitions remain |
+| 42 | State of the monitor | damaged | reaction lost, or started without cause | stored with its complement; a damaged state starts the reaction and requests the reset in the same cycle | reset without cause after a fault of that RAM cell: availability only |
+| 43 | Partition | asks for the safe state without cause (fault or attack) | loss of availability of the ECU | accepted: the reaction is in the safe direction; `ecuReaction` can be switched off per partition | – |
 
 Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md)).
@@ -213,6 +224,7 @@ Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 | MPU configuration | all partitions | cascading | SM-10 read-back, SM-16 trap test, SM-15 reaction, SM-11 guards, end-to-end checks independent of the MPU |
 | Same OS answers the identity and the access right queries | access control and its supervision | common cause | OS developed to ASIL D (AoU-T02); MPU registers of the core and bus level protection registers read back independently of the OS; end-to-end checks |
 | Same data flash for both trip counter records | epoch | common cause | fail closed; availability only |
+| Same request, same core and same clock for both paths of the ECU reaction | SM-18, SM-19 | common cause | the paths end in different hardware (SMU and fault signalling pin; watchdog) and run in different contexts (trusted task; task of the partition and the Watchdog Manager); the watchdog is assumed to have a time base the software cannot stop (AoU-T21); lockstep and clock monitoring (AoU-01) |
 
 ## 8 Mapping to ISO 26262-6
 
@@ -223,11 +235,11 @@ Rows 25 … 34 belong to the integration for AURIX TC3xx and AUTOSAR
 | Range checks of input and output data | SM-13, parameter checks of the API |
 | Plausibility check | counter, index and state code plausibility (SM-05, SM-12, SM-13) |
 | Detection of data errors | CRC (SM-03), multiple storage (SM-12), signature (SM-09) |
-| External monitoring facility | assumed: watchdog / program flow monitoring of the calling tasks (AoU-15) |
+| External monitoring facility | assumed: watchdog / program flow monitoring of the calling tasks (AoU-15); on TC3xx used by SM-19 for the tasks that carry the safe state request |
 | Temporal monitoring | SM-07 |
 | Diverse redundancy in the design | CRC and MAC on authenticated channels; table CRC verified against bit-wise CRC in test |
 | Access violation control | SM-01, SM-10, SM-16, SM-17, API access check |
-| Deactivation to reach a safe state | SM-14, SM-15 |
+| Deactivation to reach a safe state | SM-14, SM-15, SM-18, SM-19 |
 | Static recovery | scrubbing of published indices (SM-11); re-synchronisation of the counter |
 | Graceful degradation | per channel and per partition containment; decision by the application |
 | Access permission management | SM-01 |

@@ -12,6 +12,7 @@
 #include "ShM_Port.h"
 #include "ShM_Lcfg.h"
 #include "ShM_Tc3xx.h"
+#include "ShM_Tc3xx_SafeState.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
 #include "ShM_FvM_Prv.h"
@@ -2234,6 +2235,16 @@ static void test_mpu_trap_faults(void)
     Stub_Hw_DisableTraps(false);
 }
 
+/* Withdraws the requests as only the start-up code can. */
+static bool clear_requests(void)
+{
+    const bool supervisor = Stub_Os_SetSupervisor(true);
+    const bool ok = (ShM_Tc3xx_SafeState_Init() == SHM_E_OK);
+
+    (void)Stub_Os_SetSupervisor(supervisor);
+    return ok;
+}
+
 /* A memory protection error that is no trap test: reported for the trusted
  * context, the safe state is requested for @p partition (or without
  * partition), the hook answers @p reaction. */
@@ -2253,7 +2264,7 @@ static bool violation(ProtectionReturnType answer, ProtectionReturnType reaction
         }
     }
 
-    ShM_Integration_ClearSafeStateRequests();
+    ok = clear_requests() && ok;
 
     return ok;
 }
@@ -2350,6 +2361,453 @@ static void test_protection_hook(void)
     CHECK_EQ(pending_all(), 0U);
 }
 
+/* ------------------------------------------------------------------------- */
+/* ECU reaction: SMU alarm, fault signalling protocol, watchdog              */
+/* ------------------------------------------------------------------------- */
+
+#define REQUEST_IDLE        (0x3C5AA5C3U)
+#define ENTITY_MONITOR      WdgMConf_WdgMSupervisedEntity_ShM_Monitor
+#define SMU_ALARM_BIT       (0x00000008U)       /* ALM10[3] of the example */
+#define RESET_DELAY         (5U)                /* cycles of the example   */
+#define ST_REACTING         SHM_TC3XX_SAFESTATE_REACTING
+#define ST_ALARM            SHM_TC3XX_SAFESTATE_ALARM
+#define ST_ALARM_FAILED     SHM_TC3XX_SAFESTATE_ALARM_FAILED
+#define ST_RESET            SHM_TC3XX_SAFESTATE_RESET
+
+static const WdgM_SupervisedEntityIdType ENTITY_OF[SHM_NUM_PARTITIONS] =
+{
+    WdgMConf_WdgMSupervisedEntity_ShM_Safety,
+    WdgMConf_WdgMSupervisedEntity_ShM_Ctrl,
+    WdgMConf_WdgMSupervisedEntity_ShM_Com
+};
+
+static ShM_Tc3xx_SafeStateMonitorType *monitor(void)
+{
+    return ShM_Tc3xx_SafeStateConfig.monitor;
+}
+
+static ShM_Tc3xx_SafeStateRequestType *request_of(ShM_PartitionIdType partition)
+{
+    return ShM_Tc3xx_SafeStateConfig.partitions[partition].request;
+}
+
+static uint32_t cause(ShM_EventType event, ShM_PartitionIdType partition, ShM_ChannelIdType channel)
+{
+    return ((uint32_t)event << 24U) | ((uint32_t)partition << 16U) | (uint32_t)channel;
+}
+
+/* one activation of the cyclic task of every partition */
+static void partitions_cycle(void)
+{
+    as(SHM_PARTITION_SAFETY);
+    ShM_Integration_Task_Safety_1ms();
+    as(SHM_PARTITION_CTRL);
+    ShM_Integration_Task_Ctrl_1ms();
+    as(SHM_PARTITION_COM);
+    ShM_Integration_Task_Com_5ms();
+}
+
+/* one activation of the trusted task that holds the monitor */
+static void monitor_cycle(void)
+{
+    as_bsw();
+    ShM_Integration_Task_Bsw_10ms();
+}
+
+static uint32_t status(void)
+{
+    as_bsw();
+    return ShM_Tc3xx_SafeState_GetStatus();
+}
+
+static uint32_t smu_commands(void)
+{
+    return Stub_Smu_Commands(STUB_SMU_CMD_ALARM) + Stub_Smu_Commands(STUB_SMU_CMD_FSP);
+}
+
+/* A partition asks for the safe state in user mode. */
+static void request_by(ShM_PartitionIdType partition)
+{
+    as(partition);
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_INTERNAL_FAULT);
+}
+
+/* The cycle of the monitor that sees a request and cannot confirm the
+ * alarm: the watchdog reset is requested in that same cycle. */
+static bool resets_at_once(void)
+{
+    monitor_cycle();
+    return (Stub_WdgM_Resets() == 1U) &&
+           (status() == (ST_REACTING | ST_ALARM_FAILED | ST_RESET)) &&
+           (Stub_WdgM_Indications(ENTITY_MONITOR) == 0U) &&
+           (Stub_Smu_IllegalWrites() == 0U);
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-46 ECU reaction to a request of a partition                            */
+/* ------------------------------------------------------------------------- */
+static void test_ecu_reaction(void)
+{
+    uint32_t i;
+    uint32_t p;
+
+    setup();
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        Stub_WdgM_Supervise(ENTITY_OF[p]);
+    }
+    Stub_WdgM_Supervise(ENTITY_MONITOR);
+
+    /* --- no request: every entity reports, nothing else happens --------------- */
+    for (i = 0U; i < 3U; i++)
+    {
+        partitions_cycle();
+        monitor_cycle();
+        CHECK(Stub_WdgM_SupervisionCycle());
+    }
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[p]), 3U);
+    }
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 3U);
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK_EQ(Stub_Smu_State(), STUB_SMU_RUN);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(status(), 0U);
+    CHECK(no_request());
+
+    /* --- a partition asks in user mode: stored, nothing else ------------------ */
+    as(SHM_PARTITION_CTRL);
+    ShM_Port_ReportEvent(SHM_CH_VEHICLE_STATE, SHM_EVT_MEMPROT);
+    CHECK(ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_CTRL));
+    CHECK_EQ(request_of(SHM_PARTITION_CTRL)->cause,
+             cause(SHM_EVT_MEMPROT, SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE));
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK_EQ(Stub_Smu_IllegalWrites(), 0U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(status(), 0U);
+
+    /* the first cause is kept */
+    as(SHM_PARTITION_CTRL);
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_INTERNAL_FAULT);
+    CHECK_EQ(request_of(SHM_PARTITION_CTRL)->cause,
+             cause(SHM_EVT_MEMPROT, SHM_PARTITION_CTRL, SHM_CH_VEHICLE_STATE));
+
+    /* --- the next cycle of the monitor: alarm and fault signalling protocol --- */
+    monitor_cycle();
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 1U);
+    CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_FSP), 1U);
+    CHECK(Stub_Smu_FspActive());
+    CHECK_EQ(Stub_Smu_State(), STUB_SMU_FAULT);
+    CHECK_EQ(status(), ST_REACTING | ST_ALARM);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    /* its own checkpoint is withheld from this cycle on */
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 3U);
+
+    /* --- repeated every cycle, also with the SMU in the FAULT state; the
+     *     watchdog reset follows after the configured number of cycles -------- */
+    for (i = 1U; i < RESET_DELAY; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), RESET_DELAY);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_FSP), RESET_DELAY);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK_EQ(status(), ST_REACTING | ST_ALARM | ST_RESET);
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 2U);
+    CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+
+    /* --- latched: neither the partition nor untrusted code can end it --------- */
+    as(SHM_PARTITION_CTRL);
+    request_of(SHM_PARTITION_CTRL)->state = REQUEST_IDLE;
+    CHECK(!ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_CTRL));
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_ACCESS);
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 3U);
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    CHECK(!Stub_WdgM_SupervisionCycle());
+
+    /* --- only the start-up arms the monitor again ----------------------------- */
+    restart();
+    CHECK(no_request());
+    CHECK_EQ(status(), 0U);
+    CHECK_EQ(monitor()->cycles, 0U);
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 4U);
+    CHECK_EQ(Stub_WdgM_Resets(), 3U);
+    CHECK_EQ(Stub_Smu_IllegalWrites(), 0U);
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-47 Faults of the reaction path                                         */
+/* ------------------------------------------------------------------------- */
+static void test_ecu_reaction_faults(void)
+{
+    uint32_t i;
+
+    /* --- the SMU is not in a state that takes the command --------------------- */
+    setup();
+    Stub_Smu_SetState(STUB_SMU_START);
+    request_by(SHM_PARTITION_SAFETY);
+    CHECK(resets_at_once());
+    CHECK_EQ(smu_commands(), 0U);
+
+    setup();
+    Stub_Smu_SetState(3U);
+    request_by(SHM_PARTITION_SAFETY);
+    CHECK(resets_at_once());
+    CHECK_EQ(smu_commands(), 0U);
+
+    /* --- the SMU refuses the alarm command ------------------------------------ */
+    setup();
+    Stub_Smu_FailCommand(STUB_SMU_CMD_ALARM, true);
+    request_by(SHM_PARTITION_CTRL);
+    CHECK(resets_at_once());
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 1U);
+    CHECK_EQ(Stub_Smu_Alarms(), 0U);
+    /* the fault signalling protocol is commanded all the same */
+    CHECK(Stub_Smu_FspActive());
+
+    /* --- the command is accepted, the alarm does not appear ------------------- */
+    setup();
+    Stub_Smu_LoseAlarm(true);
+    request_by(SHM_PARTITION_CTRL);
+    CHECK(resets_at_once());
+    CHECK_EQ(Stub_Smu_Alarms(), 0U);
+
+    /* --- the alarm is there, the fault signalling protocol is refused --------- */
+    setup();
+    Stub_Smu_AlarmLeadsToFault(false);
+    Stub_Smu_FailCommand(STUB_SMU_CMD_FSP, true);
+    request_by(SHM_PARTITION_COM);
+    CHECK(resets_at_once());
+    CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+    CHECK(!Stub_Smu_FspActive());
+
+    /* --- the fault disappears: no reset before the configured time ------------ */
+    Stub_Smu_FailCommand(STUB_SMU_CMD_FSP, false);
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK((status() & ST_ALARM) != 0U);
+
+    /* --- the state of the monitor is damaged: reaction and reset at once ------ */
+    setup();
+    monitor()->state ^= 0x00000100U;
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+    CHECK_EQ(status(), ST_REACTING | ST_ALARM | ST_RESET);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 0U);
+
+    setup();
+    monitor()->stateInv ^= 0x80000000U;
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+
+    /* a value that is no state, stored without contradiction */
+    setup();
+    monitor()->state = 0x12345678U;
+    monitor()->stateInv = ~0x12345678U;
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK_EQ(status(), ST_REACTING | ST_ALARM | ST_RESET);
+    /* afterwards the monitor is in a defined state and stays in the reaction */
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK_EQ(monitor()->cycles, 2U);
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+
+    /* --- the cycle counter does not wrap --------------------------------------- */
+    setup();
+    request_by(SHM_PARTITION_SAFETY);
+    monitor_cycle();
+    monitor()->cycles = 0xFFFFFFFFU;
+    for (i = 0U; i < 3U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(monitor()->cycles, 0xFFFFFFFFU);
+    CHECK_EQ(Stub_WdgM_Resets(), 3U);
+
+    /* --- the monitor runs without supervisor mode: it does nothing, and its
+     *     missing checkpoint stops the watchdog ------------------------------- */
+    setup();
+    Stub_WdgM_Supervise(ENTITY_MONITOR);
+    request_by(SHM_PARTITION_SAFETY);
+    Stub_Os_SetContext(OsApp_Bsw, false);
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK_EQ(Stub_Smu_IllegalWrites(), 0U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 0U);
+    CHECK(!Stub_WdgM_SupervisionCycle());
+
+    /* --- the Watchdog Manager refuses the checkpoint: no reaction of ShM ------ */
+    setup();
+    Stub_WdgM_SetResult(E_NOT_OK);
+    partitions_cycle();
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 1U);
+    CHECK_EQ(status(), 0U);
+    CHECK(no_request());
+    CHECK_EQ(smu_commands(), 0U);
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-48 Watchdog path: alive indications                                    */
+/* ------------------------------------------------------------------------- */
+static void test_watchdog_path(void)
+{
+    uint32_t p;
+
+    /* --- the monitor never runs in this part: the watchdog path alone --------- */
+    setup();
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        Stub_WdgM_Supervise(ENTITY_OF[p]);
+    }
+    partitions_cycle();
+    CHECK(Stub_WdgM_SupervisionCycle());
+    partitions_cycle();
+    CHECK(Stub_WdgM_SupervisionCycle());
+
+    as(SHM_PARTITION_SAFETY);
+    ShM_Port_ReportEvent(SHM_CH_VEHICLE_STATE, SHM_EVT_INTERNAL_FAULT);
+    partitions_cycle();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[SHM_PARTITION_SAFETY]), 2U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[SHM_PARTITION_CTRL]), 3U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[SHM_PARTITION_COM]), 3U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK(!Stub_WdgM_SupervisionCycle());
+
+    /* --- a request word that holds neither pattern is a request --------------- */
+    setup();
+    as(SHM_PARTITION_COM);
+    request_of(SHM_PARTITION_COM)->state = REQUEST_IDLE ^ 0x00010000U;
+    CHECK(ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_COM));
+    partitions_cycle();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[SHM_PARTITION_COM]), 0U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[SHM_PARTITION_CTRL]), 1U);
+    monitor_cycle();
+    CHECK_EQ(status(), ST_REACTING | ST_ALARM);
+
+    /* RAM that was never initialised as well */
+    setup();
+    request_of(SHM_PARTITION_CTRL)->state = 0U;
+    CHECK(ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_CTRL));
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    partitions_cycle();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_OF[SHM_PARTITION_CTRL]), 0U);
+
+    /* --- a caller that is no partition has no checkpoint ---------------------- */
+    setup();
+    as_bsw();
+    ShM_Tc3xx_SafeState_Alive();
+    Stub_Os_SetContext(OsApp_Bsw, false);
+    ShM_Tc3xx_SafeState_Alive();
+    for (p = 0U; p < 8U; p++)
+    {
+        CHECK_EQ(Stub_WdgM_Indications((WdgM_SupervisedEntityIdType)p), 0U);
+    }
+
+    /* --- the checkpoint of the monitor: withheld in the cycle that sees the
+     *     request, before any reset is requested ------------------------------ */
+    setup();
+    Stub_WdgM_Supervise(ENTITY_MONITOR);
+    monitor_cycle();
+    CHECK(Stub_WdgM_SupervisionCycle());
+    request_by(SHM_PARTITION_CTRL);
+    monitor_cycle();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 1U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK(!Stub_WdgM_SupervisionCycle());
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-49 Requests made in supervisor mode, arming                            */
+/* ------------------------------------------------------------------------- */
+static void test_ecu_reaction_supervisor(void)
+{
+    uint32_t dem;
+    uint32_t i;
+
+    /* --- a real violation: the alarm is raised inside the ProtectionHook ------ */
+    setup();
+    dem = Stub_Dem_Total();
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_1ms), PRO_SHUTDOWN);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 1U);
+    CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+    CHECK(Stub_Smu_FspActive());
+    CHECK_EQ(Stub_Smu_IllegalWrites(), 0U);
+    /* neither Dem nor the Watchdog Manager is called in the hook */
+    CHECK_EQ(Stub_Dem_Total(), dem);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK(ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_CTRL));
+    CHECK_EQ(request_of(SHM_PARTITION_CTRL)->cause,
+             cause(SHM_EVT_MEMPROT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE));
+    CHECK_EQ(status(), ST_ALARM);
+
+    /* the monitor takes over */
+    monitor_cycle();
+    CHECK_EQ(status(), ST_REACTING | ST_ALARM);
+    for (i = 0U; i < RESET_DELAY; i++)
+    {
+        CHECK_EQ(Stub_WdgM_Resets(), 0U);
+        monitor_cycle();
+    }
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+
+    /* --- trusted code without partition ---------------------------------------- */
+    setup();
+    as_startup();
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_INTERNAL_FAULT);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 1U);
+    CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+    CHECK_EQ(monitor()->request.cause,
+             cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_INVALID, SHM_CHANNEL_NONE));
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_SAFETY));
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_CTRL));
+    CHECK(!ShM_Integration_SafeStateRequested(SHM_PARTITION_COM));
+    monitor_cycle();
+    CHECK_EQ(status(), ST_REACTING | ST_ALARM);
+
+    /* --- before the SMU runs: nothing is commanded, the first cycle of the
+     *     monitor requests the reset ------------------------------------------ */
+    setup();
+    Stub_Smu_SetState(STUB_SMU_START);
+    as_startup();
+    ShM_Port_ReportEvent(SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK_EQ(status(), ST_ALARM_FAILED);
+    CHECK(resets_at_once());
+
+    /* --- the announced access of the trap test is no request ------------------ */
+    setup();
+    CHECK_EQ(ShM_Integration_CheckAfterStartOs(), SHM_E_OK);
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_OK);
+    CHECK_EQ(smu_commands(), 0U);
+    CHECK(no_request());
+
+    /* --- arming is reserved for supervisor mode -------------------------------- */
+    request_by(SHM_PARTITION_CTRL);
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_ACCESS);
+    CHECK(ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_CTRL));
+    as_startup();
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_OK);
+    CHECK(no_request());
+}
+
 int main(void)
 {
     RUN("TC-24", "IR-001 IR-002", test_port_identity);
@@ -2370,6 +2828,10 @@ int main(void)
     RUN("TC-43", "IR-024", test_mpu_trap_test);
     RUN("TC-44", "IR-022 IR-024", test_mpu_trap_faults);
     RUN("TC-45", "IR-025", test_protection_hook);
+    RUN("TC-46", "IR-026 IR-027", test_ecu_reaction);
+    RUN("TC-47", "IR-027", test_ecu_reaction_faults);
+    RUN("TC-48", "IR-028", test_watchdog_path);
+    RUN("TC-49", "IR-026 IR-029", test_ecu_reaction_supervisor);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

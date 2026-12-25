@@ -14,6 +14,7 @@
 #include "ShM_Port.h"
 #include "ShM_Lcfg.h"
 #include "ShM_Tc3xx.h"
+#include "ShM_Tc3xx_SafeState.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
 #include "ShM_Integration.h"
@@ -76,6 +77,45 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
     /* no event asks for the safe state */
     .safeStateEvents = 0U,
     .otherReaction = PRO_SHUTDOWN
+};
+
+/* --- ECU reaction ---------------------------------------------------------- */
+static ShM_Tc3xx_SafeStateRequestType Request_Safety;
+static ShM_Tc3xx_SafeStateRequestType Request_Ctrl;
+static ShM_Tc3xx_SafeStateRequestType Request_Com;
+static ShM_Tc3xx_SafeStateMonitorType Monitor;
+
+#define ENTITY_CTRL     ((WdgM_SupervisedEntityIdType)2U)
+#define ENTITY_MONITOR  ((WdgM_SupervisedEntityIdType)4U)
+
+static const ShM_Tc3xx_SafeStatePartitionCfgType Reactions[SHM_NUM_PARTITIONS] =
+{
+    /* leads to the ECU reaction, no checkpoint of its own */
+    { &Request_Safety, true, false, (WdgM_SupervisedEntityIdType)0U, (WdgM_CheckpointIdType)0U },
+    /* checkpoint, but its requests are stored only */
+    { &Request_Ctrl, false, true, ENTITY_CTRL, (WdgM_CheckpointIdType)7U },
+    /* neither */
+    { &Request_Com, false, false, (WdgM_SupervisedEntityIdType)0U, (WdgM_CheckpointIdType)0U }
+};
+
+const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
+{
+    .partitions = Reactions,
+    .monitor = &Monitor,
+    .monitorEntity = ENTITY_MONITOR,
+    .monitorCheckpoint = (WdgM_CheckpointIdType)1U,
+#if defined(ALTCFG_UNVERIFIABLE)
+    /* an alarm that does not exist */
+    .smuAlarm = (uint8_t)(SHM_TC3XX_SAFESTATE_MAX_ALARM + 1U),
+    .activateFsp = true,
+    .resetDelay = 0U
+#else
+    /* the last software alarm, no direct command of the fault signalling
+     * protocol, no reset while the SMU confirms the alarm */
+    .smuAlarm = (uint8_t)SHM_TC3XX_SAFESTATE_MAX_ALARM,
+    .activateFsp = false,
+    .resetDelay = SHM_TC3XX_SAFESTATE_NO_RESET
+#endif
 };
 
 static const ApplicationType APP_OF[SHM_NUM_PARTITIONS] = { OsApp_Safety, OsApp_Ctrl, OsApp_Com };
@@ -144,9 +184,16 @@ static void test_alternative_configuration(void)
     uint8_t mac[SHM_MAC_LEN];
     ShM_ChannelIdType channel = 0U;
     uint32_t traps;
+    uint32_t i;
 
     Stub_Reset();
     os_config();
+
+    /* a monitor that was never armed counts as a request */
+    Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    CHECK(ShM_Integration_EcuSafeStateRequested());
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_OK);
+    CHECK(!ShM_Integration_EcuSafeStateRequested());
     Stub_Os_SetContext(OsApp_Safety, false);
 
     /* correct OS configuration, no protection register to compare */
@@ -278,6 +325,71 @@ static void test_alternative_configuration(void)
     CHECK(!ShM_Integration_EcuSafeStateRequested());
     Stub_Os_SetContext(OsApp_Safety, false);
 
+    /* --- ECU reaction with another configuration ------------------------------ */
+    /* CTRL: its request is stored only, it keeps its checkpoint */
+    Stub_Os_SetContext(OsApp_Ctrl, false);
+    ShM_Tc3xx_SafeState_Request(SHM_PARTITION_CTRL, SHM_CH_TORQUE_REQUEST, SHM_EVT_MEMPROT);
+    CHECK(ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_CTRL));
+    ShM_Tc3xx_SafeState_Alive();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_CTRL), 1U);
+
+    /* the same in supervisor mode for such a partition: no alarm */
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    ShM_Tc3xx_SafeState_Request(SHM_PARTITION_COM, SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+    CHECK(ShM_Tc3xx_SafeState_IsRequested(SHM_PARTITION_COM));
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 0U);
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 1U);
+    CHECK(!ShM_Tc3xx_SafeState_IsPending());
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), 0U);
+
+    /* user mode without a partition: nothing is stored */
+    Stub_Os_SetContext(OsApp_Bsw, false);
+    ShM_Tc3xx_SafeState_Request(SHM_PARTITION_INVALID, SHM_CHANNEL_NONE, SHM_EVT_MEMPROT);
+    CHECK(!ShM_Tc3xx_SafeState_IsPending());
+
+    /* partitions without checkpoint report nothing */
+    Stub_Os_SetContext(OsApp_Safety, false);
+    ShM_Tc3xx_SafeState_Alive();
+    Stub_Os_SetContext(OsApp_Com, false);
+    ShM_Tc3xx_SafeState_Alive();
+    CHECK_EQ(Stub_WdgM_Indications((WdgM_SupervisedEntityIdType)0U), 0U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_CTRL), 1U);
+
+    /* SAFETY: the last software alarm, no direct command of the fault
+     * signalling protocol, no reset while the SMU confirms the alarm */
+    Stub_Smu_AlarmLeadsToFault(false);
+    Stub_Os_SetContext(OsApp_Safety, false);
+    ShM_Tc3xx_SafeState_Request(SHM_PARTITION_SAFETY, SHM_CH_VEHICLE_STATE,
+                                SHM_EVT_INTERNAL_FAULT);
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    for (i = 0U; i < 20U; i++)
+    {
+        ShM_Tc3xx_SafeState_MainFunction();
+    }
+    CHECK_EQ(Stub_Smu_Alarms(), 0x00008000U);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 20U);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_FSP), 0U);
+    CHECK(!Stub_Smu_FspActive());
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(),
+             SHM_TC3XX_SAFESTATE_REACTING | SHM_TC3XX_SAFESTATE_ALARM);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 1U);
+
+    /* ... however long the reaction lasts */
+    Monitor.cycles = 0xFFFFFFFFU;
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(Monitor.cycles, 0xFFFFFFFFU);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+
+    /* an alarm the SMU no longer confirms: reset also with this setting */
+    Stub_Smu_FailCommand(STUB_SMU_CMD_ALARM, true);
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), SHM_TC3XX_SAFESTATE_REACTING |
+             SHM_TC3XX_SAFESTATE_ALARM_FAILED | SHM_TC3XX_SAFESTATE_RESET);
+    CHECK_EQ(Stub_Smu_IllegalWrites(), 0U);
+
     /* no job configured: no MAC, the crypto service is not called */
     Stub_Os_SetContext(OsApp_Ctrl, false);
     CHECK_EQ(ShM_Port_MacGenerate(SHM_KEY_TORQUE_REQUEST, header, sizeof(header), data,
@@ -333,16 +445,33 @@ static void test_unverifiable_partition(void)
     CHECK_EQ(ShM_Tc3xx_MpuTrapTest(), SHM_E_ACCESS);
     ShM_Tc3xx_MpuTrapProbe();
     CHECK_EQ(Stub_Os_TrapCount(), 1U);
+
+    /* A software alarm the SMU does not have: the reaction is not armed and
+     * the start-up fails. */
+    Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_CONFIG);
+    CHECK_EQ(ShM_Integration_InitPreOs(), SHM_E_CONFIG);
+    CHECK(ShM_Tc3xx_SafeState_IsPending());
+
+    /* The monitor that was never armed sends no command with that number
+     * and requests the watchdog reset in its first cycle. */
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM) + Stub_Smu_Commands(STUB_SMU_CMD_FSP), 0U);
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK_EQ(Stub_WdgM_Indications(ENTITY_MONITOR), 0U);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetStatus(), SHM_TC3XX_SAFESTATE_REACTING |
+             SHM_TC3XX_SAFESTATE_ALARM_FAILED | SHM_TC3XX_SAFESTATE_RESET);
 }
 #endif
 
 int main(void)
 {
 #if !defined(ALTCFG_UNVERIFIABLE)
-    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025",
+    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029",
         test_alternative_configuration);
 #else
-    RUN("TC-36", "IR-007 IR-008 IR-024", test_unverifiable_partition);
+    RUN("TC-36", "IR-007 IR-008 IR-024 IR-029", test_unverifiable_partition);
 #endif
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);

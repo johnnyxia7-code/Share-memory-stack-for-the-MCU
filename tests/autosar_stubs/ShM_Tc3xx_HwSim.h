@@ -30,6 +30,10 @@ uint32_t ShM_HwSim_Address(const volatile void *pointer);
 void ShM_HwSim_ProbeWrite(volatile uint32_t *target, uint32_t value);
 uint32_t ShM_HwSim_ProbeRead(const volatile uint32_t *target);
 
+/* Model of the SMU_core command interface (Stubs.c). */
+uint32_t ShM_HwSim_SmuRead(uint32_t address);
+void ShM_HwSim_SmuWrite(uint32_t address, uint32_t value);
+
 #define SHM_TC3XX_READ_PSW()    (ShM_HwSim_ReadPsw())
 #define SHM_TC3XX_DSYNC()       ShM_HwSim_Dsync()
 #define SHM_TC3XX_SFR(address)  (&ShM_HwSim_SfrSpace[SHM_HWSIM_SFR_INDEX(address)])
@@ -38,5 +42,7 @@ uint32_t ShM_HwSim_ProbeRead(const volatile uint32_t *target);
 #define SHM_TC3XX_ADDRESS(ptr)  (ShM_HwSim_Address(ptr))
 #define SHM_TC3XX_PROBE_WRITE(target, value)    ShM_HwSim_ProbeWrite((target), (value))
 #define SHM_TC3XX_PROBE_READ(target)            (ShM_HwSim_ProbeRead(target))
+#define SHM_TC3XX_SMU_READ(address)             (ShM_HwSim_SmuRead(address))
+#define SHM_TC3XX_SMU_WRITE(address, value)     ShM_HwSim_SmuWrite((address), (value))
 
 #endif /* SHM_TC3XX_HWSIM_H */

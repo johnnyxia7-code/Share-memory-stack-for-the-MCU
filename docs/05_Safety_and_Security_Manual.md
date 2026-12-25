@@ -68,12 +68,14 @@ level safety and security analyses have to show why it is not needed.
    the host and is not suitable for a target. For AURIX TC3xx with AUTOSAR Classic use
    `port/tc3xx/` and `bsw/` and follow
    [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), which adds the assumptions
-   AoU-T01 … AoU-T18.
+   AoU-T01 … AoU-T22.
 5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels.
 6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
 7. **Map the events** to Dem and IdsM (chapter 3).
 8. **Define the safe state reaction** (chapter 3.1): `memProtReaction` of every partition, and
-   what the ECU does when a partition becomes silent.
+   what the ECU does when a partition becomes silent. On TC3xx configure the ECU reaction
+   ([07](07_TC3xx_AUTOSAR_Integration.md), chapter 3.7): the software alarm of the SMU and its
+   reaction, the supervised entities of the Watchdog Manager, the task of the monitor.
 9. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
    stack measurements, the complete test suite of `tests/` compiled for the target, and the
    concurrency stress test on real cores.
@@ -114,10 +116,13 @@ Rules:
   is for partitions whose data no safety function relies on.
 - The peers of a silent partition are not informed by ShM. Their readers get `SHM_E_TIMEOUT`
   after the configured timeout and apply their substitute values (AoU-08).
-- ShM cannot bring the vehicle function to its safe state. The port for TC3xx offers a callout
-  for that, called at the moment a configured event is detected
-  ([07](07_TC3xx_AUTOSAR_Integration.md), chapter 3.6). With another port the integrator
-  provides the equivalent in `ShM_Port_ReportEvent`, within the limits of AoU-11.
+- The stack cannot bring the vehicle function to its safe state. The port for TC3xx offers a
+  callout for that, called at the moment a configured event is detected
+  ([07](07_TC3xx_AUTOSAR_Integration.md), chapter 3.6), and an ECU reaction behind it: software
+  alarm of the SMU, fault signalling protocol, and a watchdog reset through the Watchdog Manager
+  (chapter 3.7). What the SMU alarm switches off, and how fast, is configured by the integrator.
+  With another port the integrator provides the equivalent in `ShM_Port_ReportEvent`, within the
+  limits of AoU-11.
 - `SHM_STATE_FAULT` ends only with `ShM_Init`, which restarts all partitions (AoU-14).
 
 ## 4 Configuration rules checked by `ShM_Init`
@@ -143,6 +148,8 @@ partitions in `SHM_STATE_UNINIT`.
   not compiled for TriCore and not run on a target. No target measurements (chapter 6 of the
   verification report).
 - No restart of a single partition (AoU-14).
+- The ECU reaction for TC3xx ends with a reset. It keeps the cause in RAM only and does not limit
+  the number of resets if the cause persists.
 - No encryption of payloads.
 - Readers of a state channel poll; there is no notification.
 - Fixed number of slots per state channel (2). Very fast writers with slow readers need a queue or
@@ -160,7 +167,7 @@ as errors with GCC and Clang.
 
 | ID | Rule | Where | Justification |
 |---|---|---|---|
-| DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 12 places (address ranges of the areas and of the private objects, signature); `ShM_Port_Tc3xx.c`, 2 places (alignment and address segment of an area, address argument of the OS service); on the target also `SHM_TC3XX_ADDRESS` (address of an object for the comparison with the MPU ranges), which the screening on the host does not see | Address ranges of areas must be compared for overlap and included in the configuration signature. The integer is never converted back to a pointer. |
+| DEV-01 | 11.4 (advisory): conversion between pointer and integer | `ShM_CfgChk.c`, 12 places (address ranges of the areas and of the private objects, signature); `ShM_Port_Tc3xx.c`, 2 places (alignment and address segment of an area, address argument of the OS service); on the target also `SHM_TC3XX_ADDRESS` (address of an object for the comparison with the MPU ranges) and the register accesses `SHM_TC3XX_SFR`, `SHM_TC3XX_SMU_READ` and `SHM_TC3XX_SMU_WRITE` (fixed address of a register to a pointer), which the screening on the host does not see | Address ranges of areas must be compared for overlap and included in the configuration signature; that integer is never converted back to a pointer. Memory mapped registers have fixed addresses. |
 | DEV-02 | 1.3: a data race is undefined behaviour in C11 | `ShM_Proto_LoadHeader`, `ShM_Proto_LoadPayload`, `ShM_Proto_StoreSlot` | A reader may copy a slot through `volatile` lvalues while the writer core modifies it. This is inherent to a sequence lock. The copy is discarded unless index and lock are unchanged afterwards and is additionally CRC checked; no decision is taken on the data before that. Requires AoU-10. |
 | DEV-03 | 11.8 as reported by cppcheck, 30 places | `ShM.c`, `ShM_Chan.c`, `ShM_Port_Tc3xx.c`, `ShM_PduR.c` | Tool false positive: no cast is present. A non-const pointer member of a `const` configuration structure is passed on. To be confirmed with the qualified checker of the project. |
 | DEV-04 | 2.5 (advisory): unused macro, 20 places | `ShM.h` version macros, `SHM_EVT_COUNT`, symbolic names of PDUs, memory mapping keywords, `SHM_TC3XX_MFCR` | Part of the public interface for users of the stack, consumed by `ShM_MemMap.h`, or used only in the register access that is compiled for the target. |

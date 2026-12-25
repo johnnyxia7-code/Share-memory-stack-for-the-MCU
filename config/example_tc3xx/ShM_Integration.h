@@ -53,14 +53,18 @@ void ShM_Integration_Task_MpuProbe(void);
 
 /** Safe state request of the example callout ShM_Tc3xx_Cbk_SafeState().
  *
- *  ShM itself reacts by making the affected partition silent. What the ECU
- *  does is the decision of the integrator: here every partition asks before
- *  it gives its alive indication to the watchdog manager, and stops giving
- *  it once the safe state is requested. */
+ *  ShM itself reacts by making the affected partition silent. The ECU reacts
+ *  through ShM_Tc3xx_SafeState.h: the partition stops its alive indication
+ *  to the Watchdog Manager (called in the cyclic tasks above), and the
+ *  monitor in ShM_Integration_Task_Bsw_10ms() raises the SMU alarm and then
+ *  requests the watchdog reset. The period of that task is the reaction time
+ *  to a request made in user mode.
+ *
+ *  The first function may be called by the partition itself and by trusted
+ *  code, the second by trusted code only. */
 bool ShM_Integration_SafeStateRequested(ShM_PartitionIdType partition);
 /** Any request, also one without partition (trusted callers only). */
 bool ShM_Integration_EcuSafeStateRequested(void);
 /** Start-up code only. */
-void ShM_Integration_ClearSafeStateRequests(void);
 
 #endif /* SHM_INTEGRATION_H */

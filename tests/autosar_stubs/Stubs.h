@@ -14,6 +14,7 @@
 #include "Fee.h"
 #include "ComStack_Types.h"
 #include "Dem.h"
+#include "WdgM.h"
 #include "IdsM.h"
 
 void Stub_Reset(void);
@@ -40,6 +41,8 @@ uint32_t Stub_Os_ActivationCount(void);
 void Stub_Os_FailGetTaskId(bool fail);
 /** The OS detects @p error in @p task of the running OS-Application and
  *  calls the ProtectionHook; returns the answer of the hook. */
+/* Changes the mode only; returns the previous one. */
+bool Stub_Os_SetSupervisor(bool supervisor);
 ProtectionReturnType Stub_Os_RaiseProtection(StatusType error, TaskType task);
 /** The same for an error in a category 2 ISR that interrupted @p task. */
 ProtectionReturnType Stub_Os_RaiseProtectionIsr(StatusType error, ISRType isr, TaskType task);
@@ -118,6 +121,39 @@ uint32_t Stub_PduR_TxConfCount(void);
 PduIdType Stub_PduR_LastTxConfId(void);
 Std_ReturnType Stub_PduR_LastTxConfResult(void);
 void Stub_PduR_Clear(void);
+
+/* --- SMU (model of the command interface of SMU_core) --------------------- */
+#define STUB_SMU_START      (0U)
+#define STUB_SMU_RUN        (1U)
+#define STUB_SMU_FAULT      (2U)
+#define STUB_SMU_CMD_FSP    (1U)
+#define STUB_SMU_CMD_ALARM  (6U)
+/* State of the SMU state machine (SMU_DBG.SSM); RUN after Stub_Reset(). */
+void Stub_Smu_SetState(uint32_t state);
+uint32_t Stub_Smu_State(void);
+/* true: the first accepted alarm moves the SMU to the FAULT state (default). */
+void Stub_Smu_AlarmLeadsToFault(bool enable);
+/* The command is answered with RES = 1 and has no effect. */
+void Stub_Smu_FailCommand(uint32_t command, bool fail);
+/* The alarm command is accepted but the alarm status bit does not appear. */
+void Stub_Smu_LoseAlarm(bool lose);
+uint32_t Stub_Smu_Alarms(void);             /* SMU_AG10 */
+bool Stub_Smu_FspActive(void);
+uint32_t Stub_Smu_Commands(uint32_t command);
+/* Writes in user mode, or to a register that is not SMU_CMD: ignored, counted. */
+uint32_t Stub_Smu_IllegalWrites(void);
+
+/* --- WdgM ----------------------------------------------------------------- */
+uint32_t Stub_WdgM_Indications(WdgM_SupervisedEntityIdType entity);
+uint32_t Stub_WdgM_Resets(void);
+void Stub_WdgM_SetResult(Std_ReturnType result);
+/* Alive supervision without tolerance: the entity must report at least once
+ * between two calls of Stub_WdgM_SupervisionCycle(). */
+void Stub_WdgM_Supervise(WdgM_SupervisedEntityIdType entity);
+/* One supervision cycle. Returns true while the watchdog is still served:
+ * every supervised entity reported and no reset was requested. A false
+ * result is final. */
+bool Stub_WdgM_SupervisionCycle(void);
 
 /* --- Dem / IdsM ----------------------------------------------------------- */
 uint32_t Stub_Dem_Count(Dem_EventIdType event);

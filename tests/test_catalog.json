@@ -3,12 +3,12 @@
   "project": "ShM - Shared Memory Manager for multi-core automotive MCUs",
   "name": "ShM stack, AURIX TC3xx port, freshness value manager, PduR adapter",
   "doc_id": "SHM-TCC-001",
-  "revision": "1.2",
+  "revision": "1.3",
   "asil": "ASIL D (target of the design, not a compliance claim)",
   "environment": "host PC (x86-64 Linux): GCC 13 and Clang 18, release, ASan + UBSan and -m32 builds; no target hardware",
   "tool": "CTest with the harness tests/test_util.h; GitHub Actions workflow .github/workflows/ci.yml",
   "pass_rule": "A test case passes if every check of its function passes: the harness prints PASS for the test case and the test program ends with exit code 0. Expected values are exact (return codes, states, counters, tick counts); no tolerance is applied.",
-  "automation_date": "2026-12-24",
+  "automation_date": "2026-12-25",
   "not_covered": "No test on target hardware (TC3xx) or with the real OS, crypto stack, HSM, Fee and PduR; no resource usage test (WCET, stack); no back-to-back test; MC/DC not measured; no penetration or fuzz test. See docs/06_Verification_Report.md, chapter 6.",
   "history": [
    {
@@ -27,6 +27,12 @@
     "revision": "1.2",
     "date": "2026-12-24",
     "change": "TC-41 to TC-45 added for the safe state reaction, the MPU trap test and the ProtectionHook handler (SSR-019, IR-022 to IR-025); TC-05, TC-21, TC-27, TC-35, TC-36, TC-39 and TC-40 updated for the configured reaction. Added after the review of revision 1.0; not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.3",
+    "date": "2026-12-25",
+    "change": "TC-46 to TC-49 added for the ECU reaction (SMU software alarm, fault signalling protocol, watchdog reset, alive indications); TC-35 and TC-36 extended with other configurations of the ECU reaction. The sanitizer build now instruments the stack, the port and the adapters as well; before, only the test programs were instrumented.",
     "status": "Draft, not independently reviewed"
    }
   ],
@@ -633,8 +639,8 @@
     "equivalence classes"
    ],
    "precondition": "stubs reset; OS tables as configured; ShM not initialised; port configuration without read isolation, without register checks, without Csm jobs, with one task for SAFETY and one task plus the probe task for CTRL, COM served by an ISR; no event asks for the safe state; SAFETY trusted and without trap test, CTRL with a trap test that only writes, COM with a trap test without target; different ProtectionHook reactions per partition only, CTRL without latch; CTRL configured as confined by the MPU (userMode), SAFETY and COM as trusted; memory protection registers programmed as configured",
-   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init; register check called by the trusted partition, also with the memory protection switched off; register check called by CTRL with correct registers, with read access to an area without relation, with write access to it; trap test of CTRL with correct registers, with a readable target, with a writable target; trap test and probe function called by SAFETY; register check of COM with the memory protection switched off; trap test of COM; memory protection errors of a task of SAFETY, of CTRL, of the ISR of COM and of a task in no task list, and a timing error",
-   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT; for the trusted partition SHM_E_ACCESS and no register comparison in ShM_Port_MemProtVerify; for CTRL SHM_E_OK with correct registers and with the foreign read access, SHM_E_FAULT with the foreign write access, after which CTRL is in FAULT as ShM is configured and no safe state is requested; the trap test of CTRL passes with exactly one trap, also with the readable target, and fails with the writable target (target overwritten, pass counter unchanged); SHM_E_ACCESS and no access for SAFETY; COM reports MEMPROT and stays out of FAULT as configured; its trap test without target returns SHM_E_FAULT with event MEMPROT and without an access; the hook returns the reaction of the partition concerned and the default reaction for the unknown task and for the timing error; 4 memory protection events in the privileged latch; no safe state request at any time",
+   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init; register check called by the trusted partition, also with the memory protection switched off; register check called by CTRL with correct registers, with read access to an area without relation, with write access to it; trap test of CTRL with correct registers, with a readable target, with a writable target; trap test and probe function called by SAFETY; register check of COM with the memory protection switched off; trap test of COM; memory protection errors of a task of SAFETY, of CTRL, of the ISR of COM and of a task in no task list, and a timing error; ECU reaction configured with SAFETY leading to the reaction without checkpoint, CTRL stored only with checkpoint, COM neither, software alarm 15, no command of the fault signalling protocol, no reset: state before the monitor is armed; request of CTRL in user mode and its alive service; request for COM in supervisor mode; request without partition in user mode; alive service of SAFETY and COM; request of SAFETY and 20 cycles of the monitor; cycle counter of the monitor at its maximum; alarm command refused afterwards",
+   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT; for the trusted partition SHM_E_ACCESS and no register comparison in ShM_Port_MemProtVerify; for CTRL SHM_E_OK with correct registers and with the foreign read access, SHM_E_FAULT with the foreign write access, after which CTRL is in FAULT as ShM is configured and no safe state is requested; the trap test of CTRL passes with exactly one trap, also with the readable target, and fails with the writable target (target overwritten, pass counter unchanged); SHM_E_ACCESS and no access for SAFETY; COM reports MEMPROT and stays out of FAULT as configured; its trap test without target returns SHM_E_FAULT with event MEMPROT and without an access; the hook returns the reaction of the partition concerned and the default reaction for the unknown task and for the timing error; 4 memory protection events in the privileged latch; no safe state request at any time; ECU reaction: a monitor that was never armed counts as a request until ShM_Tc3xx_SafeState_Init; the requests of CTRL and COM are stored, CTRL keeps its checkpoint, no SMU command, the monitor reports its checkpoint and its status is 0; nothing stored for the caller without partition; no checkpoint for SAFETY and COM; for the request of SAFETY 20 alarm commands, alarm status bit 15, no command of the fault signalling protocol, no reset, also not with the cycle counter at its maximum, status REACTING and ALARM, no further checkpoint of the monitor; one reset request in the cycle in which the SMU refuses the alarm; no write to the SMU in user mode",
    "priority": "Must-run",
    "rationale": "branches of the port that the example configuration does not reach; IR-021 to IR-025"
   },
@@ -649,8 +655,8 @@
     "fault injection"
    ],
    "precondition": "port configuration in which one partition has no task and no ISR",
-   "inputs": "ShM_Port_MemProtVerify for that partition; ShM_Tc3xx_CheckIsolation; trap test of that partition, whose probe task is in no task list; trap test and probe function called by a confined partition without trap test",
-   "expected": "SHM_E_FAULT and event MEMPROT: what cannot be checked is reported as a fault; the trap test returns SHM_E_FAULT after one trap that the hook answers with the default reaction and reports in the privileged latch, pass counter 0; SHM_E_ACCESS and no further trap for the partition without trap test",
+   "inputs": "ShM_Port_MemProtVerify for that partition; ShM_Tc3xx_CheckIsolation; trap test of that partition, whose probe task is in no task list; trap test and probe function called by a confined partition without trap test; ECU reaction configured with software alarm 16, which does not exist: ShM_Tc3xx_SafeState_Init, ShM_Integration_InitPreOs, one cycle of the monitor",
+   "expected": "SHM_E_FAULT and event MEMPROT: what cannot be checked is reported as a fault; the trap test returns SHM_E_FAULT after one trap that the hook answers with the default reaction and reports in the privileged latch, pass counter 0; SHM_E_ACCESS and no further trap for the partition without trap test; both initialisations return SHM_E_CONFIG and the reaction stays pending; the monitor sends no SMU command, requests the watchdog reset in its first cycle, reports no checkpoint, status REACTING, ALARM_FAILED and RESET",
    "priority": "Must-run",
    "rationale": "no silent pass of an unverifiable configuration (IR-007, IR-024)"
   },
@@ -801,6 +807,75 @@
    "inputs": "timing protection error of a task of CTRL; memory protection error of a task of CTRL, of SAFETY and of COM; of the ISR of COM that interrupted a task of SAFETY; of an unknown ISR, of a task of the basic software, without a task, and with GetTaskID failing; of the probe task of COM with the test idle, requested but not announced, and announced; with the test of COM announced: error of another task of COM, of the ISR of COM that interrupted the probe task, of the probe task of CTRL, of the probe task with the announcement damaged, and a timing error of the probe task; a second error of the probe task after the accepted one; basic software task after a violation of CTRL",
    "expected": "PRO_SHUTDOWN without event or request for the timing errors, the announcement unchanged; for every memory protection error that is not the announced access of the probe task: the reaction of the partition concerned (PRO_SHUTDOWN for SAFETY and CTRL, PRO_TERMINATEAPPL for COM, PRO_SHUTDOWN without partition), one event MEMPROT without channel in the privileged latch, nothing else pending, the safe state requested for exactly that partition (without partition for unknown causes), the test state unchanged; for the announced access of the probe task of COM: PRO_TERMINATETASKISR, test state trapped, no event, no request; the second error is a violation again; the basic software task forwards one memory protection event to Dem",
    "rationale": "the trap test must not hide a real violation, and a real violation is reported, answered as configured and leads to the safe state request (IR-025)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-46",
+   "title": "TC3xx ECU reaction: request of a partition leads to SMU alarm, fault signalling and watchdog reset",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c with the example callout, the example tasks and configuration",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised; the four supervised entities registered for alive supervision in the model",
+   "inputs": "3 cycles of the cyclic tasks of all partitions and of the task of the monitor without request; event MEMPROT of CTRL in user mode, then a second event of CTRL; 7 cycles of the monitor; the request of CTRL overwritten with the idle pattern and ShM_Tc3xx_SafeState_Init in user mode; one more cycle; start-up again and one cycle",
+   "expected": "without request: 3 checkpoints per entity, supervision satisfied, no SMU command, no reset request, status 0. After the event: request of CTRL stored with cause MEMPROT / CTRL / channel, kept after the second event; no SMU command, no write to the SMU and no reset request from user mode. First cycle of the monitor: one alarm command, alarm status = bit 3, one command of the fault signalling protocol, SMU in the FAULT state, status REACTING and ALARM, no reset request, no further checkpoint of the monitor. Commands repeated every cycle; no reset request in cycles 1 to 5, one in cycle 6, another in cycle 7. The withdrawn request and the initialisation in user mode (SHM_E_ACCESS) change nothing: reset request again, reaction pending, supervision of the model expired. After the start-up: no request, status 0, cycle counter 0, the monitor reports its checkpoint again; never a write to the SMU in user mode",
+   "rationale": "the ECU must reach its safe state within a defined time after a partition asked for it, and only a start-up may end the reaction (IR-026, IR-027)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-47",
+   "title": "TC3xx ECU reaction: faults of the SMU path and of the monitor",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState_MainFunction and its alarm function",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values",
+    "error guessing"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised; a new start-up before every fault",
+   "inputs": "request of a partition followed by one cycle of the monitor with: SMU in the START state; SMU state 3; alarm command refused (RES = 1); alarm command accepted without alarm status bit; command of the fault signalling protocol refused, then accepted in the next cycle. Without request: state word of the monitor with one bit changed; its complement with one bit changed; a value that is no state, stored with its matching complement, then a second cycle. With a reaction running: cycle counter set to its maximum, 3 cycles. Request and the monitor called in user mode, with its entity supervised. Watchdog Manager refusing every checkpoint, no request",
+   "expected": "for the five SMU faults: one reset request in that same cycle, status REACTING, ALARM_FAILED and RESET, no checkpoint of the monitor; no SMU command at all in the START state and in state 3; alarm status 0 where the alarm was refused or lost; the fault signalling protocol is commanded although the alarm was refused; when the fault is gone the alarm is confirmed and no second reset is requested before the configured time. Damaged state: reaction pending before the cycle, then alarm raised and reset requested in the same cycle, status REACTING, ALARM and RESET; afterwards the monitor is in the reaction with cycle counter 2. Cycle counter stays at its maximum, one reset request per cycle. In user mode the monitor writes nothing, calls nothing and reports no checkpoint, and the supervision of the model expires. A refused checkpoint causes no reaction of ShM",
+   "rationale": "a reaction path that fails silently would leave the ECU running after a safe state request; every such fault must end in the watchdog reset (IR-027)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-48",
+   "title": "TC3xx ECU reaction: alive indications to the Watchdog Manager",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState_Alive, checkpoint of the monitor",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised",
+   "inputs": "with the entities of the three partitions supervised and the monitor never called: 2 cycles of the cyclic tasks, event INTERNAL_FAULT of SAFETY, one more cycle. Request of COM set to the idle pattern with one bit changed, one cycle of the partitions and one of the monitor. Request of CTRL set to 0, one cycle of the partitions. Alive service called by a trusted and by an untrusted caller that is no partition. With the entity of the monitor supervised: one cycle without request, request of CTRL, one cycle",
+   "expected": "SAFETY reports 2 checkpoints and none after its request, CTRL and COM 3; no SMU command and no reset request, yet the supervision of the model expires: the watchdog path works without the monitor. A request word with neither pattern, and one that is 0, are requests: no checkpoint of that partition, the other partitions report, the monitor reacts. No checkpoint for a caller that is no partition. The monitor reports its checkpoint in the cycle without request and none in the cycle that sees the request, in which no reset is requested yet; the supervision of the model expires",
+   "rationale": "the second path to the safe state must not depend on the monitor, and the monitor itself must be supervised (IR-028)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-49",
+   "title": "TC3xx ECU reaction: requests made in supervisor mode, arming",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState_Request and ShM_Tc3xx_SafeState_Init with the ProtectionHook handler of the port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised",
+   "inputs": "memory protection error of a task of CTRL, raised through the ProtectionHook, followed by 6 cycles of the monitor; event INTERNAL_FAULT of the start-up code (no partition) and one cycle; event MEMPROT of the start-up code with the SMU in the START state and one cycle; a passing trap test of CTRL; request of CTRL followed by ShM_Tc3xx_SafeState_Init called by COM in user mode and then by the start-up code",
+   "expected": "the hook returns PRO_SHUTDOWN and, before it returns, one alarm command was written, alarm status = bit 3, fault signalling active, no write to the SMU in user mode, no call of Dem and no reset request; request stored for CTRL with cause MEMPROT / CTRL / no channel; status ALARM. The monitor adds REACTING in its first cycle and requests the reset after the configured 5 further cycles. Start-up code: alarm in the reporting call, cause INTERNAL_FAULT / no partition stored with the monitor, no partition has a request. With the SMU in the START state nothing is commanded, status ALARM_FAILED, and the first cycle of the monitor requests the reset. The trap test causes no SMU command and no request. The initialisation in user mode returns SHM_E_ACCESS and leaves the request; in supervisor mode it returns SHM_E_OK and withdraws it",
+   "rationale": "a violation that the OS reports must reach the SMU without waiting for a task, and only trusted start-up code may withdraw a request (IR-026, IR-029)"
   }
  ]
 }

@@ -46,6 +46,16 @@
 #define SHM_TC3XX_CSFR_DPWE(set)    (((set) < 4U) ? (0xE020U + ((set) * 4U)) \
                                                   : (0xE050U + ((set) * 4U)))
 
+/* Safety Management Unit (SMU_core), module base 0xF0036800: command, status,
+ * debug (state machine) and alarm status of alarm group 10, which holds the
+ * software alarms. Addresses and bit positions as in the register files of
+ * the TC39x (IfxSmu_reg.h, IfxSmu_regdef.h); to be confirmed for the
+ * derivative in use. */
+#define SHM_TC3XX_SMU_CMD           (0xF0036820U)
+#define SHM_TC3XX_SMU_STS           (0xF0036824U)
+#define SHM_TC3XX_SMU_DBG           (0xF0036838U)
+#define SHM_TC3XX_SMU_AG10          (0xF00369E8U)
+
 #if defined(SHM_TC3XX_HOST_TEST)
 
 /* Host simulation of the hardware, used by tests/test_tc3xx.c */
@@ -62,6 +72,10 @@
  * is not reached. */
 #define SHM_TC3XX_PROBE_WRITE(target, value)    (*(target) = (value))
 #define SHM_TC3XX_PROBE_READ(target)            (*(target))
+/* SMU registers: readable in every mode, SMU_CMD writable in supervisor
+ * mode by a master the access protection of the SMU admits. */
+#define SHM_TC3XX_SMU_READ(address)             (*(const volatile uint32_t *)(address))
+#define SHM_TC3XX_SMU_WRITE(address, value)     (*(volatile uint32_t *)(address) = (value))
 #define SHM_TC3XX_MFCR(value, offset)    ((value) = (uint32_t)__mfcr(offset))
 
 #elif defined(__GNUC__)
@@ -75,6 +89,10 @@
  * is not reached. */
 #define SHM_TC3XX_PROBE_WRITE(target, value)    (*(target) = (value))
 #define SHM_TC3XX_PROBE_READ(target)            (*(target))
+/* SMU registers: readable in every mode, SMU_CMD writable in supervisor
+ * mode by a master the access protection of the SMU admits. */
+#define SHM_TC3XX_SMU_READ(address)             (*(const volatile uint32_t *)(address))
+#define SHM_TC3XX_SMU_WRITE(address, value)     (*(volatile uint32_t *)(address) = (value))
 #define SHM_TC3XX_MFCR(value, offset)    \
     __asm__ volatile ("mfcr %0,%1" : "=d" (value) : "i" (offset) : "memory")
 

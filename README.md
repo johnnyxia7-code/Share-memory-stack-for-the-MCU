@@ -24,7 +24,7 @@ as a Safety Element out of Context.
 | **Fail-silent** | Data is delivered only as "verified"; otherwise an error code and an erased buffer. Internal inconsistencies latch a per-partition FAULT state. |
 | **AURIX TC3xx / AUTOSAR Classic** | Port for the AUTOSAR OS (caller identity, access right checks), the HSM through Csm, and the TC3xx timer and memory map. Freshness trip counter in data flash through Fee, built like the SecOC freshness counters. Lower layer interface for the PduR. Events to Dem and IdsM. |
 | **Self-supervision** | Configuration rule check at start-up, configuration signature, redundant private state, guard words, MPU read-back (on TC3xx from the registers of the core) and MPU trap test (TC3xx), logical flow signature. |
-| **Safe state** | A partition whose memory protection is found deviating stops exchanging data in the same call (configured per partition); its readers see the timeout. On TC3xx a callout asks the ECU for its safe state at the moment of detection, and a handler for the ProtectionHook answers real violations. |
+| **Safe state** | A partition whose memory protection is found deviating stops exchanging data in the same call (configured per partition); its readers see the timeout. On TC3xx a handler for the ProtectionHook answers real violations, and the ECU reaction raises an SMU software alarm, commands the fault signalling protocol and stops the watchdog through the Watchdog Manager. |
 
 ## Documents
 
@@ -36,8 +36,8 @@ as a Safety Element out of Context.
 | [04 Cybersecurity concept](docs/04_Cybersecurity_Concept.md) | assets, attacker model, threat scenarios and risk treatment, controls, key management |
 | [05 Safety and security manual](docs/05_Safety_and_Security_Manual.md) | assumptions of use, integration steps, port requirements, configuration rules, MISRA deviations |
 | [06 Verification report](docs/06_Verification_Report.md) | test results, fault injection, traceability matrix, coverage, static analysis, open work |
-| [Test case catalog](reports/ShM_Test_Case_Catalog.xlsx), [review](reports/ShM_Test_Case_Catalog_Review.xlsx) | all 45 test cases with precondition, inputs, expected result, requirements, level; review against 28 confirmation measures |
-| [07 TC3xx and AUTOSAR integration](docs/07_TC3xx_AUTOSAR_Integration.md) | port functions, memory map and MPU strategy, MPU read-back, trap test and safe state reaction, trip counter in Fee, HSM jobs, PduR, start-up, assumptions, open items on target |
+| [Test case catalog](reports/ShM_Test_Case_Catalog.xlsx), [review](reports/ShM_Test_Case_Catalog_Review.xlsx) | all 49 test cases with precondition, inputs, expected result, requirements, level; review against 28 confirmation measures |
+| [07 TC3xx and AUTOSAR integration](docs/07_TC3xx_AUTOSAR_Integration.md) | port functions, memory map and MPU strategy, MPU read-back, trap test, safe state and ECU reaction (SMU, watchdog), trip counter in Fee, HSM jobs, PduR, start-up, assumptions, open items on target |
 
 ## Repository layout
 
@@ -45,7 +45,7 @@ as a Safety Element out of Context.
 include/          public API, types, configuration model, port interface
 src/              the stack (target independent, C11, MISRA C:2012 oriented)
 port/posix/       host simulation port (threads as partitions, software AES-CMAC) - not for targets
-port/tc3xx/       port for AURIX TC3xx, AUTOSAR Classic OS and Csm (HSM)
+port/tc3xx/       port for AURIX TC3xx, AUTOSAR Classic OS and Csm (HSM); ECU reaction (SMU, WdgM)
 bsw/              ShM_FvM (trip counter in Fee), ShM_PduR (PDU Router adapter)
 config/example/   example configuration: 3 partitions, 4 channels
 config/example_tc3xx/  the same channels for TC3xx: memory sections, OS and Csm tables, PduR routing,
@@ -74,7 +74,7 @@ ctest --test-dir build --output-on-failure
 Options: `-DSHM_SANITIZE=ON` (ASan + UBSan), `-DSHM_COVERAGE=ON` (gcov, then
 `python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src`).
 
-Current results: 45 test cases, about 10 400 checks, 99.7 % statement and 99.6 % branch coverage of
+Current results: 49 test cases, about 10 600 checks, 99.7 % statement and 99.6 % branch coverage of
 the stack (the rest is one defensive check with a written rationale), 100 % statement and branch
 coverage of the TC3xx port and the adapters in their host variant, no compiler, sanitizer or
 clang-tidy finding. A 32-bit build (`-DCMAKE_C_FLAGS=-m32`, needs `gcc-multilib`) passes the same
