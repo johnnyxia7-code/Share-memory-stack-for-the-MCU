@@ -10,6 +10,7 @@
 
 typedef uint16 IdsM_SecurityEventIdType;
 
+void IdsM_SetSecurityEvent(IdsM_SecurityEventIdType securityEventId);
 void IdsM_SetSecurityEventWithContextData(IdsM_SecurityEventIdType securityEventId,
                                           const uint8 *contextData, uint16 contextDataSize);
 
@@ -19,5 +20,6 @@ void IdsM_SetSecurityEventWithContextData(IdsM_SecurityEventIdType securityEvent
 #define IdsMConf_IdsMEvent_ShM_AuthenticationFailed ((IdsM_SecurityEventIdType)0x8003U)
 #define IdsMConf_IdsMEvent_ShM_Replay               ((IdsM_SecurityEventIdType)0x8004U)
 #define IdsMConf_IdsMEvent_ShM_Isolation            ((IdsM_SecurityEventIdType)0x8005U)
+#define IdsMConf_IdsMEvent_ShM_HistoryErased        ((IdsM_SecurityEventIdType)0x8006U)
 
 #endif /* IDSM_H */

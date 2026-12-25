@@ -1252,6 +1252,12 @@ Std_ReturnType Dem_SetEventStatus(Dem_EventIdType EventId, Dem_EventStatusType E
     return E_OK;
 }
 
+void IdsM_SetSecurityEvent(IdsM_SecurityEventIdType securityEventId)
+{
+    Stub_IdsMCount[securityEventId & 0x7U]++;
+    Stub_IdsMTotal++;
+}
+
 void IdsM_SetSecurityEventWithContextData(IdsM_SecurityEventIdType securityEventId,
                                           const uint8 *contextData, uint16 contextDataSize)
 {
@@ -1294,6 +1300,264 @@ const uint8_t *Stub_IdsM_LastContext(void)
 /* Mcu, reset                                                                */
 /* ========================================================================= */
 
+/* ------------------------------------------------------------------------- */
+/* NvM: one block, one job at a time, the data is taken when the job ends    */
+/* ------------------------------------------------------------------------- */
+
+#define STUB_NVM_OPS    (3U)
+
+static uint8_t Stub_NvMBlock[STUB_NVM_BLOCK_LEN];
+static bool Stub_NvMWritten;
+static Stub_NvM_OpType Stub_NvMJob;
+static uint32_t Stub_NvMRemaining;
+static uint32_t Stub_NvMJobCycles;
+static const uint8_t *Stub_NvMSource;
+static uint8_t *Stub_NvMDestination;
+static uint8_t Stub_NvMShadow[STUB_NVM_BLOCK_LEN];
+static NvM_RequestResultType Stub_NvMResult;
+static NvM_RequestResultType Stub_NvMJobResult;
+static uint32_t Stub_NvMFailCount[STUB_NVM_OPS];
+static NvM_RequestResultType Stub_NvMFailResult[STUB_NVM_OPS];
+static uint32_t Stub_NvMRejectCount[STUB_NVM_OPS];
+static uint32_t Stub_NvMRequests[STUB_NVM_OPS];
+static uint32_t Stub_NvMRefused;
+static uint32_t Stub_NvMRejected;
+static uint32_t Stub_NvMMainCount;
+static uint32_t Stub_NvMViolations;
+static bool Stub_NvMStall;
+static bool Stub_NvMFailedReadCopies;
+static bool Stub_NvMFailStatus;
+static bool Stub_NvMTear;
+
+void Stub_NvM_SetBlock(const void *data)
+{
+    Stub_NvMWritten = (data != NULL);
+
+    if (data != NULL)
+    {
+        (void)memcpy(Stub_NvMBlock, data, STUB_NVM_BLOCK_LEN);
+    }
+}
+
+const void *Stub_NvM_Block(void)
+{
+    return Stub_NvMWritten ? Stub_NvMBlock : NULL;
+}
+
+void Stub_NvM_SetJobCycles(uint32_t cycles)
+{
+    Stub_NvMJobCycles = cycles;
+}
+
+void Stub_NvM_FailJobs(Stub_NvM_OpType op, uint32_t count, NvM_RequestResultType result)
+{
+    Stub_NvMFailCount[op] = count;
+    Stub_NvMFailResult[op] = result;
+}
+
+void Stub_NvM_RejectRequests(Stub_NvM_OpType op, uint32_t count)
+{
+    Stub_NvMRejectCount[op] = count;
+}
+
+void Stub_NvM_Stall(bool stall)
+{
+    Stub_NvMStall = stall;
+}
+
+void Stub_NvM_FailedReadCopies(bool copies)
+{
+    Stub_NvMFailedReadCopies = copies;
+}
+
+void Stub_NvM_FailStatus(bool fail)
+{
+    Stub_NvMFailStatus = fail;
+}
+
+void Stub_NvM_TearOnReset(bool tear)
+{
+    Stub_NvMTear = tear;
+}
+
+uint32_t Stub_NvM_Requests(Stub_NvM_OpType op)
+{
+    return Stub_NvMRequests[op];
+}
+
+uint32_t Stub_NvM_Refused(void)
+{
+    return Stub_NvMRefused;
+}
+
+uint32_t Stub_NvM_Rejected(void)
+{
+    return Stub_NvMRejected;
+}
+
+uint32_t Stub_NvM_MainCount(void)
+{
+    return Stub_NvMMainCount;
+}
+
+bool Stub_NvM_Pending(void)
+{
+    return Stub_NvMJob != STUB_NVM_OP_NONE;
+}
+
+uint32_t Stub_NvM_Violations(void)
+{
+    return Stub_NvMViolations;
+}
+
+/* @return true if the request was accepted and the job set up */
+static bool Stub_NvM_Accept(NvM_BlockIdType block, Stub_NvM_OpType op)
+{
+    bool accepted = false;
+
+    if (Stub_NvMJob != STUB_NVM_OP_NONE)
+    {
+        /* this block has a job already: the caller must not ask */
+        Stub_NvMViolations++;
+        Stub_NvMRefused++;
+    }
+    else if (block != NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory)
+    {
+        Stub_NvMRefused++;
+    }
+    else if (Stub_NvMRejectCount[op] > 0U)
+    {
+        Stub_NvMRejectCount[op]--;
+        Stub_NvMRejected++;
+    }
+    else
+    {
+        Stub_NvMJobResult = NVM_REQ_OK;
+
+        if (Stub_NvMFailCount[op] > 0U)
+        {
+            Stub_NvMFailCount[op]--;
+            Stub_NvMJobResult = Stub_NvMFailResult[op];
+        }
+
+        Stub_NvMRequests[op]++;
+        Stub_NvMJob = op;
+        Stub_NvMRemaining = Stub_NvMJobCycles;
+        Stub_NvMResult = NVM_REQ_PENDING;
+        accepted = true;
+    }
+
+    return accepted;
+}
+
+Std_ReturnType NvM_ReadBlock(NvM_BlockIdType BlockId, void *NvM_DstPtr)
+{
+    const bool accepted = Stub_NvM_Accept(BlockId, STUB_NVM_OP_READ);
+
+    if (accepted)
+    {
+        Stub_NvMDestination = (uint8_t *)NvM_DstPtr;
+    }
+
+    return accepted ? E_OK : E_NOT_OK;
+}
+
+Std_ReturnType NvM_WriteBlock(NvM_BlockIdType BlockId, const void *NvM_SrcPtr)
+{
+    const bool accepted = Stub_NvM_Accept(BlockId, STUB_NVM_OP_WRITE);
+
+    if (accepted)
+    {
+        Stub_NvMSource = (const uint8_t *)NvM_SrcPtr;
+        (void)memcpy(Stub_NvMShadow, Stub_NvMSource, STUB_NVM_BLOCK_LEN);
+    }
+
+    return accepted ? E_OK : E_NOT_OK;
+}
+
+Std_ReturnType NvM_GetErrorStatus(NvM_BlockIdType BlockId, NvM_RequestResultType *RequestResultPtr)
+{
+    Std_ReturnType result = E_NOT_OK;
+
+    if ((BlockId == NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory) && (!Stub_NvMFailStatus))
+    {
+        *RequestResultPtr = Stub_NvMResult;
+        result = E_OK;
+    }
+
+    return result;
+}
+
+void NvM_MainFunction(void)
+{
+    Stub_NvMMainCount++;
+
+    if ((Stub_NvMJob != STUB_NVM_OP_NONE) && (!Stub_NvMStall))
+    {
+        if (Stub_NvMRemaining > 0U)
+        {
+            Stub_NvMRemaining--;
+        }
+
+        if (Stub_NvMRemaining == 0U)
+        {
+            if (Stub_NvMJob == STUB_NVM_OP_WRITE)
+            {
+                if (memcmp(Stub_NvMShadow, Stub_NvMSource, STUB_NVM_BLOCK_LEN) != 0)
+                {
+                    Stub_NvMViolations++;
+                }
+
+                if (Stub_NvMJobResult == NVM_REQ_OK)
+                {
+                    (void)memcpy(Stub_NvMBlock, Stub_NvMSource, STUB_NVM_BLOCK_LEN);
+                    Stub_NvMWritten = true;
+                }
+            }
+            else if (Stub_NvMJobResult == NVM_REQ_OK)
+            {
+                if (Stub_NvMWritten)
+                {
+                    (void)memcpy(Stub_NvMDestination, Stub_NvMBlock, STUB_NVM_BLOCK_LEN);
+                }
+                else
+                {
+                    Stub_NvMJobResult = NVM_REQ_NV_INVALIDATED;
+                }
+            }
+            else if (Stub_NvMFailedReadCopies && Stub_NvMWritten)
+            {
+                (void)memcpy(Stub_NvMDestination, Stub_NvMBlock, STUB_NVM_BLOCK_LEN);
+            }
+            else
+            {
+                /* a failed read leaves the destination as it is */
+            }
+
+            Stub_NvMResult = Stub_NvMJobResult;
+            Stub_NvMJob = STUB_NVM_OP_NONE;
+        }
+    }
+}
+
+/* A reset ends the job of the NVRAM Manager where it is. */
+static void Stub_NvM_OnReset(void)
+{
+    if ((Stub_NvMJob == STUB_NVM_OP_WRITE) && Stub_NvMTear)
+    {
+        (void)memcpy(Stub_NvMBlock, Stub_NvMShadow, STUB_NVM_BLOCK_LEN / 2U);
+        Stub_NvMWritten = true;
+    }
+
+    /* the fault injections stay: they are meant for the start that follows */
+    Stub_NvMJob = STUB_NVM_OP_NONE;
+    Stub_NvMResult = NVM_REQ_OK;
+    (void)memset(Stub_NvMRequests, 0, sizeof(Stub_NvMRequests));
+    Stub_NvMRefused = 0U;
+    Stub_NvMRejected = 0U;
+    Stub_NvMMainCount = 0U;
+}
+
 static Mcu_ResetType Stub_McuReason = MCU_POWER_ON_RESET;
 
 Mcu_ResetType Mcu_GetResetReason(void)
@@ -1334,6 +1598,8 @@ void Stub_Mcu_Reset(Mcu_ResetType reason)
     (void)memset(Stub_IdsMCount, 0, sizeof(Stub_IdsMCount));
     Stub_IdsMTotal = 0U;
     (void)memset(Stub_IdsMContext, 0, sizeof(Stub_IdsMContext));
+
+    Stub_NvM_OnReset();
 }
 
 void Stub_Reset(void)
@@ -1404,5 +1670,14 @@ void Stub_Reset(void)
     Stub_PduR_Clear();
 
     Stub_SmuHook = NULL;
+    Stub_NvMWritten = false;
+    (void)memset(Stub_NvMBlock, 0, sizeof(Stub_NvMBlock));
+    Stub_NvMJobCycles = 2U;
+    Stub_NvMTear = false;
+    Stub_NvMStall = false;
+    Stub_NvMFailedReadCopies = false;
+    Stub_NvMFailStatus = false;
+    (void)memset(Stub_NvMFailCount, 0, sizeof(Stub_NvMFailCount));
+    (void)memset(Stub_NvMRejectCount, 0, sizeof(Stub_NvMRejectCount));
     Stub_Mcu_Reset(MCU_POWER_ON_RESET);
 }

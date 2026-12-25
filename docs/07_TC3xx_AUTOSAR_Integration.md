@@ -27,6 +27,7 @@ flowchart TB
         FVM["ShM_FvM<br/>bsw/ShM_FvM.c"]
         PORT["TC3xx port<br/>port/tc3xx/"]
         SAFE["ECU reaction<br/>ShM_Tc3xx_SafeState.c"]
+        ROUT["Erase routine<br/>ShM_Tc3xx_Diag.c"]
     end
     subgraph BSW["AUTOSAR basic software"]
         OS["Os"]
@@ -34,6 +35,8 @@ flowchart TB
         FEE["Fee, Fls_17_Dmu"]
         DIAG["Dem, IdsM"]
         WDGM["WdgM, watchdog driver"]
+        NVM["NvM"]
+        DCM["Dcm"]
     end
     subgraph HW["AURIX TC3xx"]
         MPU["CPU MPU, bus protection"]
@@ -63,13 +66,18 @@ flowchart TB
     SAFE --> SMU
     SAFE --> WDGM
     WDGM --> WDG
+    SAFE -. "copy of the history" .-> NVM
+    NVM --> FEE
+    DCM -. "RoutineControl" .-> ROUT
+    ROUT --> SAFE
 ```
 
 | Unit | File | Purpose | Integrity |
 |---|---|---|---|
 | TC3xx port | `port/tc3xx/ShM_Port_Tc3xx.c` | implements `include/ShM_Port.h` | ASIL D, security relevant |
 | CPU abstraction | `port/tc3xx/ShM_Tc3xx_Hw.h` | PSW read, DSYNC, register pointer, SMU register access for TASKING and GNU compilers | ASIL D |
-| ECU reaction | `port/tc3xx/ShM_Tc3xx_SafeState.c` | safe state request to SMU alarm, fault signalling protocol and watchdog reset (3.7); history over a reset and limit of the reset loop (3.8) | ASIL D |
+| ECU reaction | `port/tc3xx/ShM_Tc3xx_SafeState.c` | safe state request to SMU alarm, fault signalling protocol and watchdog reset (3.7); history over a reset and limit of the reset loop (3.8); copy of the history in non-volatile memory (3.9) | ASIL D |
+| Erase routine | `port/tc3xx/ShM_Tc3xx_Diag.c` | routine for the diagnostic service RoutineControl that erases the history and its copy (3.10) | security relevant; runs in a trusted context |
 | Freshness value manager | `bsw/ShM_FvM.c` | trip counter in data flash through Fee | security relevant; safety: fail closed |
 | PduR adapter | `bsw/ShM_PduR.c` | lower layer communication interface for the PduR | integrity of the calling partition |
 | Example configuration | `config/example_tc3xx/` | memory sections, port tables, PduR routing, event callout, start-up | – |
@@ -449,8 +457,8 @@ stateDiagram-v2
     Armed --> Reacting: request (count + 1, stored before the alarm)
     Armed --> Armed: healCycles without request (count = 0)
     Reacting --> Init: watchdog reset (warm)
-    Locked --> Init: warm reset (count kept)
-    Locked --> [*]: cold power-on or ClearHistory, then reset
+    Locked --> Init: reset or power cycle (count kept, see 3.9)
+    Locked --> [*]: erase routine (3.10), then reset
 ```
 
 **History.** `ShM_Tc3xx_SafeStateHistoryType` holds the number of starts in a row that ended in
@@ -459,7 +467,8 @@ the reaction, the cause of the last one (event, partition, channel as in the req
 is stored twice, each copy with an identification and a CRC-32, the copies written one after the
 other, so that a reset in the middle of an update leaves one of them complete. The object lies in
 a section that only trusted code can write and that the start-up code does not initialise
-(`shm_privileged_noinit` in the example). It is RAM: a cold power-on loses it.
+(`shm_privileged_noinit` in the example). It is RAM: a cold power-on loses it. What outlasts the
+supply is the copy of 3.9.
 
 **When it is written.**
 
@@ -480,13 +489,14 @@ its cause; the status handed out is 0, which tells that the monitor did not reac
 pattern of a request is counted here: cleared or damaged words are not.
 
 **At the start.** `ShM_Tc3xx_SafeState_Init` asks the callout `ShM_Tc3xx_Cbk_WarmStart` whether
-the RAM kept its content. If not, the history and the stored requests are discarded without
-being looked at. If it did:
+the RAM kept its content. If not, the history in RAM and the stored requests are discarded
+without being looked at, and the count, the cause and the status of the copy in non-volatile
+memory (3.9) are taken; without such a copy the count is 0. If it did:
 
 | Found | Result |
 |---|---|
 | a valid copy (the first one if both are valid) | its count and cause |
-| no valid copy | the count is lost: one reaction is assumed, cause `SHM_TC3XX_SAFESTATE_CAUSE_HISTORY` |
+| no valid copy | the count in RAM is lost: one reaction is assumed and added to the count of the copy in non-volatile memory (0 without one), cause `SHM_TC3XX_SAFESTATE_CAUSE_HISTORY` |
 | a request of a partition with `ecuReaction`, after a run the monitor did not count | count + 1, cause of that request |
 
 Then, if `resetLimit` is not `SHM_TC3XX_SAFESTATE_NO_LIMIT` and the count has reached it, the
@@ -508,9 +518,10 @@ start is **locked**.
 - A monitor that loses its state in a locked start requests a reset; the start after it is
   locked again.
 
-The lock ends with a start that finds a count below the limit: after a cold power-on, or after
-`ShM_Tc3xx_SafeState_ClearHistory` followed by a reset. Erasing does not unlock the running
-start.
+The lock ends with a start that finds a count below the limit: after the history was erased
+(`ShM_Tc3xx_SafeState_ClearHistory`, by the routine of 3.10) and the ECU was reset. Erasing does
+not unlock the running start. Without a copy in non-volatile memory (`nvBlock` =
+`SHM_TC3XX_SAFESTATE_NO_NV`) a cold power-on ends the lock as well; with one it does not.
 
 **Read-out.** `ShM_Tc3xx_SafeState_TakeHistory` hands out once per start what was found, if the
 previous run ended in the reaction or the start is locked. The example calls it in the first
@@ -541,11 +552,142 @@ otherwise every run heals before it reacts and the limit is never reached.
 - What the ECU does in a locked start beyond ShM: the applications do not run their functions
   when `ShM_Integration_InitPreOs` did not return `SHM_E_OK`; the communication needed for
   diagnostics may run.
-- A diagnostic routine, protected by the security access of the ECU, that calls
-  `ShM_Tc3xx_SafeState_ClearHistory`, if the lock shall be removable without a power cycle.
+- The configuration of the diagnostic routine of 3.10 in the Dcm, protected by the security
+  access of the ECU. With a copy in non-volatile memory it is the only way out of a lock.
 - Safe outputs between a reset and the alarm of the locked start: the fault signalling pin is
   released by a reset, so the external safety path, or the default state of the output stages,
   has to keep the actuators safe until `ShM_Integration_InitPreOs` has run.
+
+### 3.9 Copy of the history in non-volatile memory
+
+The history of 3.8 is RAM. A cause that comes back after every power cycle would be limited
+within each power cycle only. If a block of the NVRAM Manager is configured (`nvBlock`), the ECU
+reaction keeps a copy of the history there, and the count and a lock outlast the supply.
+
+```mermaid
+sequenceDiagram
+    participant I as ShM_Tc3xx_SafeState_Init
+    participant M as Monitor (trusted task)
+    participant N as NvM
+    participant S as SMU
+    I->>N: NvM_ReadBlock, bounded polling
+    N-->>I: copy (or none)
+    Note over I: cold start: copy is the history<br/>warm start: RAM is the history
+    Note over I: count has reached resetLimit: locked start
+    M->>M: request seen: count + 1 into RAM
+    M->>S: alarm command
+    M->>N: NvM_WriteBlock (last step of the cycle)
+    Note over M: reset after resetDelay cycles,<br/>whether the write has ended or not
+```
+
+**What is stored.** One record of 20 bytes: identification, count, cause, status, CRC-32, the
+same layout as a copy in RAM. The block is written through `NvM_WriteBlock` with the image in
+`ShM_Tc3xx_SafeStateNvType` as temporary RAM block; the image lies in the privileged section.
+
+**Who writes, and when.** Only `ShM_Tc3xx_SafeState_MainFunction`, in supervisor mode, as the
+last step of its cycle. It compares the history in RAM with what the memory is known to hold
+(count, cause, and whether the reaction began) and requests a write if they differ. The single
+status bits of a reaction are not followed, so that one reaction costs one write. Consequences:
+
+- The count in RAM, the alarm and the reset never wait for the non-volatile memory. `Request`,
+  the ProtectionHook and `Alive` do not call the NVRAM Manager.
+- A reaction is in RAM before the alarm (3.8) and in the block one write time later. If the
+  reset or the reaction of the SMU alarm overtakes the write, the RAM still holds it after the
+  warm reset, and the next start stores it.
+- What is lost if the supply goes in that window is that one reaction; the count stored before
+  stays (see the assumption on interrupted writes below).
+- The start after a reaction (which clears the mark that the reaction began), healing and an
+  erase are written in the same way.
+
+**At the start.** `ShM_Tc3xx_SafeState_Init` reads the block in every start, before it decides on
+the lock, with `NvM_ReadBlock` and at most `nvReadPolls` calls of the callout
+`ShM_Tc3xx_Cbk_NvMainFunction`, which runs the main functions of the memory stack.
+
+| Start | RAM history | History used |
+|---|---|---|
+| cold (`ShM_Tc3xx_Cbk_WarmStart` returns `false`) | not looked at | the copy: its count, cause and status; none: count 0 |
+| warm | valid | the RAM, as in 3.8; the copy is brought up to date by the monitor |
+| warm | both copies damaged | count of the copy + 1, cause `SHM_TC3XX_SAFESTATE_CAUSE_HISTORY` |
+
+**Faults of the memory.**
+
+| Fault | Behaviour |
+|---|---|
+| read not accepted, failed (`NVM_REQ_NOT_OK`, `_INTEGRITY_FAILED`, `_NV_INVALIDATED`, `_BLOCK_SKIPPED`), or record without identification or CRC | no history from the memory: count 0 at a cold start. Status `NV_NO_DATA` until the next start. A block that was never written looks the same |
+| read does not end within `nvReadPolls` | as above; the monitor leaves the image alone until the job has ended, then stores the history again |
+| a job of the block is pending when `Init` is called, or `NvM_GetErrorStatus` fails | nothing is read or written and the image is not touched while that lasts |
+| write not accepted or failed | repeated in the next cycles, three attempts per content; then status `NV_FAILED`. A new content, and a new start, have their own attempts |
+| write does not end within `nvWriteCycles` cycles | status `NV_FAILED` while it lasts; nothing else is requested |
+| history in RAM unreadable at run time | status `NV_PENDING` and `NV_FAILED`; nothing is written |
+
+`ShM_Tc3xx_SafeState_GetNvStatus` (supervisor mode) returns these bits; `NV_PENDING` means that
+the memory does not yet hold the history. The example reports `NV_FAILED` as Dem event
+`ShM_HistoryStorage` from the 10 ms task of the basic software.
+
+**Limits.** An unreadable copy counts as no history: nothing is locked on unreadable data.
+Whoever can destroy the block can therefore release a lock; that is the attacker of AoU-T08, who
+can also set the trip counter back. The other direction is not possible without the CRC: a
+record that is not valid is never taken as a count.
+
+**Configuration.**
+
+| Item | Meaning | Example |
+|---|---|---|
+| `nvBlock` | block of the NVRAM Manager. `SHM_TC3XX_SAFESTATE_NO_NV`: the history stays in RAM only, as in 3.8 | `NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory` |
+| `nv` | work data and image, in the privileged section (initialised or not) | `ShM_Tc3xx_SafeStateNv` |
+| `nvReadPolls` | runs of the memory stack the start-up waits for the read | 20000 |
+| `nvWriteCycles` | cycles of the monitor after which a pending write is reported | 50 (500 ms) |
+
+**What the integration provides.**
+
+- An NvM block of 20 bytes without permanent RAM block, used by this unit only, with immediate
+  priority and not written by `NvM_WriteAll`. Block CRC and write verification of the NvM are not
+  needed; a redundant block type is useful (next point).
+- A memory stack that keeps the previous content of a block when a write is interrupted by a
+  reset or a loss of the supply, as Fee implementations with a new block instance per write do.
+  Otherwise an interrupted write loses the whole count, not only the last reaction: then use a
+  redundant NvM block.
+- `NvM_Init`, `Fee_Init` and the flash driver before `ShM_Integration_InitPreOs`, a single block
+  read that is allowed before `NvM_ReadAll`, and no other job of the memory stack pending at that
+  point. `ShM_FvM_Init` uses Fee directly after it; the NVRAM Manager is idle then, unless the
+  read ran into `nvReadPolls`.
+- `ShM_Tc3xx_Cbk_NvMainFunction`: the main functions of NvM, Fee and the flash driver, as far as
+  they are not run by interrupts before the OS is started.
+- `resetDelay` longer than one write of the block, where the count shall be in the memory before
+  the reset. It is not a safety argument: the RAM carries the count over the warm reset.
+- The reaction to `NV_FAILED` (Dem event in the example).
+
+### 3.10 Diagnostic routine to erase the history
+
+`ShM_Tc3xx_Diag_EraseHistory_Start` is the start operation of a routine for the diagnostic
+service RoutineControl (0x31), with the signature the Dcm uses for a routine without parameters
+and without response data. It is the way out of a locked start: the tester erases the history
+and resets the ECU.
+
+| Call (`OpStatus`) | Behaviour | Return, response code |
+|---|---|---|
+| any, not in a trusted context | nothing | `E_NOT_OK`, conditionsNotCorrect (0x22) |
+| `DCM_INITIAL`, ECU reaction running in an unlocked start | nothing: the ECU is about to reset, and the reaction would be counted again | `E_NOT_OK`, 0x22 |
+| `DCM_INITIAL`, otherwise (also in a locked start) | `ShM_Tc3xx_SafeState_ClearHistory`, then the callout `ShM_Tc3xx_Cbk_HistoryErased`; then as `DCM_PENDING` | |
+| `DCM_PENDING`, `DCM_FORCE_RCRRP_OK` | nothing is erased again; the state of the copy is looked at | copy up to date: `E_OK`; not yet: `DCM_E_PENDING`; `NV_FAILED`: `E_NOT_OK`, generalProgrammingFailure (0x72) |
+| `DCM_CANCEL` | nothing; the monitor finishes the write | `E_OK` |
+| other values | nothing | `E_NOT_OK`, generalReject (0x10) |
+
+The copy is erased by the monitor, not by the routine: the routine waits for it. Without a
+configured block the first call returns `E_OK`. A positive response therefore means that the
+history is gone from RAM and from the memory; the lock of the running start remains until the
+reset. `ShM_Tc3xx_Cbk_HistoryErased` is called for every accepted erase; the example raises the
+security event `ShM_HistoryErased` of the IdsM.
+
+**What the integration provides.**
+
+- The routine in the Dcm configuration, with the session and the security level, or the
+  authentication, the ECU requires for it. The routine itself checks none of these: it cannot
+  know them.
+- A Dcm that calls the operation in a trusted context, or a trusted function around it.
+- The limit of the Dcm for pending calls: if the monitor does not run, the routine answers
+  pending for as long as the Dcm asks.
+- The reset by the tester after the positive response (ECUReset, or the supply).
 
 ## 4 Freshness: trip counter in Fee
 
@@ -723,10 +865,12 @@ Not supported: transport protocol API, trigger transmit, cancel transmit, meta d
 ```
 CPU0, supervisor mode, before the other cores run
   EcuM_Init
-    driver initialisation ... Fls_17_Dmu_Init, Fee_Init
+    driver initialisation ... Fls_17_Dmu_Init, Fee_Init, NvM_Init
     driver initialisation ... Smu (RUN state, alarm reactions), Wdg, WdgM_Init
     ShM_Integration_InitPreOs()
-      ShM_Tc3xx_SafeState_Init() reads the history, withdraws requests, arms the monitor;
+      ShM_Tc3xx_SafeState_Init() reads the copy of the history from the NVRAM Manager
+                                 (single block read, bounded), reads the history in RAM,
+                                 withdraws requests, arms the monitor;
                                  reset limit reached: SMU alarm, SHM_E_FAULT, and then
                                  ShM_DeInit() in place of the two steps below
       ShM_FvM_Init()            new trip counter in data flash
@@ -761,7 +905,9 @@ the watchdog is served and the cause can be read.
 | `ShM_Tc3xx_MpuTrapProbe` | the probe task of each partition: a basic task, activated only by the trap test, priority above every task that calls the test | – |
 | `ShM_Tc3xx_ProtectionHook` | `ProtectionHook` of the OS | on a protection error |
 | `ShM_Tc3xx_SafeState_Alive` | the cyclic task of **each** supervised partition; the example calls it after `ShM_MainFunction` | the period the alive supervision of the partition is configured for |
-| `ShM_Tc3xx_SafeState_MainFunction` | one task of a trusted OS-Application (supervisor mode). The example calls it in the 10 ms task of the basic software | at most the reaction time allowed for a request made in user mode |
+| `ShM_Tc3xx_SafeState_MainFunction` | one task of a trusted OS-Application (supervisor mode). The example calls it in the 10 ms task of the basic software. It also keeps the copy of the history up to date (3.9): one request to the NVRAM Manager at most per cycle, never waiting for it | at most the reaction time allowed for a request made in user mode |
+| `ShM_Tc3xx_SafeState_GetNvStatus` | a trusted task; the example calls it after the monitor and reports `NV_FAILED` to Dem | as the monitor |
+| `ShM_Tc3xx_Diag_EraseHistory_Start` | the Dcm, in a trusted context (3.10) | on request of the tester |
 | `ShM_Tc3xx_SafeState_TakeHistory` | a trusted task, after `StartOS`. The example calls it at the start of the 10 ms task of the basic software | once per start |
 
 ## 9 Assumptions of use of this port
@@ -794,6 +940,9 @@ They refine the assumptions of the [safety and security manual](05_Safety_and_Se
 | AoU-T22 | The request objects are in the private sections of their partitions, the state of the monitor is in the privileged section, and `ecuReaction` is set for every partition with safety functions and for every partition whose memory protection the others depend on. | AoU-03, AoU-14 |
 | AoU-T23 | The actuators stay in their safe state from a reset until `ShM_Integration_InitPreOs` has returned, also in a start that turns out to be locked. In a locked start the applications do not run their safety functions, and the watchdog is served. `healCycles` is longer than the time a persisting cause needs to be detected again. | AoU-14 |
 | AoU-T24 | The history lies in a section that no non-trusted OS-Application can write, the request objects in the private sections of their partitions, and the start-up code initialises neither after a warm reset. `ShM_Tc3xx_Cbk_WarmStart` returns `true` exactly for the resets after which that RAM is retained, for every reset reason of the MCU driver in use; the reset status is cleared only after `ShM_Integration_InitPreOs`. `ShM_Tc3xx_SafeState_ClearHistory` is reachable for authorised callers only. | AoU-03, AoU-14 |
+| AoU-T25 | If `nvBlock` is configured: the NvM block has 20 bytes, no permanent RAM block and immediate priority, and is used by `ShM_Tc3xx_SafeState.c` only. NvM, Fee and the flash driver are initialised before `ShM_Integration_InitPreOs`, allow a single block read at that point and have no other job pending then. `ShM_Tc3xx_Cbk_NvMainFunction` runs what the read needs. The work data `nv` lies in a section that no non-trusted OS-Application can write. | AoU-03, AoU-17 |
+| AoU-T26 | The memory stack keeps the previous content of the block when a write is interrupted, or the block is redundant. The data flash endurance covers the writes of the block: two per reaction (the reaction and the start after it), one per healing and one per erase. Write access to the data flash through the programming and debug interfaces is locked in the field (AoU-T08); the NVRAM Manager, Fee and the flash driver do not run in a partition that the reset limit shall hold back. | AoU-12, AoU-17 |
+| AoU-T27 | `ShM_Tc3xx_Diag_EraseHistory_Start` is called by the Dcm in a trusted context, only in a session and with a security level or authentication that the ECU reserves for the workshop; the Dcm limits the number of pending responses. After a positive response the tester resets the ECU. The cause of the lock is repaired before the history is erased. | AoU-12, AoU-14 |
 
 Residual security risk (threat T17 of the cybersecurity concept): an attacker who can rewrite the
 data flash can set the trip counter back. To replay messages recorded in an earlier trip the same
@@ -820,17 +969,26 @@ a request of that same partition before the monitor has seen it, within one peri
 monitor; requests made by trusted code (ProtectionHook) and the latched reaction are out of
 reach. Set `ecuReaction` to `false` for a partition that shall not be able to stop the ECU, and
 then rely on the ProtectionHook and on the checks of the other partitions for it. With the limit
-of 3.8 such an attacker reaches a locked ECU after `resetLimit` starts, which lasts until the
-next cold power-on; without the limit the ECU would reset for as long as the attack lasts. The
-attacker cannot write the history and cannot unlock the ECU.
+of 3.8 such an attacker reaches a locked ECU after `resetLimit` starts; without the limit the ECU
+would reset for as long as the attack lasts. With the copy of 3.9 the lock lasts until the
+history is erased by the routine of 3.10, that is until a workshop visit; without it, until the
+next cold power-on. Weigh that loss of availability against the cause that returns after every
+power cycle when choosing `nvBlock`. The attacker cannot write the history and cannot unlock the
+ECU.
+
+Residual security risk of the copy and of the erase routine: an unreadable copy counts as no
+history, so whoever can destroy or rewrite the block in the data flash releases a lock (AoU-T08,
+AoU-T26). The routine erases on request of whoever passes the access checks of the Dcm; a tester
+with that access can release a lock without repairing the cause. Every accepted erase is
+reported as a security event, and the next reactions are counted again from zero.
 
 ## 10 Verification status
 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
-- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-52 against mocks of Os, Csm, Fee, PduR,
-  Dem, IdsM, WdgM, Mcu and a simulation of PSW, DSYNC, the memory protection registers, the command
-  interface of the SMU, other registers and address segments: 1367 checks, all pass.
+- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-55 against mocks of Os, Csm, Fee, NvM,
+  PduR, Dem, IdsM, WdgM, Mcu and a simulation of PSW, DSYNC, the memory protection registers, the
+  command interface of the SMU, other registers and address segments: 1795 checks, all pass.
 - The SMU and the Watchdog Manager are simulated: the model of the SMU takes the two commands,
   sets the alarm bit and the status as the register description says, and can refuse them; the
   model of the Watchdog Manager counts checkpoints and reset requests. No real alarm was raised
@@ -839,6 +997,12 @@ Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)
   the state of the monitor as the start-up code would, sets the reset reason of the Mcu mock and
   runs the start-up of the example again. Whether real RAM keeps the history over a real reset
   was not tested.
+- The non-volatile memory is a model of one NvM block that I wrote from the R22-11 specification
+  of the NVRAM Manager: one job at a time, the data taken when the job ends, a reset drops a
+  pending job and keeps the block or, on request of the test, leaves it half written. It counts
+  every request made while a job is pending and every change of the data of a pending job; there
+  was none. A loss of the supply is a simulated reset after the RAM history was overwritten. The
+  Dcm is not modelled: the test calls the routine as the Dcm would.
 - The trap is simulated: the mock decides from the simulated MPU registers whether an access
   traps, calls the ProtectionHook and ends the probe task. No real trap was taken.
 - The tests of the MPU read-back were checked with six deliberate defects in the check (mutants),
@@ -849,9 +1013,12 @@ Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)
   (a read beyond the partition table). The history and the reset limit were checked with 91
   mutants: 2 did not compile, 2 change nothing (a branch that a flag already excludes, a value
   that is always overwritten before use), 83 were detected at once and 4 after the tests were
-  strengthened.
-- 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_Tc3xx_SafeState.c`, `ShM_FvM.c`
-  and `ShM_PduR.c`.
+  strengthened. The copy in non-volatile memory and the erase routine were checked with 100
+  mutants: 96 were detected at once and 2 after the tests were strengthened; 2 change nothing on
+  their own (the image is cleared before the read, and the result of the read request is
+  evaluated: each of the two covers the other).
+- 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_Tc3xx_SafeState.c`,
+  `ShM_Tc3xx_Diag.c`, `ShM_FvM.c` and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
   as a 32-bit program in which, as on TriCore, `uint32` and `uint32_t` are different types.
 - MISRA screening with cppcheck at the documented baseline.
@@ -870,7 +1037,11 @@ Open:
 | Integration with the real Watchdog Manager: alive supervision of the four checkpoints, behaviour of `WdgM_PerformReset`, vendor specific mode handling | tested against a counting model only |
 | History and reset limit on the target: that the sections with `#pragma noclear` are really left alone by the start-up code after each kind of warm reset, that they are inside the right MPU ranges, and what the RAM holds after a cold power-on and after a short supply interruption | tested with a simulated reset on a PC only; a section that is initialised after all switches the limit off without any indication (AoU-T24) |
 | `ShM_Tc3xx_Cbk_WarmStart` for the MCU driver in use: the example knows the four reset reasons of the AUTOSAR specification only | a wrong answer discards the history at every start, or takes undefined RAM for a history |
-| Storage of count and cause in non-volatile memory; state of the outputs between a reset and the alarm of a locked start; a diagnostic routine to erase the history | the history is lost with the supply, so a cause that returns after every power cycle is limited within each power cycle only; the rest is project specific (AoU-T23) |
+| State of the outputs between a reset and the alarm of a locked start | project specific (AoU-T23) |
+| Copy of the history with the real NVRAM Manager, Fee and flash driver: a single block read before `NvM_ReadAll` and before the OS runs, the main functions the read needs (`ShM_Tc3xx_Cbk_NvMainFunction`), its duration in the start-up budget, immediate priority of the block, the result codes for a block that was never written, and coexistence with `ShM_FvM_Init`, which uses Fee directly afterwards | tested against a model only; vendor implementations differ in what is allowed before `NvM_ReadAll`. A read that does not work costs availability of the limit, not the reaction: the count is then 0 at every cold start and the status tells it (AoU-T25) |
+| What the memory stack leaves in the block when the supply is lost during a write | decides whether an interrupted write loses one reaction or the whole count (AoU-T26); to be tested with supply interruption on the target |
+| Erase routine with the real Dcm: signature of the start operation as generated for the routine, context in which the Dcm calls it, session and security level, limit of pending responses, behaviour on `DCM_CANCEL` | the routine was called directly by the test; the Dcm types in the stub header are written from the R22-11 specification of the Dcm (AoU-T27) |
+| Write time of the block against `resetDelay`, and the number of writes against the endurance of the data flash | timing and wear are not measured |
 | WCET and stack of `ShM_Write` / `ShM_Read` including the HSM round trip; duration of `ShM_FvM_Init` (data flash write) in the start-up budget | timing requirements of the item |
 | Review of register addresses, segment list and bus protection values against the user manual of the derivative | values here are from the TC39x register files |
 | `ShM_Sections.lsl` is an illustration and has not been linked | memory placement is essential for the isolation argument |

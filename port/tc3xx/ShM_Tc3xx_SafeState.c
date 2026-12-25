@@ -27,6 +27,12 @@
 #define SHM_SS_RECORD_BYTES     (16U)
 #define SHM_SS_MAX              (0xFFFFFFFFU)
 
+/* ShM_Tc3xx_SafeStateNvType::state. Anything else is taken as WAIT. */
+#define SHM_SS_NV_IDLE          (0x1EE1B44BU)
+#define SHM_SS_NV_WRITING       (0xE11E4BB4U)   /* the write job of the image runs   */
+#define SHM_SS_NV_WAIT          (0x4BB41EE1U)   /* another job of the block may run  */
+#define SHM_SS_NV_ATTEMPTS      (3U)            /* for one content                   */
+
 /* SMU_core command interface: SMU_CMD.CMD [3:0], SMU_CMD.ARG [7:4]; the SMU
  * mirrors both in SMU_STS and adds the result RES [8], 0 = accepted. */
 #define SHM_SS_CMD_ACTIVATE_FSP (0x1U)
@@ -87,6 +93,12 @@ static uint32_t ShM_Tc3xx_SafeState_RecordCrc(const ShM_Tc3xx_SafeStateRecordTyp
     return ShM_Crc_Finish(ShM_Crc_Update(ShM_Crc_Start(), bytes, SHM_SS_RECORD_BYTES));
 }
 
+static bool ShM_Tc3xx_SafeState_RecordOk(const ShM_Tc3xx_SafeStateRecordType *record)
+{
+    return (record->magic == SHM_SS_HISTORY_MAGIC)
+        && (record->crc == ShM_Tc3xx_SafeState_RecordCrc(record));
+}
+
 /* Both copies, one after the other: a reset in between leaves one complete. */
 static void ShM_Tc3xx_SafeState_HistoryWrite(uint32_t count, uint32_t cause, uint32_t status)
 {
@@ -116,8 +128,7 @@ static bool ShM_Tc3xx_SafeState_HistoryRead(ShM_Tc3xx_SafeStateRecordType *out)
     {
         const ShM_Tc3xx_SafeStateRecordType *record = &history->record[i];
 
-        if ((!found) && (record->magic == SHM_SS_HISTORY_MAGIC)
-         && (record->crc == ShM_Tc3xx_SafeState_RecordCrc(record)))
+        if ((!found) && ShM_Tc3xx_SafeState_RecordOk(record))
         {
             *out = *record;
             found = true;
@@ -294,11 +305,175 @@ static void ShM_Tc3xx_SafeState_Heal(void)
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* Copy of the history in the non-volatile memory                            */
+/* ------------------------------------------------------------------------- */
+
+/* Result of the last job of the block. If the NVRAM Manager does not tell,
+ * a job may be pending: the image is then left alone. */
+static NvM_RequestResultType ShM_Tc3xx_SafeState_NvResult(void)
+{
+    NvM_RequestResultType result = NVM_REQ_PENDING;
+
+    if (NvM_GetErrorStatus(ShM_Tc3xx_SafeStateConfig.nvBlock, &result) != E_OK)
+    {
+        result = NVM_REQ_PENDING;
+    }
+
+    return result;
+}
+
+/* @return true if a memory that holds @p held is not up to date with
+ *         @p wanted. Of the status only "has reacted" counts: the bits change
+ *         with every cycle of the reaction. */
+static bool ShM_Tc3xx_SafeState_NvDiffers(const ShM_Tc3xx_SafeStateRecordType *held,
+                                          const ShM_Tc3xx_SafeStateRecordType *wanted)
+{
+    return (!ShM_Tc3xx_SafeState_RecordOk(held))
+        || (held->count != wanted->count) || (held->cause != wanted->cause)
+        || ((held->status != 0U) != (wanted->status != 0U));
+}
+
+/* Reads the copy before the OS runs. Bounded. *out is written only if a
+ * valid record was read. */
+static void ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
+{
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+
+    if (cfg->nvBlock != SHM_TC3XX_SAFESTATE_NO_NV)
+    {
+        static const ShM_Tc3xx_SafeStateRecordType none = { 0U, 0U, 0U, 0U, 0U };
+        ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
+        NvM_RequestResultType result = NVM_REQ_NOT_OK;
+
+        nv->noData = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
+        nv->stored = none;
+        nv->cycles = 0U;
+        nv->attempts = 0U;
+
+        if (ShM_Tc3xx_SafeState_NvResult() == NVM_REQ_PENDING)
+        {
+            /* Not the state after a reset: a job of the block is running, or
+             * the NVRAM Manager does not answer. The image is left to that
+             * job and nothing is read. */
+            nv->state = SHM_SS_NV_WAIT;
+        }
+        else
+        {
+            nv->image = none;
+            nv->state = SHM_SS_NV_IDLE;
+
+            if (NvM_ReadBlock(cfg->nvBlock, &nv->image) == E_OK)
+            {
+                uint32_t polls = 0U;
+
+                result = ShM_Tc3xx_SafeState_NvResult();
+
+                while ((result == NVM_REQ_PENDING) && (polls < cfg->nvReadPolls))
+                {
+                    ShM_Tc3xx_Cbk_NvMainFunction();
+                    result = ShM_Tc3xx_SafeState_NvResult();
+                    polls++;
+                }
+
+                if (result == NVM_REQ_PENDING)
+                {
+                    /* The NVRAM Manager may still write into the image: the
+                     * monitor leaves it alone until the job has ended. */
+                    nv->state = SHM_SS_NV_WAIT;
+                }
+            }
+        }
+
+        if ((result == NVM_REQ_OK) && ShM_Tc3xx_SafeState_RecordOk(&nv->image))
+        {
+            nv->stored = nv->image;
+            nv->noData = 0U;
+            *out = nv->image;
+        }
+    }
+}
+
+/* One step per monitor cycle: the copy follows the history in RAM. Never
+ * more than one job, and the image is not touched while that job runs. */
+static void ShM_Tc3xx_SafeState_NvSync(void)
+{
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+
+    if (cfg->nvBlock != SHM_TC3XX_SAFESTATE_NO_NV)
+    {
+        ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
+        ShM_Tc3xx_SafeStateRecordType wanted;
+
+        if (nv->state != SHM_SS_NV_IDLE)
+        {
+            const NvM_RequestResultType result = ShM_Tc3xx_SafeState_NvResult();
+
+            if (result == NVM_REQ_PENDING)
+            {
+                if (nv->cycles < SHM_SS_MAX)
+                {
+                    nv->cycles++;
+                }
+            }
+            else
+            {
+                if (nv->state != SHM_SS_NV_WRITING)
+                {
+                    /* not the write job of the image that ended: what the
+                     * memory holds is not known, the history is stored again */
+                    nv->stored.magic = 0U;
+                }
+                else if (result == NVM_REQ_OK)
+                {
+                    nv->stored = nv->image;
+                    nv->attempts = 0U;
+                }
+                else
+                {
+                    nv->attempts++;
+                }
+
+                nv->state = SHM_SS_NV_IDLE;
+            }
+        }
+        else if (ShM_Tc3xx_SafeState_HistoryRead(&wanted)
+              && ShM_Tc3xx_SafeState_NvDiffers(&nv->stored, &wanted))
+        {
+            if (ShM_Tc3xx_SafeState_NvDiffers(&nv->image, &wanted))
+            {
+                /* another content than the one that could not be stored */
+                nv->attempts = 0U;
+            }
+
+            if (nv->attempts < SHM_SS_NV_ATTEMPTS)
+            {
+                nv->image = wanted;
+
+                if (NvM_WriteBlock(cfg->nvBlock, &nv->image) == E_OK)
+                {
+                    nv->cycles = 0U;
+                    nv->state = SHM_SS_NV_WRITING;
+                }
+                else
+                {
+                    nv->attempts++;
+                }
+            }
+        }
+        else
+        {
+            /* up to date, or no history in RAM to follow */
+        }
+    }
+}
+
 /* What the previous run left behind.
  * @return true if it ended in the reaction. */
 static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
 {
     const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+    ShM_Tc3xx_SafeStateRecordType copy;
     bool ended = false;
 
     last->magic = SHM_SS_HISTORY_MAGIC;
@@ -306,14 +481,34 @@ static bool ShM_Tc3xx_SafeState_Recall(ShM_Tc3xx_SafeStateRecordType *last)
     last->cause = SHM_TC3XX_SAFESTATE_CAUSE_NONE;
     last->status = 0U;
     last->crc = 0U;
+    copy = *last;
 
-    if (ShM_Tc3xx_Cbk_WarmStart())
+    /* Read in every start: the monitor has to know what the memory holds.
+     * Without a valid record the copy stays as it is: nothing counted. */
+    ShM_Tc3xx_SafeState_NvRead(&copy);
+
+    if (!ShM_Tc3xx_Cbk_WarmStart())
+    {
+        /* The RAM lost its content with the supply: what the non-volatile
+         * memory holds is used. */
+        last->count = copy.count;
+        last->cause = copy.cause;
+        last->status = copy.status;
+        ended = (copy.status != 0U);
+    }
+    else
     {
         if (!ShM_Tc3xx_SafeState_HistoryRead(last))
         {
-            /* the RAM kept its content and both copies are damaged: the count
-             * is lost, one reaction is assumed */
-            last->count = 1U;
+            /* The RAM kept its content and both copies are damaged: one
+             * reaction is assumed, on top of what was stored before. */
+            last->count = copy.count;
+
+            if (last->count < SHM_SS_MAX)
+            {
+                last->count++;
+            }
+
             last->cause = SHM_TC3XX_SAFESTATE_CAUSE_HISTORY;
             ended = true;
         }
@@ -495,6 +690,9 @@ void ShM_Tc3xx_SafeState_MainFunction(void)
         {
             ShM_Tc3xx_SafeState_React(intact);
         }
+
+        /* last: the reaction does not wait for the non-volatile memory */
+        ShM_Tc3xx_SafeState_NvSync();
     }
 }
 
@@ -569,4 +767,54 @@ ShM_ReturnType ShM_Tc3xx_SafeState_ClearHistory(void)
         result = SHM_E_OK;
     }
     return result;
+}
+
+uint32_t ShM_Tc3xx_SafeState_GetNvStatus(void)
+{
+    const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
+    uint32_t status = 0U;
+
+    if ((cfg->nvBlock != SHM_TC3XX_SAFESTATE_NO_NV) && ShM_Port_IsTrustedContext())
+    {
+        const ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
+        ShM_Tc3xx_SafeStateRecordType wanted;
+
+        if (nv->noData != 0U)
+        {
+            status = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
+        }
+
+        if (!ShM_Tc3xx_SafeState_HistoryRead(&wanted))
+        {
+            /* no history in RAM that could be stored */
+            status |= SHM_TC3XX_SAFESTATE_NV_PENDING | SHM_TC3XX_SAFESTATE_NV_FAILED;
+        }
+        else if (ShM_Tc3xx_SafeState_NvDiffers(&nv->stored, &wanted))
+        {
+            status |= SHM_TC3XX_SAFESTATE_NV_PENDING;
+
+            if (nv->state != SHM_SS_NV_IDLE)
+            {
+                if (nv->cycles >= cfg->nvWriteCycles)
+                {
+                    status |= SHM_TC3XX_SAFESTATE_NV_FAILED;
+                }
+            }
+            else if ((nv->attempts >= SHM_SS_NV_ATTEMPTS)
+                  && (!ShM_Tc3xx_SafeState_NvDiffers(&nv->image, &wanted)))
+            {
+                status |= SHM_TC3XX_SAFESTATE_NV_FAILED;
+            }
+            else
+            {
+                /* the monitor will store it */
+            }
+        }
+        else
+        {
+            /* the non-volatile memory holds the present history */
+        }
+    }
+
+    return status;
 }

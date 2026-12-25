@@ -51,6 +51,7 @@ set(SHM_AUTOSAR_INCLUDES
 add_library(shm_autosar OBJECT
     port/tc3xx/ShM_Port_Tc3xx.c
     port/tc3xx/ShM_Tc3xx_SafeState.c
+    port/tc3xx/ShM_Tc3xx_Diag.c
     bsw/ShM_FvM.c
     bsw/ShM_PduR.c)
 target_include_directories(shm_autosar PRIVATE ${SHM_AUTOSAR_INCLUDES})

@@ -17,6 +17,8 @@
 /* What the previous run left behind, for the event memory. */
 static ShM_Tc3xx_SafeStateHistoryInfoType ShM_Integration_History;
 static bool ShM_Integration_HistoryValid;
+/* The failure to store the history is in the event memory. */
+static bool ShM_Integration_NvReported;
 #define SHM_STOP_SEC
 #include "ShM_MemMap.h"
 
@@ -27,6 +29,7 @@ ShM_ReturnType ShM_Integration_InitPreOs(void)
     ShM_ReturnType result = SHM_E_FAULT;
 
     ShM_Integration_HistoryValid = false;
+    ShM_Integration_NvReported = false;
 
     if (reaction == SHM_E_FAULT)
     {
@@ -143,6 +146,22 @@ static void ShM_Integration_ReportHistory(void)
     }
 }
 
+/* The history could not be stored in the non-volatile memory: a lock would
+ * not outlast the supply. Reported once per occurrence. */
+static void ShM_Integration_ReportNv(void)
+{
+    const bool failed =
+        ((ShM_Tc3xx_SafeState_GetNvStatus() & SHM_TC3XX_SAFESTATE_NV_FAILED) != 0U);
+
+    if (failed && (!ShM_Integration_NvReported))
+    {
+        (void)Dem_SetEventStatus(DemConf_DemEventParameter_ShM_HistoryStorage,
+                                 DEM_EVENT_STATUS_FAILED);
+    }
+
+    ShM_Integration_NvReported = failed;
+}
+
 void ShM_Integration_Task_Bsw_10ms(void)
 {
     ShM_Integration_ReportHistory();
@@ -153,8 +172,12 @@ void ShM_Integration_Task_Bsw_10ms(void)
 
     /* The ECU reaction: SMU alarm and fault signalling protocol in the cycle
      * that sees a request, watchdog reset afterwards. Until then the affected
-     * partition is silent and its readers use their substitute values. */
+     * partition is silent and its readers use their substitute values.
+     * After that the monitor brings the copy of the history in the
+     * non-volatile memory up to date; NvM_MainFunction() and the main
+     * functions below it run in the BSW schedule. */
     ShM_Tc3xx_SafeState_MainFunction();
+    ShM_Integration_ReportNv();
 }
 
 bool ShM_Integration_SafeStateRequested(ShM_PartitionIdType partition)

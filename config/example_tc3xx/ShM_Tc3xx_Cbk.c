@@ -15,7 +15,11 @@
  */
 #include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_SafeState.h"
+#include "ShM_Tc3xx_Diag.h"
 #include "Dem.h"
+#include "NvM.h"
+#include "Fee.h"
+#include "Fls_17_Dmu.h"
 #include "Mcu.h"
 #include "IdsM.h"
 
@@ -45,6 +49,23 @@ bool ShM_Tc3xx_Cbk_WarmStart(void)
     const Mcu_ResetType reason = Mcu_GetResetReason();
 
     return (reason == MCU_WATCHDOG_RESET) || (reason == MCU_SW_RESET);
+}
+
+/* One step of the memory stack, before the OS and its BSW schedule run: the
+ * read job of the history. NvM, Fee and Fls are initialised and no other job
+ * is pending (start-up sequence in docs/07, chapter 7). */
+void ShM_Tc3xx_Cbk_NvMainFunction(void)
+{
+    NvM_MainFunction();
+    Fee_MainFunction();
+    Fls_17_Dmu_MainFunction();
+}
+
+/* The diagnostic routine erased the history, and with it a lock: on record
+ * for the intrusion detection, whoever the tester was. */
+void ShM_Tc3xx_Cbk_HistoryErased(void)
+{
+    IdsM_SetSecurityEvent(IdsMConf_IdsMEvent_ShM_HistoryErased);
 }
 
 #define SHM_CBK_NO_DEM      ((Dem_EventIdType)0U)

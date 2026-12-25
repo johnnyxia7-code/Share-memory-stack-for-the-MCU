@@ -15,6 +15,7 @@
 #include "ShM_Lcfg.h"
 #include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_SafeState.h"
+#include "ShM_Tc3xx_Diag.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
 #include "ShM_Crc.h"
@@ -86,6 +87,9 @@ static ShM_Tc3xx_SafeStateRequestType Request_Ctrl;
 static ShM_Tc3xx_SafeStateRequestType Request_Com;
 static ShM_Tc3xx_SafeStateMonitorType Monitor;
 static ShM_Tc3xx_SafeStateHistoryType History;
+#if defined(ALTCFG_UNVERIFIABLE)
+static ShM_Tc3xx_SafeStateNvType Nv;
+#endif
 
 #define ENTITY_CTRL     ((WdgM_SupervisedEntityIdType)2U)
 #define ENTITY_MONITOR  ((WdgM_SupervisedEntityIdType)4U)
@@ -113,7 +117,12 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .resetDelay = 0U,
     .history = &History,
     .resetLimit = 1U,
-    .healCycles = 0U
+    .healCycles = 0U,
+    /* a copy in the non-volatile memory, with no time for its jobs */
+    .nvBlock = NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory,
+    .nv = &Nv,
+    .nvReadPolls = 0U,
+    .nvWriteCycles = 0U
 #else
     /* the last software alarm, no direct command of the fault signalling
      * protocol, no reset while the SMU confirms the alarm */
@@ -123,7 +132,9 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .history = &History,
     /* starts are counted, but never locked and never forgotten */
     .resetLimit = SHM_TC3XX_SAFESTATE_NO_LIMIT,
-    .healCycles = SHM_TC3XX_SAFESTATE_NO_HEALING
+    .healCycles = SHM_TC3XX_SAFESTATE_NO_HEALING,
+    /* the history is kept in RAM only */
+    .nvBlock = SHM_TC3XX_SAFESTATE_NO_NV
 #endif
 };
 
@@ -541,6 +552,30 @@ static void test_alternative_configuration(void)
     CHECK_EQ(ShM_Port_GetEpoch(), 0U);
     Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
     CHECK_EQ(ShM_Init(), SHM_E_FAULT);
+    /* --- no block of the NVRAM Manager: the history is in RAM only ------------- */
+    Stub_Os_SetContext(OsApp_Bsw, true);
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
+    /* a loss of the supply ends the count */
+    Stub_Mcu_Reset(MCU_POWER_ON_RESET);
+    Stub_Os_SetContext(INVALID_OSAPPLICATION, true);
+    (void)memset(&Monitor, 0, sizeof(Monitor));
+    CHECK_EQ(ShM_Tc3xx_SafeState_Init(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    /* the diagnostic routine is finished with its first call */
+    history_set(2U, why, 0U);
+    {
+        Dcm_NegativeResponseCodeType nrc = 0xEEU;
+
+        Stub_Os_SetContext(OsApp_Bsw, true);
+        CHECK_EQ(ShM_Tc3xx_Diag_EraseHistory_Start(DCM_INITIAL, &nrc), E_OK);
+        CHECK_EQ(nrc, DCM_POS_RESP);
+    }
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_HistoryErased), 1U);
+    /* the NVRAM Manager was never called, the memory stack never run */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Requests(STUB_NVM_OP_WRITE), 0U);
+    CHECK_EQ(Stub_NvM_Refused() + Stub_NvM_MainCount(), 0U);
 }
 #else
 static void test_unverifiable_partition(void)
@@ -602,16 +637,33 @@ static void test_unverifiable_partition(void)
     /* That start is counted on top of what was stored. */
     CHECK(history_is(5U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, SHM_TC3XX_SAFESTATE_REACTING |
                      SHM_TC3XX_SAFESTATE_ALARM_FAILED | SHM_TC3XX_SAFESTATE_RESET));
+
+    /* The copy in the non-volatile memory was not read: the start-up was
+     * refused. The monitor knows nothing about the block, so it first asks
+     * whether a job is pending, and stores the history in its next cycle. */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Requests(STUB_NVM_OP_WRITE), 0U);
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_WRITE), 1U);
+    /* with no time configured for a write job it is overdue at once */
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(),
+             SHM_TC3XX_SAFESTATE_NV_PENDING | SHM_TC3XX_SAFESTATE_NV_FAILED);
+    NvM_MainFunction();
+    NvM_MainFunction();
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
+    CHECK(Stub_NvM_Block() != NULL);
+    CHECK_EQ(((const ShM_Tc3xx_SafeStateRecordType *)Stub_NvM_Block())->count, 5U);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ) + Stub_NvM_Violations(), 0U);
 }
 #endif
 
 int main(void)
 {
 #if !defined(ALTCFG_UNVERIFIABLE)
-    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029 IR-030 IR-031 IR-033 IR-034",
+    RUN("TC-35", "IR-005 IR-008 IR-009 IR-021 IR-022 IR-023 IR-024 IR-025 IR-026 IR-027 IR-028 IR-029 IR-030 IR-031 IR-032 IR-033 IR-034 IR-035 IR-036 IR-038",
         test_alternative_configuration);
 #else
-    RUN("TC-36", "IR-007 IR-008 IR-024 IR-029 IR-034", test_unverifiable_partition);
+    RUN("TC-36", "IR-007 IR-008 IR-024 IR-029 IR-034 IR-035", test_unverifiable_partition);
 #endif
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);

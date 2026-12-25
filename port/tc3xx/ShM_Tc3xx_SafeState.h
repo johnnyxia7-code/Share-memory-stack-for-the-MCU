@@ -26,6 +26,13 @@
  * configured limit, the next start is locked: the fault signal is raised
  * again, no further reset is requested, the watchdog is served, and the
  * start-up code is told not to start the data exchange.
+ *
+ * If a block of the NVRAM Manager is configured, the monitor keeps a copy of
+ * the history in the non-volatile memory. A start after a loss of the supply
+ * takes the history from there, so that the count and a lock outlast the
+ * supply. The reaction never waits for the non-volatile memory: the RAM
+ * record is written first, the copy follows in the monitor cycles after it
+ * or, if the ECU was reset before, in the next start.
  */
 #ifndef SHM_TC3XX_SAFESTATE_H
 #define SHM_TC3XX_SAFESTATE_H
@@ -34,6 +41,7 @@
 #include <stdint.h>
 #include "ShM_Types.h"
 #include "WdgM.h"
+#include "NvM.h"
 
 /** ShM_Tc3xx_SafeStateConfigType::resetDelay: no watchdog reset while the
  *  SMU confirms the alarm. */
@@ -47,6 +55,10 @@
  *  loss of the RAM content or by ShM_Tc3xx_SafeState_ClearHistory(). */
 #define SHM_TC3XX_SAFESTATE_NO_HEALING      (0xFFFFFFFFU)
 
+/** ShM_Tc3xx_SafeStateConfigType::nvBlock: the history is kept in RAM only
+ *  (block 0 of the NVRAM Manager stands for the multi block requests). */
+#define SHM_TC3XX_SAFESTATE_NO_NV           ((NvM_BlockIdType)0U)
+
 /** Highest number of a software alarm (alarm group 10, argument of the
  *  SMU_Alarm command: 4 bits). */
 #define SHM_TC3XX_SAFESTATE_MAX_ALARM       (15U)
@@ -57,6 +69,11 @@
 #define SHM_TC3XX_SAFESTATE_ALARM_FAILED    (0x04U)    /**< the SMU did not confirm it               */
 #define SHM_TC3XX_SAFESTATE_RESET           (0x08U)    /**< a watchdog reset was requested           */
 #define SHM_TC3XX_SAFESTATE_LOCKED          (0x10U)    /**< reset limit reached: this start is locked */
+
+/** Bits of ShM_Tc3xx_SafeState_GetNvStatus(). */
+#define SHM_TC3XX_SAFESTATE_NV_NO_DATA      (0x01U)    /**< this start read no valid history from the non-volatile memory */
+#define SHM_TC3XX_SAFESTATE_NV_PENDING      (0x02U)    /**< the non-volatile memory does not hold the present history yet  */
+#define SHM_TC3XX_SAFESTATE_NV_FAILED       (0x04U)    /**< it could not be stored: attempts used up, or a job is overdue  */
 
 /** Causes that are no event of ShM (see ShM_Tc3xx_SafeStateRequestType). */
 #define SHM_TC3XX_SAFESTATE_CAUSE_NONE      (0x00000000U)
@@ -91,6 +108,21 @@ typedef struct
     ShM_Tc3xx_SafeStateRecordType record[2];
 } ShM_Tc3xx_SafeStateHistoryType;
 
+/** Work data of the copy in the non-volatile memory. Lives in RAM only
+ *  trusted code can write. */
+typedef struct
+{
+    /** The RAM block handed to the NVRAM Manager. Not touched while a job
+     *  of the block is pending. */
+    ShM_Tc3xx_SafeStateRecordType image;
+    /** What the non-volatile memory holds, as far as known. */
+    ShM_Tc3xx_SafeStateRecordType stored;
+    uint32_t                      state;
+    uint32_t                      cycles;      /**< monitor cycles the job is pending       */
+    uint32_t                      attempts;    /**< failed attempts to store the image      */
+    uint32_t                      noData;      /**< 0, or SHM_TC3XX_SAFESTATE_NV_NO_DATA    */
+} ShM_Tc3xx_SafeStateNvType;
+
 /** State of the monitor. Lives in RAM only trusted code can write. */
 typedef struct
 {
@@ -112,7 +144,8 @@ typedef struct
 {
     uint32_t count;     /**< starts in a row that ended in the reaction, before this one */
     uint32_t cause;     /**< cause of the last of them                                   */
-    uint32_t status;    /**< SHM_TC3XX_SAFESTATE_* bits stored last before that reset    */
+    uint32_t status;    /**< SHM_TC3XX_SAFESTATE_* bits stored last before that reset; after a
+                         *   loss of the supply: as the non-volatile memory holds them     */
     bool     locked;    /**< the reset limit is reached, this start is locked            */
 } ShM_Tc3xx_SafeStateHistoryInfoType;
 
@@ -160,6 +193,18 @@ typedef struct
     /** Monitor cycles without request after which the count is cleared.
      *  SHM_TC3XX_SAFESTATE_NO_HEALING: never. */
     uint32_t                                   healCycles;
+    /** Block of the NVRAM Manager with the copy of the history: one
+     *  ShM_Tc3xx_SafeStateRecordType, no RAM block of its own, used by this
+     *  module only. SHM_TC3XX_SAFESTATE_NO_NV: the history is kept in RAM
+     *  only and a loss of the supply ends a lock; the three members below
+     *  are then not used. */
+    NvM_BlockIdType                            nvBlock;
+    ShM_Tc3xx_SafeStateNvType                 *nv;
+    /** ShM_Tc3xx_SafeState_Init(): calls of ShM_Tc3xx_Cbk_NvMainFunction()
+     *  the read job may take. */
+    uint32_t                                   nvReadPolls;
+    /** Monitor cycles a write job may take before it is reported as failed. */
+    uint32_t                                   nvWriteCycles;
 } ShM_Tc3xx_SafeStateConfigType;
 
 /** Provided by the integration (link time configuration). */
@@ -174,10 +219,22 @@ extern const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig;
  *
  * @return true after a warm reset (watchdog, SMU, software, reset pin with
  *         the supply present); false after a cold power-on and whenever the
- *         content of that RAM is not defined. The history is then discarded:
- *         a cold power-on ends a lock.
+ *         content of that RAM is not defined. The history in RAM is then
+ *         discarded and the copy in the non-volatile memory used; without
+ *         such a copy a cold power-on ends a lock.
  */
 bool ShM_Tc3xx_Cbk_WarmStart(void);
+
+/**
+ * @brief  Callout, provided by the integration: runs the memory stack for one
+ *         step (NvM_MainFunction and the main functions of the modules below
+ *         it).
+ *
+ * Called by ShM_Tc3xx_SafeState_Init() only, before the OS runs, at most
+ * ShM_Tc3xx_SafeStateConfigType::nvReadPolls times, while the read job of the
+ * history is pending. Not called if no block is configured.
+ */
+void ShM_Tc3xx_Cbk_NvMainFunction(void);
 
 /**
  * @brief  Reads the history, withdraws every request and arms the monitor,
@@ -187,8 +244,17 @@ bool ShM_Tc3xx_Cbk_WarmStart(void);
  * monitor (the previous run ended on the watchdog path) is counted here.
  * In the locked case the SMU alarm is raised before the function returns.
  *
+ * With a block of the NVRAM Manager configured, the copy of the history is
+ * read first, with a bounded number of steps of the memory stack. After a
+ * warm reset the history in RAM is the newer one and is used; after a loss
+ * of the supply the copy is. Without a valid copy the count starts at zero.
+ * If the RAM kept its content and both copies in it are damaged, one
+ * reaction is added to the count of the non-volatile copy.
+ *
  * @pre    Supervisor mode, before StartOS and before ShM_Init(), after the
- *         SMU was configured.
+ *         SMU was configured. With a block configured: after NvM_Init() and
+ *         the initialisation of the modules below it, with no other job of
+ *         the memory stack pending.
  * @return SHM_E_OK; SHM_E_FAULT if this start is locked: the caller shall
  *         not start the data exchange; SHM_E_ACCESS if not called in
  *         supervisor mode; SHM_E_CONFIG if the alarm number does not exist.
@@ -223,6 +289,12 @@ void ShM_Tc3xx_SafeState_Alive(void);
  *         reports its own checkpoint. In a locked start it raises the SMU
  *         alarm in every cycle, requests no reset and reports its
  *         checkpoint.
+ *
+ * After that, in every case, it brings the copy of the history in the
+ * non-volatile memory up to date: at most one request to the NVRAM Manager
+ * per cycle, a new one only when the previous one has ended, and at most
+ * three attempts for the same content.
+ *
  * @pre    Called cyclically from a task of a trusted OS-Application
  *         (supervisor mode). Its period is the reaction time to a request
  *         made in user mode. Without supervisor mode it does nothing, which
@@ -253,11 +325,21 @@ uint32_t ShM_Tc3xx_SafeState_GetStatus(void);
 ShM_ReturnType ShM_Tc3xx_SafeState_TakeHistory(ShM_Tc3xx_SafeStateHistoryInfoType *info);
 
 /**
- * @brief  Erases the history, for example by an authorised diagnostic
- *         routine after a repair. A lock of the running start stays until
- *         the next start.
+ * @brief  Erases the history in RAM, for example by an authorised diagnostic
+ *         routine after a repair (ShM_Tc3xx_Diag_EraseHistory_Start()). A
+ *         lock of the running start stays until the next start. The copy in
+ *         the non-volatile memory follows in the monitor cycles after the
+ *         call: see ShM_Tc3xx_SafeState_GetNvStatus().
  * @return SHM_E_OK; SHM_E_ACCESS if not called in supervisor mode.
  */
 ShM_ReturnType ShM_Tc3xx_SafeState_ClearHistory(void);
+
+/**
+ * @brief  State of the copy of the history in the non-volatile memory.
+ * @return SHM_TC3XX_SAFESTATE_NV_* bits; 0 if the non-volatile memory holds
+ *         the present history, if no block is configured, and if not called
+ *         in supervisor mode.
+ */
+uint32_t ShM_Tc3xx_SafeState_GetNvStatus(void);
 
 #endif /* SHM_TC3XX_SAFESTATE_H */

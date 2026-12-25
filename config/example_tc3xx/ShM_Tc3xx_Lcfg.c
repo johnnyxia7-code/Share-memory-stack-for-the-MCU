@@ -64,6 +64,9 @@ static ShM_Tc3xx_SafeStateRequestType ShM_Tc3xx_SafeStateRequest_Com;
 static ShM_Tc3xx_EventLatchType ShM_Tc3xx_Latch_Privileged;
 /* State of the safe state monitor: only trusted code can write it. */
 static ShM_Tc3xx_SafeStateMonitorType ShM_Tc3xx_SafeStateMonitor;
+/* Work data of the copy of the history in the non-volatile memory. It holds
+ * the RAM block the NVRAM Manager reads from and writes to. */
+static ShM_Tc3xx_SafeStateNvType ShM_Tc3xx_SafeStateNv;
 /* Target of the MPU trap test: no non-trusted OS-Application can read or
  * write this section, and nothing uses the word. */
 static volatile uint32_t ShM_Tc3xx_ProbeTarget;
@@ -186,13 +189,22 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
 #define SHM_TC3XX_RESET_DELAY_CYCLES    (5U)
 
 /* Three starts in a row may end in the reaction. The fourth start is locked:
- * fault signalled, no reset, no data exchange, until a cold power-on or
- * ShM_Tc3xx_SafeState_ClearHistory(). */
+ * fault signalled, no reset, no data exchange. With the copy of the history
+ * in the non-volatile memory the lock outlasts the supply: it ends with the
+ * diagnostic routine ShM_Tc3xx_Diag_EraseHistory_Start() and a reset. */
 #define SHM_TC3XX_RESET_LIMIT           (3U)
 
 /* 60 s without request, in cycles of the 10 ms task of the monitor, and the
  * count starts again. */
 #define SHM_TC3XX_HEAL_CYCLES           (6000U)
+
+/* Copy of the history in the non-volatile memory. Before the OS runs the
+ * read job may take as many steps of the memory stack as the jobs of the
+ * freshness value manager (SHM_FVM_MAX_POLL_CYCLES); a write job is reported
+ * as failed after 500 ms. The write of a reaction that the watchdog reset
+ * overtakes (SHM_TC3XX_RESET_DELAY_CYCLES) is repeated in the next start. */
+#define SHM_TC3XX_NV_READ_POLLS         (20000U)
+#define SHM_TC3XX_NV_WRITE_CYCLES       (50U)
 
 /* A request of every partition leads to the ECU reaction: a deviating memory
  * protection of the QM partition endangers the ASIL partitions as well. */
@@ -220,5 +232,9 @@ const ShM_Tc3xx_SafeStateConfigType ShM_Tc3xx_SafeStateConfig =
     .resetDelay        = SHM_TC3XX_RESET_DELAY_CYCLES,
     .history           = &ShM_Tc3xx_SafeStateHistory,
     .resetLimit        = SHM_TC3XX_RESET_LIMIT,
-    .healCycles        = SHM_TC3XX_HEAL_CYCLES
+    .healCycles        = SHM_TC3XX_HEAL_CYCLES,
+    .nvBlock           = NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory,
+    .nv                = &ShM_Tc3xx_SafeStateNv,
+    .nvReadPolls       = SHM_TC3XX_NV_READ_POLLS,
+    .nvWriteCycles     = SHM_TC3XX_NV_WRITE_CYCLES
 };

@@ -68,14 +68,16 @@ level safety and security analyses have to show why it is not needed.
    the host and is not suitable for a target. For AURIX TC3xx with AUTOSAR Classic use
    `port/tc3xx/` and `bsw/` and follow
    [07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md), which adds the assumptions
-   AoU-T01 … AoU-T24.
+   AoU-T01 … AoU-T27.
 5. **Provision the keys** and the key usage policy for all `SHM_SEC_MAC` channels.
 6. **Call `ShM_Init`** from privileged start-up code; schedule `ShM_MainFunction` in every partition.
 7. **Map the events** to Dem and IdsM (chapter 3).
 8. **Define the safe state reaction** (chapter 3.1): `memProtReaction` of every partition, and
    what the ECU does when a partition becomes silent. On TC3xx configure the ECU reaction
    ([07](07_TC3xx_AUTOSAR_Integration.md), chapter 3.7): the software alarm of the SMU and its
-   reaction, the supervised entities of the Watchdog Manager, the task of the monitor.
+   reaction, the supervised entities of the Watchdog Manager, the task of the monitor; the reset
+   limit, the NvM block for the copy of the history (chapter 3.9) and the diagnostic routine that
+   erases it (chapter 3.10).
 9. **Verify on the target:** port tests, MPU trap tests for every area and partition, timing and
    stack measurements, the complete test suite of `tests/` compiled for the target, and the
    concurrency stress test on real cores.
@@ -149,11 +151,19 @@ partitions in `SHM_STATE_UNINIT`.
   verification report).
 - No restart of a single partition (AoU-14).
 - The ECU reaction for TC3xx ends with a reset. Count and cause of the reactions are kept in RAM
-  that survives a warm reset, not in non-volatile memory: they are lost with the supply, and a cold
-  power-on ends a locked state. A cause that returns after every power cycle is therefore limited
-  within each power cycle only. Writing the cause to the event memory is done by the example at
-  the start that follows; an ECU that is locked or reset before that start completes keeps it in
-  RAM only.
+  that survives a warm reset and, if a block of the NVRAM Manager is configured, in a copy in
+  non-volatile memory. Without that block they are lost with the supply, a cold power-on ends a
+  locked state, and a cause that returns after every power cycle is limited within each power
+  cycle only. With it a locked ECU stays locked until the diagnostic routine erased the history
+  and the ECU was reset: a workshop visit.
+- The copy is written after the alarm, by the monitor. A reaction that is followed by a loss of
+  the supply before the write has ended is not counted; an interrupted write loses the whole
+  count unless the memory stack keeps the previous content of the block (AoU-T26).
+- A copy that cannot be read counts as no history. A fault of the data flash, or an attacker who
+  can rewrite it, therefore releases a lock.
+- The erase routine relies on the access control of the Dcm. It does not check session, security
+  level or authentication itself.
+- Writing the cause to the event memory is done by the example at the start that follows.
 - In a locked start the ECU reaction signals the fault and requests no reset, also if the SMU does
   not take the alarm.
 - No encryption of payloads.

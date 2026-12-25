@@ -16,6 +16,7 @@
 #include "Dem.h"
 #include "WdgM.h"
 #include "Mcu.h"
+#include "NvM.h"
 #include "IdsM.h"
 
 void Stub_Reset(void);
@@ -104,6 +105,48 @@ uint32_t Stub_Fee_WriteCount(void);
 uint32_t Stub_Fee_CancelCount(void);
 uint32_t Stub_Fee_FlsMainCount(void);
 
+/* --- NvM (model of one block: the history of the ECU reaction) ------------ */
+#define STUB_NVM_BLOCK_LEN  (20U)
+
+typedef enum
+{
+    STUB_NVM_OP_NONE = 0,
+    STUB_NVM_OP_READ,
+    STUB_NVM_OP_WRITE
+} Stub_NvM_OpType;
+
+/** Content of the non-volatile memory; NULL: the block was never written
+ *  (a read ends with NVM_REQ_NV_INVALIDATED). Empty after Stub_Reset().
+ *  The fault injections below last until they are used up or Stub_Reset();
+ *  Stub_Mcu_Reset() keeps them. */
+void Stub_NvM_SetBlock(const void *data);
+/** NULL while the block was never written. */
+const void *Stub_NvM_Block(void);
+/** Number of main function calls a job needs (2 after Stub_Reset()). */
+void Stub_NvM_SetJobCycles(uint32_t cycles);
+/** The next @p count accepted requests of kind @p op end with @p result; a
+ *  write then leaves the block as it was. */
+void Stub_NvM_FailJobs(Stub_NvM_OpType op, uint32_t count, NvM_RequestResultType result);
+/** The next @p count requests of kind @p op are rejected with E_NOT_OK. */
+void Stub_NvM_RejectRequests(Stub_NvM_OpType op, uint32_t count);
+/** A read job that fails hands out what the memory holds all the same, as an
+ *  NVRAM Manager may do when the CRC of the block does not fit. */
+void Stub_NvM_FailedReadCopies(bool copies);
+/** Jobs make no progress. */
+void Stub_NvM_Stall(bool stall);
+/** NvM_GetErrorStatus() returns E_NOT_OK. */
+void Stub_NvM_FailStatus(bool fail);
+/** A write job that a reset interrupts leaves a block that is half new. */
+void Stub_NvM_TearOnReset(bool tear);
+uint32_t Stub_NvM_Requests(Stub_NvM_OpType op);     /* accepted, since the last reset */
+uint32_t Stub_NvM_Refused(void);                    /* while a job was pending, or unknown block */
+uint32_t Stub_NvM_Rejected(void);                   /* by Stub_NvM_RejectRequests() */
+uint32_t Stub_NvM_MainCount(void);
+bool Stub_NvM_Pending(void);
+/** Times the caller changed the data of a write between request and end of
+ *  the job, or requested a job while one was pending. Never reset. */
+uint32_t Stub_NvM_Violations(void);
+
 /* --- PduR ----------------------------------------------------------------- */
 #define STUB_PDUR_LOG       (16U)
 #define STUB_PDUR_DATA      (128U)
@@ -150,9 +193,10 @@ void Stub_Smu_OnAlarm(void (*hook)(void));
 /* --- Mcu, reset ----------------------------------------------------------- */
 void Stub_Mcu_SetResetReason(Mcu_ResetType reason);
 /** What a reset does to the models: the SMU is back in the RUN state without
- *  alarm, the Watchdog Manager, Dem and IdsM start again, the core is in
- *  supervisor mode outside every OS-Application. Everything else, the RAM of
- *  the software under test included, is left as it is. */
+ *  alarm, the Watchdog Manager, Dem and IdsM start again, a job of the NVRAM
+ *  Manager is lost, the core is in supervisor mode outside every
+ *  OS-Application. Everything else, the content of the non-volatile memory
+ *  and the RAM of the software under test included, is left as it is. */
 void Stub_Mcu_Reset(Mcu_ResetType reason);
 
 /* --- WdgM ----------------------------------------------------------------- */

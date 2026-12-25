@@ -6,8 +6,12 @@
  * Start-up on the master core (CPU0), in this order:
  *
  *   EcuM_Init
- *     driver initialisation: Mcu, ..., Fls_17_Dmu_Init, Fee_Init
+ *     driver initialisation: Mcu, ..., Fls_17_Dmu_Init, Fee_Init, NvM_Init,
+ *                            Smu, Wdg, WdgM_Init
  *     ShM_Integration_InitPreOs()       supervisor mode, before StartCore()
+ *       ShM_Tc3xx_SafeState_Init()      reads the copy of the history with a
+ *                                       single block read of the NVRAM Manager,
+ *                                       decides on the lock, arms the monitor
  *       ShM_FvM_Init()                  increments the trip counter in Fee
  *       ShM_Init()                      validates, clears, starts all partitions
  *     StartCore(CPU1), StartCore(CPU2)
@@ -22,8 +26,14 @@
  * is the locked start: the configured number of starts in a row ended in the
  * ECU reaction. The OS is started all the same, so that the watchdog is
  * served and diagnostics can read the cause; the applications do not run
- * their functions. The lock ends with a cold power-on or with
- * ShM_Tc3xx_SafeState_ClearHistory().
+ * their functions. The history is also kept in the NvM block
+ * ShM_SafeStateHistory, so the lock outlasts the supply. It ends when the
+ * routine ShM_Tc3xx_Diag_EraseHistory_Start() (ShM_Tc3xx_Diag.h), configured
+ * in the Dcm for the service RoutineControl, erased the history and the ECU
+ * was reset.
+ *
+ * ShM_Integration_Task_Bsw_10ms() reports the Dem event ShM_HistoryStorage
+ * when the copy cannot be brought up to date.
  */
 #ifndef SHM_INTEGRATION_H
 #define SHM_INTEGRATION_H
@@ -82,6 +92,5 @@ bool ShM_Integration_EcuSafeStateRequested(void);
  *  @return false if the previous run did not end in the reaction (trusted
  *          callers only). */
 bool ShM_Integration_GetHistory(ShM_Tc3xx_SafeStateHistoryInfoType *info);
-/** Start-up code only. */
 
 #endif /* SHM_INTEGRATION_H */

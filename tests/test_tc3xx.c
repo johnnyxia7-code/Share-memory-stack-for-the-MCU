@@ -13,6 +13,7 @@
 #include "ShM_Lcfg.h"
 #include "ShM_Tc3xx.h"
 #include "ShM_Tc3xx_SafeState.h"
+#include "ShM_Tc3xx_Diag.h"
 #include "ShM_Tc3xx_Hw.h"
 #include "ShM_FvM.h"
 #include "ShM_FvM_Prv.h"
@@ -2407,11 +2408,13 @@ static void partitions_cycle(void)
     ShM_Integration_Task_Com_5ms();
 }
 
-/* one activation of the trusted task that holds the monitor */
+/* one activation of the trusted task that holds the monitor, and one step of
+ * the NVRAM Manager in the BSW schedule */
 static void monitor_cycle(void)
 {
     as_bsw();
     ShM_Integration_Task_Bsw_10ms();
+    NvM_MainFunction();
 }
 
 static uint32_t status(void)
@@ -2876,6 +2879,64 @@ static ShM_ReturnType start_after(Mcu_ResetType reason)
     return ShM_Integration_InitPreOs();
 }
 
+/* The supply was lost: on top of what a reset does, the RAM that is not
+ * initialised holds anything. Only the non-volatile memory is left. */
+static ShM_ReturnType power_cycle(void)
+{
+    uint32_t p;
+
+    (void)memset(record(0U), 0xA5, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+
+    for (p = 0U; p < SHM_NUM_PARTITIONS; p++)
+    {
+        (void)memset(request_of((ShM_PartitionIdType)p), 0x5A,
+                     sizeof(ShM_Tc3xx_SafeStateRequestType));
+    }
+
+    return start_after(MCU_POWER_ON_RESET);
+}
+
+static uint32_t nv_status(void)
+{
+    as_bsw();
+    return ShM_Tc3xx_SafeState_GetNvStatus();
+}
+
+/* monitor cycles until the non-volatile memory holds the history, or 10 */
+static uint32_t settle(void)
+{
+    uint32_t cycles = 0U;
+
+    do
+    {
+        monitor_cycle();
+        cycles++;
+    } while (((nv_status() & SHM_TC3XX_SAFESTATE_NV_PENDING) != 0U) && (cycles < 10U));
+
+    return cycles;
+}
+
+/* the block in the non-volatile memory holds a complete record with this content */
+static bool nv_is(uint32_t count, uint32_t why, uint32_t state)
+{
+    const ShM_Tc3xx_SafeStateRecordType *r = (const ShM_Tc3xx_SafeStateRecordType *)Stub_NvM_Block();
+
+    return (r != NULL) && (r->magic == HISTORY_MAGIC) && (r->crc == record_crc(r)) &&
+           (r->count == count) && (r->cause == why) && (r->status == state);
+}
+
+static void nv_set(uint32_t magic, uint32_t count, uint32_t why, uint32_t state)
+{
+    ShM_Tc3xx_SafeStateRecordType r;
+
+    r.magic = magic;
+    r.count = count;
+    r.cause = why;
+    r.status = state;
+    r.crc = record_crc(&r);
+    Stub_NvM_SetBlock(&r);
+}
+
 /* A partition asks for the safe state and the monitor reacts until the
  * watchdog reset is requested. */
 static void run_into_reaction(ShM_PartitionIdType partition)
@@ -3101,8 +3162,22 @@ static void test_reset_limit(void)
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_ResetLimit), 1U);
     CHECK_EQ(Stub_WdgM_Resets(), 0U);
 
-    /* --- a cold power-on ends the lock ----------------------------------------- */
-    CHECK_EQ(start_after(MCU_POWER_ON_RESET), SHM_E_OK);
+    /* --- the lock outlasts the supply: the non-volatile memory holds the count,
+     *     with the reaction of the monitor that lost its state on top ----------- */
+    (void)settle();
+    CHECK(nv_is(RESET_LIMIT + 1U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, 0U));
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    monitor_cycle();
+    CHECK(found(RESET_LIMIT + 1U, SHM_TC3XX_SAFESTATE_CAUSE_MONITOR, 0U, true));
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_ResetLimit), 1U);
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+
+    /* --- it ends when the history is erased (TC-55) and the ECU starts again --- */
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_OK);
+    (void)settle();
+    CHECK_EQ(power_cycle(), SHM_E_OK);
     CHECK(no_request());
     CHECK_EQ(status(), 0U);
     CHECK_EQ(smu_commands(), 0U);
@@ -3290,22 +3365,27 @@ static void test_reset_history_faults(void)
     run_into_reaction(SHM_PARTITION_CTRL);
     record(0U)->count ^= 0x00010000U;
     record(1U)->cause ^= 0x00000001U;
+    /* on top of the one reaction the non-volatile memory has on record */
+    CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
     CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
-    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    CHECK(history_is(2U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
     monitor_cycle();
-    CHECK(found(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U, false));
+    CHECK(found(2U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U, false));
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_SafeStateReset), 1U);
     /* a complete record with another identification is no history either */
     record_set(0U, HISTORY_MAGIC ^ 0x00000010U, 2U, ctrl, ST_REACTING);
     record_set(1U, 0U, 2U, ctrl, ST_REACTING);
     CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
-    CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
-    /* RAM that was cleared */
+    CHECK(history_is(2U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    /* RAM that was cleared; without a record in the non-volatile memory the
+     * assumed reaction is the first */
     (void)memset(record(0U), 0, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    Stub_NvM_SetBlock(NULL);
     CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
     CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
 
-    /* --- not after a warm reset: the content is not looked at ------------------ */
+    /* --- not after a warm reset: the content of the RAM is not looked at
+     *     (nothing in the non-volatile memory here; with a record: TC-53) ------- */
     record_set(0U, HISTORY_MAGIC, 2U, ctrl, ST_REACTING);
     record_set(1U, HISTORY_MAGIC, 2U, ctrl, ST_REACTING);
     request_of(SHM_PARTITION_CTRL)->state = REQUEST_REQUESTED;
@@ -3425,6 +3505,758 @@ static void test_reset_history_faults(void)
                      ST_REACTING | ST_ALARM));
 }
 
+/* ------------------------------------------------------------------------- */
+/* TC-53 history in the non-volatile memory                                  */
+/* ------------------------------------------------------------------------- */
+
+#define NV_NO_DATA          SHM_TC3XX_SAFESTATE_NV_NO_DATA
+#define NV_PENDING          SHM_TC3XX_SAFESTATE_NV_PENDING
+#define NV_FAILED           SHM_TC3XX_SAFESTATE_NV_FAILED
+#define NV_READ_POLLS       (20000U)            /* steps of the example    */
+#define NV_WRITE_CYCLES     (50U)               /* cycles of the example   */
+#define NV_WRITES           Stub_NvM_Requests(STUB_NVM_OP_WRITE)
+
+static uint32_t g_writesAtAlarm;
+
+/* requests to the NVRAM Manager when the alarm command reaches the SMU */
+static void at_alarm_nv(void)
+{
+    if (g_alarmsSeen == 0U)
+    {
+        g_writesAtAlarm = NV_WRITES;
+    }
+
+    g_alarmsSeen++;
+}
+
+static ShM_Tc3xx_SafeStateNvType *nv_work(void)
+{
+    return ShM_Tc3xx_SafeStateConfig.nv;
+}
+
+static void test_history_nv(void)
+{
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    const uint32_t safety = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_SAFETY, SHM_CHANNEL_NONE);
+    const uint32_t com = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_COM, SHM_CHANNEL_NONE);
+    const uint32_t hook = cause(SHM_EVT_MEMPROT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    const uint32_t done = ST_REACTING | ST_ALARM | ST_RESET;
+    uint8_t data[SHM_LEN_VEHICLE_STATE];
+    uint32_t writes;
+    uint32_t i;
+
+    fill(data, sizeof(data), 3U);
+
+    /* --- first start of an ECU: the block was never written -------------------- */
+    setup();
+    /* read before the OS runs, with the two steps of the memory stack it takes */
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(Stub_NvM_MainCount(), 2U);
+    CHECK(Stub_NvM_Block() == NULL);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* only trusted code is told, and only the monitor of trusted code stores */
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
+    ShM_Tc3xx_SafeState_MainFunction();
+    CHECK_EQ(NV_WRITES, 0U);
+    /* the monitor stores an empty history: request, job, result */
+    CHECK_EQ(settle(), 3U);
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+    for (i = 0U; i < 20U; i++)
+    {
+        monitor_cycle();
+    }
+    /* once */
+    CHECK_EQ(NV_WRITES, 1U);
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+
+    /* --- a reaction: the RAM first, then the alarm, then the copy -------------- */
+    request_by(SHM_PARTITION_CTRL);
+    g_alarmsSeen = 0U;
+    Stub_Smu_OnAlarm(at_alarm_nv);
+    monitor_cycle();
+    CHECK_EQ(g_alarmsSeen, 1U);
+    CHECK_EQ(g_writesAtAlarm, 1U);
+    Stub_Smu_OnAlarm(NULL);
+    /* requested in the cycle of the alarm, after it */
+    CHECK_EQ(NV_WRITES, 2U);
+    CHECK(history_is(1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    monitor_cycle();
+    CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
+    for (i = 1U; i < RESET_DELAY; i++)
+    {
+        monitor_cycle();
+    }
+    /* the reaction took its course, as without the copy */
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK(history_is(1U, ctrl, done));
+    /* the status bits that change with every cycle are not stored again */
+    CHECK_EQ(NV_WRITES, 2U);
+    CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+
+    /* --- the supply is lost: the next start takes the history from the copy ---- */
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK(no_request());
+    CHECK_EQ(status(), 0U);
+    monitor_cycle();
+    /* with the status the copy holds: that of the first cycle of the reaction */
+    CHECK(found(1U, ctrl, ST_REACTING | ST_ALARM, false));
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_SafeStateReset), 1U);
+    /* that this run has not reacted is stored as well */
+    (void)settle();
+    CHECK(nv_is(1U, ctrl, 0U));
+    CHECK_EQ(NV_WRITES, 1U);
+    CHECK_EQ(nv_status(), 0U);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+
+    /* --- a short run and the supply lost again: the count is kept, nothing is
+     *     reported twice, nothing is written ------------------------------------ */
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK_EQ(nv_status(), 0U);
+    for (i = 0U; i < 10U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK(found_nothing());
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+    CHECK_EQ(NV_WRITES, 0U);
+
+    /* --- second reaction; the reset overtakes the write job --------------------- */
+    Stub_NvM_SetJobCycles(100U);
+    run_into_reaction(SHM_PARTITION_SAFETY);
+    CHECK(history_is(2U, safety, done));
+    CHECK(Stub_NvM_Pending());
+    CHECK(nv_is(1U, ctrl, 0U));
+    Stub_NvM_SetJobCycles(2U);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    /* the RAM is the newer one; the copy follows in this start */
+    CHECK(history_is(2U, safety, 0U));
+    CHECK_EQ(nv_status(), NV_PENDING);
+    CHECK_EQ(settle(), 3U);
+    CHECK(nv_is(2U, safety, 0U));
+    CHECK(found(2U, safety, done, false));
+
+    /* --- third reaction, then the supply is lost: locked from the copy ---------- */
+    run_into_reaction(SHM_PARTITION_COM);
+    CHECK(nv_is(RESET_LIMIT, com, ST_REACTING | ST_ALARM));
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    CHECK_EQ(Stub_Smu_Commands(STUB_SMU_CMD_ALARM), 1U);
+    CHECK(Stub_Smu_FspActive());
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_UNINIT);
+    monitor_cycle();
+    CHECK(found(RESET_LIMIT, com, ST_REACTING | ST_ALARM, true));
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_ResetLimit), 1U);
+    /* and again, however often the supply is switched */
+    (void)settle();
+    CHECK(nv_is(RESET_LIMIT, com, 0U));
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    monitor_cycle();
+    CHECK(found(RESET_LIMIT, com, 0U, true));
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+
+    /* --- healing reaches the copy ------------------------------------------------ */
+    setup();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    for (i = 0U; i < HEAL_CYCLES; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK(history_is(0U, 0U, 0U));
+    (void)settle();
+    CHECK(nv_is(0U, 0U, 0U));
+    /* two writes in that run: "has not reacted" and the healed count */
+    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+
+    /* --- a reaction raised in supervisor mode: the hook does not call the
+     *     NVRAM Manager, the monitor stores it ----------------------------------- */
+    (void)settle();
+    writes = NV_WRITES;
+    as(SHM_PARTITION_CTRL);
+    CHECK_EQ(Stub_Os_RaiseProtection(E_OS_PROTECTION_MEMORY, Task_Ctrl_1ms), PRO_SHUTDOWN);
+    CHECK(history_is(1U, hook, ST_REACTING));
+    CHECK_EQ(NV_WRITES, writes);
+    monitor_cycle();
+    CHECK_EQ(NV_WRITES, writes + 1U);
+    monitor_cycle();
+    CHECK(nv_is(1U, hook, ST_REACTING | ST_ALARM));
+
+    /* never a second job, never the data of a job changed */
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+    CHECK_EQ(Stub_NvM_Refused(), 0U);
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-54 history in the non-volatile memory: faults                          */
+/* ------------------------------------------------------------------------- */
+
+static void test_history_nv_faults(void)
+{
+    static const NvM_RequestResultType failures[4] =
+        { NVM_REQ_NOT_OK, NVM_REQ_INTEGRITY_FAILED, NVM_REQ_NV_INVALIDATED, NVM_REQ_BLOCK_SKIPPED };
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    const uint32_t safety = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_SAFETY, SHM_CHANNEL_NONE);
+    const uint32_t done = ST_REACTING | ST_ALARM | ST_RESET;
+    uint32_t word;
+    uint32_t i;
+
+    /* --- the copy cannot be read after a loss of the supply: nothing is
+     *     counted, the start is told, the block is written again. That also
+     *     holds if the NVRAM Manager hands out the content it reports as
+     *     failed. ------------------------------------------------------------------ */
+    for (i = 0U; i < 8U; i++)
+    {
+        setup();
+        nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+        Stub_NvM_FailedReadCopies(i >= 4U);
+        Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, failures[i % 4U]);
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK(history_is(0U, 0U, 0U));
+        CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+        CHECK_EQ(settle(), 3U);
+        CHECK(nv_is(0U, 0U, 0U));
+        CHECK_EQ(nv_status(), NV_NO_DATA);
+        monitor_cycle();
+        CHECK(found_nothing());
+    }
+
+    /* the request is not accepted: no step of the memory stack is run */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+    Stub_NvM_RejectRequests(STUB_NVM_OP_READ, 1U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_MainCount(), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+
+    /* the job does not end: the start-up gives up after the configured steps;
+     * the monitor asks for nothing while that job may still use the image */
+    setup();
+    nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
+    Stub_NvM_Stall(true);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_MainCount(), NV_READ_POLLS);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK(Stub_NvM_Pending());
+    for (i = 0U; i < 10U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(NV_WRITES, 0U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* when it ends after all, the history of this start is stored over it */
+    Stub_NvM_Stall(false);
+    CHECK_EQ(settle(), 6U);
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(NV_WRITES, 1U);
+
+    /* the NVRAM Manager does not tell the result: a job may be pending, so
+     * nothing is asked for at all; reported once when that lasts too long */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+    Stub_NvM_FailStatus(true);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 0U);
+    CHECK_EQ(Stub_NvM_MainCount(), 0U);
+    CHECK(history_is(0U, 0U, 0U));
+    for (i = 0U; i < (NV_WRITE_CYCLES - 1U); i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+    monitor_cycle();
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+    for (i = 0U; i < 20U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(NV_WRITES, 0U);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+    Stub_NvM_FailStatus(false);
+    (void)settle();
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+
+    /* what was read is no record: one bit changed in any word, another
+     * identification */
+    for (word = 0U; word < 6U; word++)
+    {
+        ShM_Tc3xx_SafeStateRecordType r;
+
+        r.magic = HISTORY_MAGIC;
+        r.count = RESET_LIMIT;
+        r.cause = ctrl;
+        r.status = ST_REACTING;
+        r.crc = record_crc(&r);
+
+        if (word < 5U)
+        {
+            ((uint32_t *)&r)[word] ^= ((uint32_t)1U << ((word * 7U) + 3U));
+        }
+        else
+        {
+            r.magic ^= 0x00000100U;
+            r.crc = record_crc(&r);
+        }
+
+        setup();
+        Stub_NvM_SetBlock(&r);
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK(history_is(0U, 0U, 0U));
+        CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    }
+
+    /* --- after a warm reset the RAM is used, whatever the copy says: another
+     *     count, unreadable ------------------------------------------------------- */
+    setup();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    nv_set(HISTORY_MAGIC, 7U, safety, 0U);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK_EQ(nv_status(), NV_PENDING);
+    (void)settle();
+    CHECK(nv_is(1U, ctrl, 0U));
+    CHECK(found(1U, ctrl, done, false));
+
+    setup();
+    run_into_reaction(SHM_PARTITION_CTRL);
+    Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, NVM_REQ_NOT_OK);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    (void)settle();
+    CHECK(nv_is(1U, ctrl, 0U));
+
+    /* --- the RAM kept its content and both copies in it are damaged: one
+     *     reaction on top of what the non-volatile copy holds --------------------- */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT - 1U, ctrl, 0U);
+    (void)memset(record(0U), 0, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_FAULT);
+    CHECK(history_is(RESET_LIMIT, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    monitor_cycle();
+    CHECK(found(RESET_LIMIT, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U, true));
+
+    /* a RAM that is destroyed at every reset does not defeat the limit */
+    setup();
+    for (i = 1U; i <= RESET_LIMIT; i++)
+    {
+        (void)memset(record(0U), 0, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+        CHECK_EQ(start_after(MCU_WATCHDOG_RESET), (i < RESET_LIMIT) ? SHM_E_OK : SHM_E_FAULT);
+        CHECK(history_is(i, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+        (void)settle();
+        CHECK(nv_is(i, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    }
+
+    /* the count does not wrap */
+    setup();
+    nv_set(HISTORY_MAGIC, 0xFFFFFFFFU, ctrl, 0U);
+    (void)memset(record(0U), 0, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_FAULT);
+    CHECK(history_is(0xFFFFFFFFU, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+
+    /* --- the write request is not accepted: three attempts for one content,
+     *     reported once, and the reaction is not held up -------------------------- */
+    setup();
+    (void)settle();
+    Stub_NvM_RejectRequests(STUB_NVM_OP_WRITE, 100U);
+    request_by(SHM_PARTITION_CTRL);
+    monitor_cycle();
+    monitor_cycle();
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
+    monitor_cycle();
+    CHECK_EQ(Stub_NvM_Rejected(), 3U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+    for (i = 3U; i <= RESET_DELAY; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(Stub_NvM_Rejected(), 3U);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+    CHECK_EQ(Stub_WdgM_Resets(), 1U);
+    CHECK(history_is(1U, ctrl, done));
+    CHECK(nv_is(0U, 0U, 0U));
+    /* the start after the reset stores what that run could not */
+    Stub_NvM_RejectRequests(STUB_NVM_OP_WRITE, 0U);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    CHECK_EQ(settle(), 3U);
+    CHECK(nv_is(1U, ctrl, 0U));
+    CHECK_EQ(nv_status(), 0U);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
+
+    /* --- the write job fails: twice, and the third attempt stores it ------------ */
+    setup();
+    record_set(0U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    record_set(1U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_WRITE, 2U, NVM_REQ_NOT_OK);
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    CHECK_EQ(settle(), 9U);
+    CHECK_EQ(NV_WRITES, 3U);
+    CHECK(nv_is(1U, ctrl, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+
+    /* three times: given up for this content, reported once, no further wear */
+    setup();
+    record_set(0U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    record_set(1U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_WRITE, 3U, NVM_REQ_INTEGRITY_FAILED);
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    for (i = 0U; i < 8U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    monitor_cycle();
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    for (i = 0U; i < 30U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(NV_WRITES, 3U);
+    CHECK(Stub_NvM_Block() == NULL);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+    /* a new start tries again, also if the RAM of the copy kept its content
+     * and the image could not be touched at that start */
+    Stub_NvM_FailStatus(true);
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    Stub_NvM_FailStatus(false);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(settle(), 4U);
+    CHECK_EQ(NV_WRITES, 1U);
+    CHECK(nv_is(1U, ctrl, 0U));
+
+    setup();
+    record_set(0U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    record_set(1U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    Stub_NvM_FailJobs(STUB_NVM_OP_WRITE, 3U, NVM_REQ_INTEGRITY_FAILED);
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    for (i = 0U; i < 9U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    /* another content is not failed before it was tried, and has its own
+     * attempts */
+    as_bsw();
+    CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_OK);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    request_by(SHM_PARTITION_SAFETY);
+    monitor_cycle();
+    CHECK_EQ(NV_WRITES, 4U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    monitor_cycle();
+    monitor_cycle();
+    CHECK(nv_is(1U, safety, ST_REACTING | ST_ALARM));
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+
+    /* --- the write job does not end: nothing else is asked for, reported
+     *     when it is overdue, stored when it ends after all ----------------------- */
+    setup();
+    record_set(0U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    record_set(1U, HISTORY_MAGIC, 1U, ctrl, 0U);
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    Stub_NvM_Stall(true);
+    for (i = 0U; i < NV_WRITE_CYCLES; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(Stub_Dem_Total(), 0U);
+    monitor_cycle();
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+    /* a history that changes meanwhile waits for the job as well */
+    request_by(SHM_PARTITION_SAFETY);
+    nv_work()->cycles = 0xFFFFFFFFU;
+    monitor_cycle();
+    monitor_cycle();
+    CHECK_EQ(nv_work()->cycles, 0xFFFFFFFFU);
+    CHECK_EQ(NV_WRITES, 1U);
+    CHECK(Stub_NvM_Block() == NULL);
+    Stub_NvM_Stall(false);
+    monitor_cycle();
+    monitor_cycle();
+    CHECK(nv_is(1U, ctrl, 0U));
+    (void)settle();
+    CHECK(nv_is(2U, safety, ST_REACTING | ST_ALARM | ST_RESET));
+    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
+
+    /* --- a reset in the middle of a write job --------------------------------- */
+    /* a memory stack that keeps the previous instance of the block: the older
+     * count after a loss of the supply ... */
+    setup();
+    nv_set(HISTORY_MAGIC, 1U, safety, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    Stub_NvM_SetJobCycles(100U);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    CHECK(history_is(2U, ctrl, done));
+    Stub_NvM_SetJobCycles(2U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(1U, safety, 0U));
+    /* ... one that leaves a block that is half written: no history at all */
+    Stub_NvM_SetJobCycles(100U);
+    Stub_NvM_TearOnReset(true);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    Stub_NvM_SetJobCycles(2U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(Stub_NvM_Block() != NULL);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    /* with the supply present the RAM has it in both cases */
+    Stub_NvM_SetJobCycles(100U);
+    run_into_reaction(SHM_PARTITION_CTRL);
+    Stub_NvM_SetJobCycles(2U);
+    CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
+    Stub_NvM_TearOnReset(false);
+    CHECK(history_is(1U, ctrl, 0U));
+    CHECK((nv_status() & NV_PENDING) != 0U);
+    (void)settle();
+    CHECK(nv_is(1U, ctrl, 0U));
+
+    /* --- no history in RAM to follow: nothing is written, and it is told ------- */
+    setup();
+    (void)settle();
+    (void)memset(record(0U), 0xFF, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    monitor_cycle();
+    monitor_cycle();
+    CHECK_EQ(NV_WRITES, 1U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK(nv_is(0U, 0U, 0U));
+
+    /* --- work data of the copy damaged ------------------------------------------ */
+    setup();
+    (void)settle();
+    /* a state that is none: the NVRAM Manager is asked whether a job is
+     * pending, and as it is not known what the memory holds then, the history
+     * is stored again */
+    nv_work()->state ^= 0x00000010U;
+    CHECK_EQ(settle(), 4U);
+    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+    /* what the memory is believed to hold: stored again */
+    nv_work()->stored.count ^= 0x00000001U;
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(settle(), 3U);
+    nv_work()->stored.crc ^= 0x80000000U;
+    CHECK_EQ(settle(), 3U);
+    CHECK_EQ(NV_WRITES, 4U);
+    for (i = 0U; i < 5U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(NV_WRITES, 4U);
+    /* attempts used up for the content of the image: no write, and told */
+    nv_work()->stored.cause ^= 0x00000100U;
+    nv_work()->attempts = 0xFFFFFFFFU;
+    monitor_cycle();
+    monitor_cycle();
+    CHECK_EQ(NV_WRITES, 4U);
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    /* the flag of the start: one bit only */
+    nv_work()->stored.cause ^= 0x00000100U;
+    nv_work()->noData = 0xFFFFFFF0U;
+    CHECK_EQ(nv_status(), NV_NO_DATA);
+    nv_work()->noData = 0U;
+    CHECK_EQ(nv_status(), 0U);
+
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+    CHECK_EQ(Stub_NvM_Refused(), 0U);
+}
+
+/* ------------------------------------------------------------------------- */
+/* TC-55 diagnostic routine: erase the history                               */
+/* ------------------------------------------------------------------------- */
+
+#define ERASED      Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_HistoryErased)
+
+/* the Dcm of the example lives in the trusted OS-Application */
+static Std_ReturnType erase(Dcm_OpStatusType op, Dcm_NegativeResponseCodeType *nrc)
+{
+    as_bsw();
+    return ShM_Tc3xx_Diag_EraseHistory_Start(op, nrc);
+}
+
+static void test_diag_erase(void)
+{
+    const uint32_t ctrl = cause(SHM_EVT_INTERNAL_FAULT, SHM_PARTITION_CTRL, SHM_CHANNEL_NONE);
+    Dcm_NegativeResponseCodeType nrc = 0xEEU;
+    Std_ReturnType result;
+    uint8_t data[SHM_LEN_VEHICLE_STATE];
+    uint32_t calls;
+    uint32_t i;
+
+    fill(data, sizeof(data), 5U);
+
+    /* --- an ECU that is locked, the lock in the non-volatile memory ------------- */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    monitor_cycle();
+
+    /* not in user mode */
+    as(SHM_PARTITION_COM);
+    CHECK_EQ(ShM_Tc3xx_Diag_EraseHistory_Start(DCM_INITIAL, &nrc), E_NOT_OK);
+    CHECK_EQ(nrc, DCM_E_CONDITIONSNOTCORRECT);
+    nrc = 0xEEU;
+    CHECK_EQ(ShM_Tc3xx_Diag_EraseHistory_Start(DCM_PENDING, &nrc), E_NOT_OK);
+    CHECK_EQ(nrc, DCM_E_CONDITIONSNOTCORRECT);
+    /* not without a place for the response code, not with an operation
+     * status that does not exist */
+    CHECK_EQ(erase(DCM_INITIAL, NULL), E_NOT_OK);
+    nrc = 0xEEU;
+    CHECK_EQ(erase((Dcm_OpStatusType)0x04U, &nrc), E_NOT_OK);
+    CHECK_EQ(nrc, DCM_E_GENERALREJECT);
+    CHECK(history_is(RESET_LIMIT, ctrl, 0U));
+    CHECK_EQ(ERASED, 0U);
+
+    /* --- start: erased in RAM at once, on record for the intrusion detection,
+     *     pending until the non-volatile memory holds it -------------------------- */
+    nrc = 0xEEU;
+    CHECK_EQ(erase(DCM_INITIAL, &nrc), DCM_E_PENDING);
+    CHECK_EQ(nrc, DCM_POS_RESP);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(ERASED, 1U);
+    CHECK(nv_is(RESET_LIMIT, ctrl, 0U));
+    monitor_cycle();
+    CHECK_EQ(erase(DCM_PENDING, &nrc), DCM_E_PENDING);
+    monitor_cycle();
+    CHECK(nv_is(0U, 0U, 0U));
+    /* the monitor has not seen the result of the job yet */
+    CHECK_EQ(erase(DCM_FORCE_RCRRP_OK, &nrc), DCM_E_PENDING);
+    monitor_cycle();
+    nrc = 0xEEU;
+    CHECK_EQ(erase(DCM_PENDING, &nrc), E_OK);
+    CHECK_EQ(nrc, DCM_POS_RESP);
+    CHECK_EQ(ERASED, 1U);
+    CHECK_EQ(NV_WRITES, 1U);
+    /* the lock of this start stays: fault signalled, no data exchange, no reset */
+    CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_UNINIT);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    /* the start after it runs, also after a loss of the supply */
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(history_is(0U, 0U, 0U));
+    monitor_cycle();
+    CHECK(found_nothing());
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+
+    /* --- the same after three reactions, ended by the reset the tester asks for -- */
+    setup();
+    for (i = 1U; i <= RESET_LIMIT; i++)
+    {
+        run_into_reaction(SHM_PARTITION_CTRL);
+        CHECK_EQ(start_after(MCU_WATCHDOG_RESET), (i < RESET_LIMIT) ? SHM_E_OK : SHM_E_FAULT);
+    }
+    CHECK_EQ(erase(DCM_INITIAL, &nrc), DCM_E_PENDING);
+    (void)settle();
+    CHECK_EQ(erase(DCM_PENDING, &nrc), E_OK);
+    CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
+    CHECK(no_request());
+    CHECK(nv_is(0U, 0U, 0U));
+
+    /* --- nothing to erase: finished with the first call, on record all the same -- */
+    (void)settle();
+    calls = NV_WRITES;
+    nrc = 0xEEU;
+    CHECK_EQ(erase(DCM_INITIAL, &nrc), E_OK);
+    CHECK_EQ(nrc, DCM_POS_RESP);
+    CHECK_EQ(ERASED, 1U);
+    monitor_cycle();
+    monitor_cycle();
+    CHECK_EQ(NV_WRITES, calls);
+
+    /* --- refused while the monitor reacts: the reaction would be on record
+     *     again at once ------------------------------------------------------------ */
+    request_by(SHM_PARTITION_CTRL);
+    monitor_cycle();
+    nrc = 0xEEU;
+    CHECK_EQ(erase(DCM_INITIAL, &nrc), E_NOT_OK);
+    CHECK_EQ(nrc, DCM_E_CONDITIONSNOTCORRECT);
+    CHECK(history_is(1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK_EQ(ERASED, 1U);
+
+    /* --- the non-volatile memory cannot be written: negative response, and
+     *     the lock is still there after a loss of the supply ----------------------- */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    Stub_NvM_FailJobs(STUB_NVM_OP_WRITE, 3U, NVM_REQ_NOT_OK);
+    nrc = 0xEEU;
+    result = erase(DCM_INITIAL, &nrc);
+    calls = 0U;
+    while ((result == DCM_E_PENDING) && (calls < 20U))
+    {
+        CHECK_EQ(nrc, DCM_POS_RESP);
+        monitor_cycle();
+        result = erase(DCM_PENDING, &nrc);
+        calls++;
+    }
+    CHECK_EQ(result, E_NOT_OK);
+    CHECK_EQ(nrc, DCM_E_GENERALPROGRAMMINGFAILURE);
+    CHECK_EQ(calls, 9U);
+    CHECK(nv_is(RESET_LIMIT, ctrl, 0U));
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    /* the tester repeats the routine with a memory that works */
+    CHECK_EQ(erase(DCM_INITIAL, &nrc), DCM_E_PENDING);
+    (void)settle();
+    CHECK_EQ(erase(DCM_PENDING, &nrc), E_OK);
+    CHECK_EQ(ERASED, 1U);
+    CHECK_EQ(power_cycle(), SHM_E_OK);
+
+    /* --- a write job that does not end: negative response when it is overdue ---- */
+    setup();
+    nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
+    CHECK_EQ(power_cycle(), SHM_E_FAULT);
+    Stub_NvM_Stall(true);
+    CHECK_EQ(erase(DCM_INITIAL, &nrc), DCM_E_PENDING);
+    for (i = 0U; i < NV_WRITE_CYCLES; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(erase(DCM_PENDING, &nrc), DCM_E_PENDING);
+    monitor_cycle();
+    nrc = 0xEEU;
+    CHECK_EQ(erase(DCM_PENDING, &nrc), E_NOT_OK);
+    CHECK_EQ(nrc, DCM_E_GENERALPROGRAMMINGFAILURE);
+
+    /* --- the Dcm cancels the routine: nothing is undone, the monitor goes on ---- */
+    Stub_NvM_Stall(false);
+    nrc = 0xEEU;
+    CHECK_EQ(erase(DCM_CANCEL, &nrc), E_OK);
+    CHECK_EQ(nrc, DCM_POS_RESP);
+    CHECK(history_is(0U, 0U, 0U));
+    (void)settle();
+    CHECK(nv_is(0U, 0U, 0U));
+    CHECK_EQ(ERASED, 1U);
+
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+    CHECK_EQ(Stub_NvM_Refused(), 0U);
+}
+
 int main(void)
 {
     RUN("TC-24", "IR-001 IR-002", test_port_identity);
@@ -3449,9 +4281,12 @@ int main(void)
     RUN("TC-47", "IR-027", test_ecu_reaction_faults);
     RUN("TC-48", "IR-028", test_watchdog_path);
     RUN("TC-49", "IR-026 IR-029", test_ecu_reaction_supervisor);
-    RUN("TC-50", "IR-030 IR-031 IR-032", test_reset_limit);
+    RUN("TC-50", "IR-030 IR-031 IR-032 IR-036", test_reset_limit);
     RUN("TC-51", "IR-030 IR-033", test_reset_history);
-    RUN("TC-52", "IR-030 IR-031 IR-032 IR-034", test_reset_history_faults);
+    RUN("TC-52", "IR-030 IR-031 IR-032 IR-034 IR-036", test_reset_history_faults);
+    RUN("TC-53", "IR-035 IR-036", test_history_nv);
+    RUN("TC-54", "IR-035 IR-036 IR-037", test_history_nv_faults);
+    RUN("TC-55", "IR-038", test_diag_erase);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

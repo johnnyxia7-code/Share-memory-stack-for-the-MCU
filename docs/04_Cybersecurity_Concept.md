@@ -65,11 +65,13 @@ ISO/SAE 21434 Annex G in four classes. "Before" is the feasibility with only the
 | T18 | E | A partition uses the MAC job of another partition to generate tags | AT1 | severe (S) | medium | job bound to key, partition and direction in the port (IR-005); key slot policy of the HSM (AoU-T06) | very low | depends on the access restriction of the crypto stack |
 | T19 | T | Data is changed in the PduR or its users after ShM verified it | AT1 in the PduR partition | per channel | medium | none in ShM: outside its protection boundary | medium | ASIL or security relevant data is read with `ShM_Read` directly or is end-to-end protected above the PduR (AoU-T11) |
 | T20 | D | Provisioning routine is called in the field to disturb the counter | AT2 | moderate | low | provisioning refuses if a valid record exists (IR-014); access restricted (AoU-T08) | very low | none |
+| T21 | D | A compromised partition asks for the safe state of the ECU at every start until the ECU is locked; with the copy of the history in non-volatile memory the lock outlasts the supply | AT1 in a partition with `ecuReaction` | major (availability; the direction is safe) | high | none against the request, which is the purpose of the mechanism; `ecuReaction` per partition; count and cause on record; the attacker cannot write the history or unlock | high for such a partition | accepted per partition: the alternative is a reset loop for as long as the attack lasts. Ends with a workshop erase (IR-038) |
+| T22 | T | The history is erased, or its copy in the data flash destroyed, to release a locked ECU without repair | tester with access to the diagnostic routine; AT3 who can also write the data flash | moderate: every run still ends in the safe state, the limit starts from zero | low | routine in a trusted context only, access control of the Dcm (AoU-T27), every erase reported as security event (IR-038); data flash access locked (AoU-T08, AoU-T26); an unreadable copy is told in the status | low | the copy is not authenticated: unreadable data counts as no history, by design |
 
 With the controls in place no scenario remains with both severe impact and medium or higher
 feasibility, except T04, which no transport mechanism can solve and which is handed over as an
 explicit requirement to the receiving application, and T19 for data that is routed through the
-PduR, which is handed over in the same way (AoU-T11). T17 … T20 belong to the integration for AURIX
+PduR, which is handed over in the same way (AoU-T11). T17 … T22 belong to the integration for AURIX
 TC3xx and AUTOSAR ([07_TC3xx_AUTOSAR_Integration.md](07_TC3xx_AUTOSAR_Integration.md)).
 
 ## 4 Cybersecurity controls
