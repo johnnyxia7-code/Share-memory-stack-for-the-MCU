@@ -153,6 +153,9 @@ void Stub_NvM_FailStatus(bool fail);
 /** A write job that a reset interrupts leaves the copy it was writing half
  *  new, which the NVRAM Manager finds damaged. */
 void Stub_NvM_TearOnReset(bool tear);
+/** What a reset does to the NVRAM Manager alone: a pending job is dropped,
+ *  the counters start again, the block is kept. Part of Stub_Mcu_Reset(). */
+void Stub_NvM_Reset(void);
 uint32_t Stub_NvM_Requests(Stub_NvM_OpType op);     /* accepted, since the last reset */
 uint32_t Stub_NvM_Refused(void);                    /* while a job was pending, or unknown block */
 uint32_t Stub_NvM_Rejected(void);                   /* by Stub_NvM_RejectRequests() */

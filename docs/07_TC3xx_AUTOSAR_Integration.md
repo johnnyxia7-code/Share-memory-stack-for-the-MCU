@@ -674,10 +674,28 @@ was read, or the one read is damaged or not authentic, `nvFailClosed` decides:
 With `nvFailClosed` a new ECU, and an ECU that lost both NV blocks, starts locked until the
 erase routine of 3.10 has run and the ECU was reset: that is one step at the end of line. A
 start that uses the RAM is not locked by this rule. Without `resetLimit` the option has no
-effect. The example sets `nvFailClosed = false` (`SHM_TC3XX_NV_FAIL_CLOSED`): the ECU stays
-available after a fault of the data flash, and the MAC then keeps a forged record from locking
-the ECU and tells a manipulation from a fault. Which of the two a project needs follows from its
-safety concept (is a lock safety relevant?) and its threat analysis.
+effect.
+
+The example sets `nvFailClosed = true` (`SHM_TC3XX_NV_FAIL_CLOSED` in `ShM_Tc3xx_Lcfg.c`):
+nobody without the key of the HSM ends a lock by destroying or replacing the block. The price
+is availability, and it is paid in four cases that have nothing to do with an attack:
+
+| Case | Effect with `nvFailClosed` | What ends it |
+|---|---|---|
+| new ECU; data flash erased, replaced or reprogrammed | first cold start locked, cause `SHM_TC3XX_SAFESTATE_CAUSE_NV` | erase routine and reset, as a step at the end of line and of the repair |
+| both NV blocks lost by a fault | next cold start locked | erase routine and reset in the workshop |
+| read job of the NVRAM Manager fails, is not accepted or does not end at one cold start | that start locked, and the record of the lock is stored: the following starts are locked as well | erase routine and reset in the workshop |
+| HSM does not verify at one cold start (not ready, job error) | as the row above | erase routine and reset in the workshop |
+
+The last two rows turn one transient fault at a start into a lock that lasts. The unit does not
+repeat the read or the verification before it decides; a project for which that is too hard
+either adds the repetition in front of `ShM_Tc3xx_SafeState_Init` (crypto stack and memory stack
+ready, AoU-T25, AoU-T28) or sets the option to `false`. With `false` the ECU stays available
+after a fault of the data flash, the MAC still keeps a forged record from locking the ECU and
+tells a manipulation from a fault, and whoever can destroy the block ends a lock. Which of the
+two a project needs follows from its safety concept (is a lock safety relevant, is the loss of
+the function acceptable?) and its threat analysis. The macro can be set by the build; the tests
+run the example with both values.
 
 **Faults of the memory and of the HSM.**
 
@@ -706,8 +724,11 @@ start, from the 10 ms task of the basic software.
   assumes locked debug and programming access (AoU-T08).
 - Without `nvFailClosed`, destroying or replacing the block ends a lock at the next cold start.
   It is reported (`NV_NO_DATA`, `NV_NOT_AUTHENTIC`), not prevented.
-- With `nvFailClosed`, whoever can destroy the block can lock the ECU until a workshop erase.
-- An HSM that cannot verify at one start has the same effect as a lost block at that start.
+- With `nvFailClosed`, as in the example, whoever can destroy the block can lock the ECU until a
+  workshop erase.
+- An HSM that cannot verify, or a NVRAM Manager that cannot read, at one cold start has the same
+  effect as a lost block at that start: with `nvFailClosed` a lock that lasts until the erase
+  routine has run.
 - Code that runs in supervisor mode on the host cores can use the generate job and is not held
   back by the MAC. The MAC is a protection against access to the data flash from outside the
   trusted code.
@@ -721,7 +742,7 @@ start, from the 10 ms task of the basic software.
 | `nvReadPolls` | runs of the memory stack the start-up waits for the read | 20000 |
 | `nvWriteCycles` | cycles of the monitor after which a pending write is reported | 50 (500 ms) |
 | `nvMacGenerateJob`, `nvMacVerifyJob` | synchronous Csm jobs, AES-128 CMAC, same key | `CsmConf_CsmJob_ShM_History_Generate`, `_Verify` |
-| `nvFailClosed` | a start that needs the copy and finds no authentic one is locked | `false` |
+| `nvFailClosed` | a start that needs the copy and finds no authentic one is locked | `true` (`SHM_TC3XX_NV_FAIL_CLOSED`, can be set by the build) |
 
 **What the integration provides.**
 
@@ -748,11 +769,12 @@ start, from the 10 ms task of the basic software.
   the warm reset.
 - The reaction to `NV_FAILED` and to `NV_NOT_AUTHENTIC` (Dem event and security event in the
   example).
-- With `nvFailClosed`: the erase routine of 3.10 and a reset at the end of line, and after an
-  exchange of the data flash content.
+- With `nvFailClosed`, as in the example: the erase routine of 3.10 and a reset at the end of
+  line, and after an exchange or reprogramming of the data flash content. Until then the ECU
+  starts locked. The routine works in the locked start (TC-55, TC-61).
 - After a software update from a version without MAC: the stored record of 20 bytes is not
-  authentic. Run the erase routine once, or the first cold start has no history (or is locked,
-  with `nvFailClosed`).
+  authentic. Run the erase routine once after the update; otherwise the first cold start is
+  locked (or, without `nvFailClosed`, has no history).
 
 ### 3.10 Diagnostic routine to erase the history
 
@@ -787,8 +809,9 @@ security event `ShM_HistoryErased` of the IdsM.
 - The limit of the Dcm for pending calls: if the monitor does not run, the routine answers
   pending for as long as the Dcm asks.
 - The reset by the tester after the positive response (ECUReset, or the supply).
-- With `nvFailClosed` (3.9): the routine and a reset at the end of line, because a new ECU has no
-  authentic copy and starts locked.
+- With `nvFailClosed` (3.9), as in the example: the routine and a reset at the end of line,
+  because a new ECU has no authentic copy and starts locked. The Dcm, its session and its
+  security access must therefore be usable in a locked start of a new ECU.
 
 ## 4 Freshness: trip counter in Fee
 
@@ -1090,10 +1113,10 @@ Residual security risk of the copy and of the erase routine (threats T22 … T24
 
 - A record that this ECU did not sign is not used. A forged record therefore cannot lock the
   ECU, and it is reported as a security event.
-- Without `nvFailClosed`, as in the example, a copy that is missing or not authentic counts as
-  no history: whoever can destroy or rewrite the block in the data flash releases a lock at the
-  next cold start (AoU-T08, AoU-T26). With `nvFailClosed` that start is locked; the same
-  attacker can then lock the ECU, but not unlock it.
+- With `nvFailClosed`, as in the example, a start that needs the copy and finds no authentic
+  one is locked: whoever can destroy or rewrite the block in the data flash can lock the ECU
+  until a workshop erase, but not unlock it. Without the option such a copy counts as no
+  history, and the same attacker releases a lock at the next cold start (AoU-T08, AoU-T26).
 - With either setting, an older authentic record of the same ECU that is written back is
   accepted: the MAC does not show which record is the newest. With one key for several ECUs the
   same holds for a record of another ECU (AoU-T28).
@@ -1106,9 +1129,11 @@ Residual security risk of the copy and of the erase routine (threats T22 … T24
 
 Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)):
 
-- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-60 against mocks of Os, Csm, Fee, NvM,
+- Test cases TC-24 … TC-36, TC-38 … TC-40 and TC-42 … TC-61 against mocks of Os, Csm, Fee, NvM,
   PduR, Dem, IdsM, WdgM, Mcu and a simulation of PSW, DSYNC, the memory protection registers, the
-  command interface of the SMU, other registers and address segments: 2151 checks, all pass.
+  command interface of the SMU, other registers and address segments: 4186 checks, all pass. The
+  test cases of the example run twice, with the example as delivered (`nvFailClosed`, 1958
+  checks) and built without the option (1936 checks).
 - The SMU and the Watchdog Manager are simulated: the model of the SMU takes the two commands,
   sets the alarm bit and the status as the register description says, and can refuse them; the
   model of the Watchdog Manager counts checkpoints and reset requests. No real alarm was raised
@@ -1147,7 +1172,10 @@ Done, on a PC (details in [06_Verification_Report.md](06_Verification_Report.md)
   evaluated: each of the two covers the other). The MAC, the fail-closed option and the report of
   a forged record were checked with 61 mutants: 53 were detected at once, 6 did not compile and
   were detected after they were rewritten, and 2 were detected after tests were added (a Csm that
-  reports success without a result; the option without NvM block).
+  reports success without a result; the option without NvM block). After the example was
+  switched to `nvFailClosed` and its tests were reworked, the 61 mutants were repeated: all were
+  detected, 58 by the tests of the example as delivered, one (the option ignored: always
+  locked) only by the build without the option, two by the other configurations.
 - 100 % statement and branch coverage of `ShM_Port_Tc3xx.c`, `ShM_Tc3xx_SafeState.c`,
   `ShM_Tc3xx_Diag.c`, `ShM_FvM.c` and `ShM_PduR.c`.
 - Builds without warnings with GCC and Clang, with address and undefined behaviour sanitizers, and
@@ -1172,7 +1200,7 @@ Open:
 | Copy of the history with the real NVRAM Manager, Fee and flash driver: a single block read before `NvM_ReadAll` and before the OS runs, the main functions the read needs (`ShM_Tc3xx_Cbk_NvMainFunction`), its duration in the start-up budget, immediate priority of the block, the result codes for a block that was never written, and coexistence with `ShM_FvM_Init`, which uses Fee directly afterwards | tested against a model only; vendor implementations differ in what is allowed before `NvM_ReadAll`. A read that does not work costs availability of the limit, not the reaction: the count is then 0 at every cold start and the status tells it (AoU-T25) |
 | Redundant block with the real NVRAM Manager and Fee: that the block CRC is configured, which NV block is written first, what a read delivers after the supply was lost during each of the two writes, and whether and when the redundancy is restored | decides whether an interrupted write loses one reaction or the whole count (AoU-T25); tested against a model only, to be tested with supply interruption on the target |
 | MAC of the copy with the real Csm, crypto driver and HSM: the two jobs synchronous and usable before the OS runs, their duration in the start-up budget and in the task of the monitor, the key policy (generate job not usable by non-trusted OS-Applications, key individual per ECU), result and length conventions of `Csm_MacGenerate` / `Csm_MacVerify` in single-call mode | tested against a software CMAC in the mock; a verify job that does not work costs the count at every cold start (or locks every cold start, with `nvFailClosed`), a generate job that does not work is reported as `NV_FAILED` (AoU-T28) |
-| The decision on `nvFailClosed`, and with it the end-of-line step | project specific: the example leaves the option off |
+| The decision on `nvFailClosed`: the example sets it. Open with it: the erase routine as a step at the end of line and after a repair or update of the data flash, with a Dcm that is usable in a locked start; and whether a lock after one failed read or one failed MAC verification at a cold start is acceptable, or the read and the verification are to be repeated before the start decides | project specific |
 | Protection against an older authentic record that is written back (T24) | not implemented; needs a monotonic counter or secure storage of the HSM |
 | Erase routine with the real Dcm: signature of the start operation as generated for the routine, context in which the Dcm calls it, session and security level, limit of pending responses, behaviour on `DCM_CANCEL` | the routine was called directly by the test; the Dcm types in the stub header are written from the R22-11 specification of the Dcm (AoU-T27) |
 | Write time of the block against `resetDelay`, and the number of writes against the endurance of the data flash | timing and wear are not measured |

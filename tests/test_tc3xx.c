@@ -217,7 +217,10 @@ static uint32_t trip_counter(void)
     return (uint32_t)trip;
 }
 
-/* Everything the environment of ShM provides, without starting ShM. */
+static void nv_provision(void);
+
+/* Everything the environment of ShM provides, without starting ShM: an ECU
+ * after the end of line, in its first start after a power-on. */
 static void environment(void)
 {
     Stub_Reset();
@@ -232,6 +235,9 @@ static void environment(void)
     *Stub_Hw_Sfr(STM0_TIM4) = 1000U;
     fee_set(0U, 0U);
     fee_set(1U, 0U);
+    /* the erase routine ran at the end of line: a signed record without
+     * reaction is in the non-volatile memory */
+    nv_provision();
     as_startup();
 }
 
@@ -1912,8 +1918,13 @@ static void trap_set(ShM_PartitionIdType partition, uint32_t state)
     trap(partition)->stateInv = ~state;
 }
 
+/* A new start of an ECU without history: the reset drops a pending job of
+ * the memory stack, and the count of the reactions is not the subject here
+ * (TC-50 ... TC-57). */
 static void restart(void)
 {
+    Stub_NvM_Reset();
+    nv_provision();
     as_startup();
     CHECK_EQ(ShM_Integration_InitPreOs(), SHM_E_OK);
     clear_latches();
@@ -2978,8 +2989,11 @@ static void nv_set(uint32_t magic, uint32_t count, uint32_t why, uint32_t state)
     Stub_NvM_SetBlock(&n);
 }
 
-/* A partition asks for the safe state and the monitor reacts until the
- * watchdog reset is requested. */
+static void nv_provision(void)
+{
+    nv_set(HISTORY_MAGIC, 0U, 0U, 0U);
+}
+
 static void run_into_reaction(ShM_PartitionIdType partition)
 {
     uint32_t i;
@@ -3011,6 +3025,56 @@ static bool found_nothing(void)
     as_bsw();
     return !ShM_Integration_GetHistory(&info);
 }
+
+/* A start that has to rely on the copy of the history and finds no authentic
+ * one. The example decides with nvFailClosed: the lock, with a cause of its
+ * own. Built with the other decision (test_tc3xx_failopen): no history. */
+#define FAIL_CLOSED         (ShM_Tc3xx_SafeStateConfig.nvFailClosed)
+#define CAUSE_NV            SHM_TC3XX_SAFESTATE_CAUSE_NV
+
+/* The first start of an ECU whose block was never written. */
+static ShM_ReturnType first_start(void)
+{
+    environment();
+    Stub_NvM_SetBlock(NULL);
+    clear_latches();
+    return ShM_Integration_InitPreOs();
+}
+
+static bool lost_start(ShM_ReturnType result)
+{
+    return result == (FAIL_CLOSED ? SHM_E_FAULT : SHM_E_OK);
+}
+
+static bool lost_history(void)
+{
+    return FAIL_CLOSED ? history_is(RESET_LIMIT, CAUSE_NV, 0U) : history_is(0U, 0U, 0U);
+}
+
+static bool lost_nv(void)
+{
+    return FAIL_CLOSED ? nv_is(RESET_LIMIT, CAUSE_NV, 0U) : nv_is(0U, 0U, 0U);
+}
+
+static bool lost_found(void)
+{
+    return FAIL_CLOSED ? found(RESET_LIMIT, CAUSE_NV, 0U, true) : found_nothing();
+}
+
+static bool lost_copy(uint32_t copy)
+{
+    return FAIL_CLOSED ? nv_record_is(Stub_NvM_Copy(copy), RESET_LIMIT, CAUSE_NV, 0U)
+                       : nv_record_is(Stub_NvM_Copy(copy), 0U, 0U, 0U);
+}
+
+/* status of the reaction after such a start */
+static uint32_t lost_status(void)
+{
+    return FAIL_CLOSED ? (ST_LOCKED | ST_ALARM) : 0U;
+}
+
+/* A partition asks for the safe state and the monitor reacts until the
+ * watchdog reset is requested. */
 
 static uint32_t g_countAtAlarm;
 static uint32_t g_alarmsSeen;
@@ -3418,15 +3482,24 @@ static void test_reset_history_faults(void)
     record_set(1U, 0U, 2U, ctrl, ST_REACTING);
     CHECK_EQ(start_after(MCU_WATCHDOG_RESET), SHM_E_OK);
     CHECK(history_is(2U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
-    /* RAM that was cleared; without a record in the non-volatile memory the
-     * assumed reaction is the first */
+    /* RAM that was cleared; with a record without reaction in the
+     * non-volatile memory the assumed reaction is the first */
     (void)memset(record(0U), 0, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
-    Stub_NvM_SetBlock(NULL);
+    nv_provision();
     CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_OK);
     CHECK(history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
+    /* without any record there the start has nothing to count on: the first
+     * reaction, or with nvFailClosed the lock */
+    (void)memset(record(0U), 0, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
+    Stub_NvM_SetBlock(NULL);
+    CHECK(lost_start(start_after(MCU_SW_RESET)));
+    CHECK(FAIL_CLOSED ? history_is(RESET_LIMIT, CAUSE_NV, 0U)
+                      : history_is(1U, SHM_TC3XX_SAFESTATE_CAUSE_HISTORY, 0U));
 
     /* --- not after a warm reset: the content of the RAM is not looked at
-     *     (nothing in the non-volatile memory here; with a record: TC-53) ------- */
+     *     (a record without reaction in the non-volatile memory here; with
+     *     another record: TC-53) ------------------------------------------------- */
+    nv_provision();
     record_set(0U, HISTORY_MAGIC, 2U, ctrl, ST_REACTING);
     record_set(1U, HISTORY_MAGIC, 2U, ctrl, ST_REACTING);
     request_of(SHM_PARTITION_CTRL)->state = REQUEST_REQUESTED;
@@ -3588,22 +3661,25 @@ static void test_history_nv(void)
 
     fill(data, sizeof(data), 3U);
 
-    /* --- first start of an ECU: the block was never written -------------------- */
-    setup();
+    /* --- first start of an ECU: the block was never written. What that start
+     *     is, the configuration decides: the lock (the example; TC-61 for the
+     *     way out of it) or a start without history. In both cases the start
+     *     is told and the monitor stores what the start decided. ----------------- */
+    CHECK(lost_start(first_start()));
     /* read before the OS runs, with the two steps of the memory stack it takes */
     CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
     CHECK_EQ(Stub_NvM_MainCount(), 2U);
     CHECK(Stub_NvM_Block() == NULL);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_history());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
     /* only trusted code is told, and only the monitor of trusted code stores */
     as(SHM_PARTITION_COM);
     CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
     ShM_Tc3xx_SafeState_MainFunction();
     CHECK_EQ(NV_WRITES, 0U);
-    /* the monitor stores an empty history: request, job, result */
+    /* the monitor stores it: request, job, result */
     CHECK_EQ(settle(), 3U);
-    CHECK(nv_is(0U, 0U, 0U));
+    CHECK(lost_nv());
     CHECK_EQ(nv_status(), NV_NO_DATA);
     for (i = 0U; i < 20U; i++)
     {
@@ -3611,6 +3687,23 @@ static void test_history_nv(void)
     }
     /* once */
     CHECK_EQ(NV_WRITES, 1U);
+    CHECK(lost_found());
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
+    CHECK_EQ(Stub_IdsM_Total(), 0U);
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+
+    /* --- an ECU after the end of line: a signed record without reaction.
+     *     Nothing to tell and nothing to store. ----------------------------------- */
+    setup();
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK(history_is(0U, 0U, 0U));
+    CHECK_EQ(nv_status(), 0U);
+    for (i = 0U; i < 20U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK_EQ(NV_WRITES, 0U);
+    CHECK(found_nothing());
     CHECK_EQ(Stub_Dem_Total(), 0U);
 
     /* --- a reaction: the RAM first, then the alarm, then the copy -------------- */
@@ -3619,13 +3712,13 @@ static void test_history_nv(void)
     Stub_Smu_OnAlarm(at_alarm_nv);
     monitor_cycle();
     CHECK_EQ(g_alarmsSeen, 1U);
-    CHECK_EQ(g_writesAtAlarm, 1U);
+    CHECK_EQ(g_writesAtAlarm, 0U);
     Stub_Smu_OnAlarm(NULL);
     /* requested in the cycle of the alarm, after it */
-    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(NV_WRITES, 1U);
     CHECK(history_is(1U, ctrl, ST_REACTING | ST_ALARM));
     CHECK(nv_is(0U, 0U, 0U));
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_PENDING);
     monitor_cycle();
     CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
     for (i = 1U; i < RESET_DELAY; i++)
@@ -3636,9 +3729,9 @@ static void test_history_nv(void)
     CHECK_EQ(Stub_WdgM_Resets(), 1U);
     CHECK(history_is(1U, ctrl, done));
     /* the status bits that change with every cycle are not stored again */
-    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(NV_WRITES, 1U);
     CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
-    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(nv_status(), 0U);
 
     /* --- the supply is lost: the next start takes the history from the copy ---- */
     CHECK_EQ(power_cycle(), SHM_E_OK);
@@ -3755,33 +3848,34 @@ static void test_history_nv_faults(void)
     uint32_t word;
     uint32_t i;
 
-    /* --- the copy cannot be read after a loss of the supply: nothing is
-     *     counted, the start is told, the block is written again. That also
-     *     holds if the NVRAM Manager hands out the content it reports as
-     *     failed. ------------------------------------------------------------------ */
+    /* --- the copy cannot be read after a loss of the supply: what it held is
+     *     not counted, the start is told, the block is written again. The start
+     *     is one without an authentic copy: with nvFailClosed locked with the
+     *     cause of the missing copy, otherwise without history. That also holds
+     *     if the NVRAM Manager hands out the content it reports as failed. ------- */
     for (i = 0U; i < 8U; i++)
     {
         setup();
         nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
         Stub_NvM_FailedReadCopies(i >= 4U);
         Stub_NvM_FailJobs(STUB_NVM_OP_READ, 1U, failures[i % 4U]);
-        CHECK_EQ(power_cycle(), SHM_E_OK);
-        CHECK(history_is(0U, 0U, 0U));
+        CHECK(lost_start(power_cycle()));
+        CHECK(lost_history());
         CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
         CHECK_EQ(settle(), 3U);
-        CHECK(nv_is(0U, 0U, 0U));
+        CHECK(lost_nv());
         CHECK_EQ(nv_status(), NV_NO_DATA);
         monitor_cycle();
-        CHECK(found_nothing());
+        CHECK(lost_found());
     }
 
     /* the request is not accepted: no step of the memory stack is run */
     setup();
     nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
     Stub_NvM_RejectRequests(STUB_NVM_OP_READ, 1U);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(lost_start(power_cycle()));
     CHECK_EQ(Stub_NvM_MainCount(), 0U);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_history());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
 
     /* the job does not end: the start-up gives up after the configured steps;
@@ -3789,9 +3883,9 @@ static void test_history_nv_faults(void)
     setup();
     nv_set(HISTORY_MAGIC, 2U, ctrl, 0U);
     Stub_NvM_Stall(true);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(lost_start(power_cycle()));
     CHECK_EQ(Stub_NvM_MainCount(), NV_READ_POLLS);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_history());
     CHECK(Stub_NvM_Pending());
     for (i = 0U; i < 10U; i++)
     {
@@ -3802,7 +3896,7 @@ static void test_history_nv_faults(void)
     /* when it ends after all, the history of this start is stored over it */
     Stub_NvM_Stall(false);
     CHECK_EQ(settle(), 6U);
-    CHECK(nv_is(0U, 0U, 0U));
+    CHECK(lost_nv());
     CHECK_EQ(NV_WRITES, 1U);
 
     /* the NVRAM Manager does not tell the result: a job may be pending, so
@@ -3810,16 +3904,16 @@ static void test_history_nv_faults(void)
     setup();
     nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, 0U);
     Stub_NvM_FailStatus(true);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(lost_start(power_cycle()));
     CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 0U);
     CHECK_EQ(Stub_NvM_MainCount(), 0U);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_history());
     for (i = 0U; i < (NV_WRITE_CYCLES - 1U); i++)
     {
         monitor_cycle();
     }
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
-    CHECK_EQ(Stub_Dem_Total(), 0U);
+    CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
     monitor_cycle();
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
@@ -3831,7 +3925,7 @@ static void test_history_nv_faults(void)
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
     Stub_NvM_FailStatus(false);
     (void)settle();
-    CHECK(nv_is(0U, 0U, 0U));
+    CHECK(lost_nv());
     CHECK_EQ(nv_status(), NV_NO_DATA);
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
 
@@ -3855,8 +3949,8 @@ static void test_history_nv_faults(void)
 
         setup();
         Stub_NvM_SetBlock(&r);
-        CHECK_EQ(power_cycle(), SHM_E_OK);
-        CHECK(history_is(0U, 0U, 0U));
+        CHECK(lost_start(power_cycle()));
+        CHECK(lost_history());
         CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
     }
 
@@ -3917,11 +4011,11 @@ static void test_history_nv_faults(void)
     request_by(SHM_PARTITION_CTRL);
     monitor_cycle();
     monitor_cycle();
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_PENDING);
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
     monitor_cycle();
     CHECK_EQ(Stub_NvM_Rejected(), 3U);
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(nv_status(), NV_PENDING | NV_FAILED);
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
     for (i = 3U; i <= RESET_DELAY; i++)
     {
@@ -3949,7 +4043,7 @@ static void test_history_nv_faults(void)
     CHECK_EQ(settle(), 9U);
     CHECK_EQ(NV_WRITES, 3U);
     CHECK(nv_is(1U, ctrl, 0U));
-    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(nv_status(), 0U);
     CHECK_EQ(Stub_Dem_Total(), 0U);
 
     /* three times: given up for this content, reported once, no further wear */
@@ -3962,15 +4056,15 @@ static void test_history_nv_faults(void)
     {
         monitor_cycle();
     }
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_PENDING);
     monitor_cycle();
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(nv_status(), NV_PENDING | NV_FAILED);
     for (i = 0U; i < 30U; i++)
     {
         monitor_cycle();
     }
     CHECK_EQ(NV_WRITES, 3U);
-    CHECK(Stub_NvM_Block() == NULL);
+    CHECK(nv_is(0U, 0U, 0U));
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
     /* a new start tries again, also if the RAM of the copy kept its content
      * and the image could not be touched at that start */
@@ -3991,20 +4085,24 @@ static void test_history_nv_faults(void)
     {
         monitor_cycle();
     }
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
-    /* another content is not failed before it was tried, and has its own
-     * attempts */
+    CHECK_EQ(nv_status(), NV_PENDING | NV_FAILED);
+    /* another content is not failed before it was tried */
+    record_set(0U, HISTORY_MAGIC, 2U, safety, 0U);
+    record_set(1U, HISTORY_MAGIC, 2U, safety, 0U);
+    CHECK_EQ(nv_status(), NV_PENDING);
+    /* the empty history is what the memory still holds: nothing to store */
     as_bsw();
     CHECK_EQ(ShM_Tc3xx_SafeState_ClearHistory(), SHM_E_OK);
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), 0U);
+    /* and the next content has its own attempts */
     request_by(SHM_PARTITION_SAFETY);
     monitor_cycle();
     CHECK_EQ(NV_WRITES, 4U);
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_PENDING);
     monitor_cycle();
     monitor_cycle();
     CHECK(nv_is(1U, safety, ST_REACTING | ST_ALARM));
-    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(nv_status(), 0U);
 
     /* --- the write job does not end: nothing else is asked for, reported
      *     when it is overdue, stored when it ends after all ----------------------- */
@@ -4017,10 +4115,10 @@ static void test_history_nv_faults(void)
     {
         monitor_cycle();
     }
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_PENDING);
     CHECK_EQ(Stub_Dem_Total(), 0U);
     monitor_cycle();
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(nv_status(), NV_PENDING | NV_FAILED);
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
     /* a history that changes meanwhile waits for the job as well */
     request_by(SHM_PARTITION_SAFETY);
@@ -4029,7 +4127,7 @@ static void test_history_nv_faults(void)
     monitor_cycle();
     CHECK_EQ(nv_work()->cycles, 0xFFFFFFFFU);
     CHECK_EQ(NV_WRITES, 1U);
-    CHECK(Stub_NvM_Block() == NULL);
+    CHECK(nv_is(0U, 0U, 0U));
     Stub_NvM_Stall(false);
     monitor_cycle();
     monitor_cycle();
@@ -4037,7 +4135,7 @@ static void test_history_nv_faults(void)
     (void)settle();
     CHECK(nv_is(2U, safety, ST_REACTING | ST_ALARM | ST_RESET));
     CHECK_EQ(NV_WRITES, 2U);
-    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(nv_status(), 0U);
     CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 1U);
 
     /* --- a reset in the middle of a write job --------------------------------- */
@@ -4076,8 +4174,8 @@ static void test_history_nv_faults(void)
     (void)memset(record(0U), 0xFF, 2U * sizeof(ShM_Tc3xx_SafeStateRecordType));
     monitor_cycle();
     monitor_cycle();
-    CHECK_EQ(NV_WRITES, 1U);
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(NV_WRITES, 0U);
+    CHECK_EQ(nv_status(), NV_PENDING | NV_FAILED);
     CHECK(nv_is(0U, 0U, 0U));
 
     /* --- work data of the copy damaged ------------------------------------------ */
@@ -4088,27 +4186,27 @@ static void test_history_nv_faults(void)
      * is stored again */
     nv_work()->state ^= 0x00000010U;
     CHECK_EQ(settle(), 4U);
-    CHECK_EQ(NV_WRITES, 2U);
-    CHECK_EQ(nv_status(), NV_NO_DATA);
+    CHECK_EQ(NV_WRITES, 1U);
+    CHECK_EQ(nv_status(), 0U);
     /* what the memory is believed to hold: stored again */
     nv_work()->stored.count ^= 0x00000001U;
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_PENDING);
     CHECK_EQ(settle(), 3U);
     nv_work()->stored.crc ^= 0x80000000U;
     CHECK_EQ(settle(), 3U);
-    CHECK_EQ(NV_WRITES, 4U);
+    CHECK_EQ(NV_WRITES, 3U);
     for (i = 0U; i < 5U; i++)
     {
         monitor_cycle();
     }
-    CHECK_EQ(NV_WRITES, 4U);
+    CHECK_EQ(NV_WRITES, 3U);
     /* attempts used up for the content of the image: no write, and told */
     nv_work()->stored.cause ^= 0x00000100U;
     nv_work()->attempts = 0xFFFFFFFFU;
     monitor_cycle();
     monitor_cycle();
-    CHECK_EQ(NV_WRITES, 4U);
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_FAILED);
+    CHECK_EQ(NV_WRITES, 3U);
+    CHECK_EQ(nv_status(), NV_PENDING | NV_FAILED);
     /* the flag of the start: one bit only */
     nv_work()->stored.cause ^= 0x00000100U;
     nv_work()->noData = 0xFFFFFFF0U;
@@ -4310,14 +4408,13 @@ static void test_history_mac(void)
 
     /* --- what the monitor stores is signed by the HSM -------------------------- */
     setup();
-    (void)settle();
-    /* nv_is() computes the MAC itself, with the key of the history */
-    CHECK(nv_is(0U, 0U, 0U));
-    CHECK(nv_record_is(Stub_NvM_Copy(0U), 0U, 0U, 0U));
-    CHECK(nv_record_is(Stub_NvM_Copy(1U), 0U, 0U, 0U));
-    CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Generate);
+    CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Verify);
     run_into_reaction(SHM_PARTITION_CTRL);
+    /* nv_is() computes the MAC itself, with the key of the history */
     CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK(nv_record_is(Stub_NvM_Copy(0U), 1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK(nv_record_is(Stub_NvM_Copy(1U), 1U, ctrl, ST_REACTING | ST_ALARM));
+    CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Generate);
     /* a record of another content has another MAC */
     nv_make(&n, HISTORY_MAGIC, 1U, ctrl, ST_REACTING | ST_ALARM);
     nv_make(&other, HISTORY_MAGIC, 0U, 0U, 0U);
@@ -4332,7 +4429,10 @@ static void test_history_mac(void)
     CHECK(found(1U, ctrl, ST_REACTING | ST_ALARM, false));
     CHECK_EQ(FORGED, 0U);
 
-    /* --- a record this ECU did not write does not lock it ---------------------- */
+    /* --- a record this ECU did not write is not used: its count and its cause
+     *     decide nothing. The start is one without an authentic copy, which the
+     *     configuration makes a start without history or a locked one, with the
+     *     cause of the missing copy and not that of the record. --------------------- */
     /* complete and with the right CRC, and it says that the limit is reached */
     for (variant = 0U; variant < 5U; variant++)
     {
@@ -4360,26 +4460,28 @@ static void test_history_mac(void)
         }
 
         Stub_NvM_SetBlock(&n);
-        CHECK_EQ(power_cycle(), SHM_E_OK);
-        CHECK(history_is(0U, 0U, 0U));
-        CHECK_EQ(status(), 0U);
+        CHECK(lost_start(power_cycle()));
+        CHECK(lost_history());
+        CHECK_EQ(status(), lost_status());
         /* told apart from a record that is damaged or missing */
         CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
-        CHECK_EQ(Stub_Dem_Total(), 0U);
+        CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
         monitor_cycle();
-        CHECK(found_nothing());
+        CHECK(lost_found());
         /* reported as a security event, once per start */
         CHECK_EQ(FORGED, 1U);
         (void)settle();
         /* replaced by a record of this ECU; the finding stays for this start */
-        CHECK(nv_is(0U, 0U, 0U));
+        CHECK(lost_nv());
         CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC);
         for (i = 0U; i < 5U; i++)
         {
             monitor_cycle();
         }
         CHECK_EQ(FORGED, 1U);
-        CHECK_EQ(Stub_Dem_Total(), 0U);
+        CHECK_EQ(Stub_Dem_Count(DemConf_DemEventParameter_ShM_HistoryStorage), 0U);
+        /* no reset from it */
+        CHECK_EQ(Stub_WdgM_Resets(), 0U);
         /* only trusted code is told */
         as(SHM_PARTITION_COM);
         CHECK_EQ(ShM_Tc3xx_SafeState_GetNvStatus(), 0U);
@@ -4408,11 +4510,13 @@ static void test_history_mac(void)
     /* and is replaced by the record of the lock */
     CHECK(nv_is(RESET_LIMIT, ctrl, 0U));
     CHECK_EQ(FORGED, 1U);
-    /* After a loss of the supply it does, as a destroyed block does: this
-     * configuration does not fail closed (TC-58 does). It is reported. */
+    /* After a loss of the supply only the copy is left. With nvFailClosed
+     * the ECU stays locked; without it the forged record ends the lock, as
+     * a destroyed block does. It is reported in both cases. */
     Stub_NvM_SetBlock(&n);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_start(power_cycle()));
+    CHECK(lost_history());
+    CHECK_EQ(status(), lost_status());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
     monitor_cycle();
     CHECK_EQ(FORGED, 1U);
@@ -4421,9 +4525,9 @@ static void test_history_mac(void)
     setup();
     nv_set(HISTORY_MAGIC, 1U, ctrl, 0U);
     Stub_Csm_FailCall(1U, E_NOT_OK);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(lost_start(power_cycle()));
     CHECK_EQ(Stub_Csm_LastJob(), CsmConf_CsmJob_ShM_History_Verify);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_history());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
     monitor_cycle();
     CHECK_EQ(FORGED, 0U);
@@ -4431,8 +4535,8 @@ static void test_history_mac(void)
     setup();
     nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, done);
     Stub_Csm_NoVerifyResult(true);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_start(power_cycle()));
+    CHECK(lost_history());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
     /* a record with a damaged CRC is not handed to the HSM at all */
     setup();
@@ -4440,31 +4544,32 @@ static void test_history_mac(void)
     n.record.count = 2U;
     Stub_NvM_SetBlock(&n);
     i = Stub_Csm_CallCount();
-    CHECK_EQ(power_cycle(), SHM_E_OK);
+    CHECK(lost_start(power_cycle()));
     CHECK_EQ(Stub_Csm_CallCount(), i);
+    CHECK(lost_history());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
 
     /* --- the HSM does not sign: nothing is stored without MAC ------------------ */
     setup();
     (void)settle();
-    CHECK_EQ(NV_WRITES, 1U);
+    CHECK_EQ(NV_WRITES, 0U);
     Stub_Csm_FailCall(1U, E_NOT_OK);
     request_by(SHM_PARTITION_CTRL);
     monitor_cycle();
     /* the reaction did not wait for it */
     CHECK_EQ(status() & (ST_REACTING | ST_ALARM), ST_REACTING | ST_ALARM);
-    CHECK_EQ(NV_WRITES, 1U);
+    CHECK_EQ(NV_WRITES, 0U);
     CHECK_EQ(nv_work()->attempts, 1U);
     CHECK(nv_is(0U, 0U, 0U));
-    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
+    CHECK_EQ(nv_status(), NV_PENDING);
     /* tried again in the next cycle */
     monitor_cycle();
-    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(NV_WRITES, 1U);
     monitor_cycle();
     CHECK(nv_is(1U, ctrl, ST_REACTING | ST_ALARM));
     monitor_cycle();
     CHECK_EQ(nv_work()->attempts, 0U);
-    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(NV_WRITES, 1U);
 
     /* a MAC of another length is no MAC: three attempts, then it is reported,
      * and the diagnostic routine does not claim that the history is erased */
@@ -4513,7 +4618,7 @@ static void test_history_redundant(void)
     run_into_reaction(SHM_PARTITION_CTRL);
     CHECK(nv_record_is(Stub_NvM_Copy(0U), 1U, ctrl, ST_REACTING | ST_ALARM));
     CHECK(nv_record_is(Stub_NvM_Copy(1U), 1U, ctrl, ST_REACTING | ST_ALARM));
-    CHECK_EQ(NV_WRITES, 2U);
+    CHECK_EQ(NV_WRITES, 1U);
 
     /* --- one NV block is lost: the other one has the history ------------------- */
     for (copy = 0U; copy < 2U; copy++)
@@ -4569,18 +4674,19 @@ static void test_history_redundant(void)
     CHECK(nv_record_is(Stub_NvM_Copy(0U), 2U, safety, ST_REACTING | ST_ALARM));
     CHECK(nv_record_is(Stub_NvM_Copy(1U), 2U, safety, ST_REACTING | ST_ALARM));
 
-    /* --- both NV blocks are lost: no history, as without the copy -------------- */
+    /* --- both NV blocks are lost: a start without an authentic copy ------------ */
     setup();
     nv_set(HISTORY_MAGIC, RESET_LIMIT, ctrl, done);
     Stub_NvM_DamageCopy(0U);
     Stub_NvM_DamageCopy(1U);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_start(power_cycle()));
+    CHECK(lost_history());
     /* a fault of the memory, not a manipulation */
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING);
     (void)settle();
-    CHECK(nv_record_is(Stub_NvM_Copy(0U), 0U, 0U, 0U));
-    CHECK(nv_record_is(Stub_NvM_Copy(1U), 0U, 0U, 0U));
+    /* both are written again with what the start decided */
+    CHECK(lost_copy(0U));
+    CHECK(lost_copy(1U));
     CHECK_EQ(Stub_IdsM_Count(IdsMConf_IdsMEvent_ShM_HistoryForged), 0U);
 
     /* --- the supply is lost while the record of a reaction is written ---------- */
@@ -4630,10 +4736,152 @@ static void test_history_redundant(void)
     nv_make(&n, HISTORY_MAGIC, RESET_LIMIT, safety, done);
     (void)memset(n.mac, 0, sizeof(n.mac));
     Stub_NvM_SetCopy(0U, &n);
-    CHECK_EQ(power_cycle(), SHM_E_OK);
-    CHECK(history_is(0U, 0U, 0U));
+    CHECK(lost_start(power_cycle()));
+    CHECK(lost_history());
     CHECK_EQ(nv_status(), NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING);
     CHECK_EQ(Stub_NvM_Recoveries(), 0U);
+}
+
+/* ========================================================================= */
+/* TC-61: first start of an ECU and the step at the end of line              */
+/* ========================================================================= */
+static void test_end_of_line(void)
+{
+    Dcm_NegativeResponseCodeType nrc = 0xEEU;
+    uint8_t data[SHM_LEN_VEHICLE_STATE];
+    uint8_t buffer[SHM_LEN_VEHICLE_STATE];
+    uint32_t length = 0U;
+    uint32_t i;
+
+    fill(data, sizeof(data), 7U);
+
+    /* --- the ECU as it is built: nothing in the non-volatile memory. The
+     *     example fails closed: this start is locked, with the cause of the
+     *     missing copy. Without nvFailClosed it is a start without history. ----- */
+    CHECK(lost_start(first_start()));
+    CHECK_EQ(status(), lost_status());
+    CHECK(lost_history());
+    for (i = 0U; i < 20U; i++)
+    {
+        monitor_cycle();
+    }
+    CHECK(lost_found());
+    CHECK(lost_nv());
+    CHECK_EQ(NV_WRITES, 1U);
+    /* not a reaction: no reset, and nothing was forged */
+    CHECK_EQ(Stub_WdgM_Resets(), 0U);
+    CHECK_EQ(FORGED, 0U);
+    as(SHM_PARTITION_SAFETY);
+    CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)),
+             FAIL_CLOSED ? SHM_E_UNINIT : SHM_E_OK);
+
+    if (FAIL_CLOSED)
+    {
+        /* the fault is signalled while the lock lasts */
+        CHECK_EQ(Stub_Smu_Alarms(), SMU_ALARM_BIT);
+        /* neither a reset nor a loss of the supply ends it: the record of
+         * the lock is stored, signed, with its cause */
+        CHECK_EQ(start_after(MCU_SW_RESET), SHM_E_FAULT);
+        CHECK(history_is(RESET_LIMIT, CAUSE_NV, 0U));
+        CHECK_EQ(power_cycle(), SHM_E_FAULT);
+        CHECK(history_is(RESET_LIMIT, CAUSE_NV, 0U));
+        CHECK_EQ(nv_status(), 0U);
+        monitor_cycle();
+        CHECK(found(RESET_LIMIT, CAUSE_NV, 0U, true));
+        CHECK_EQ(Stub_WdgM_Resets(), 0U);
+
+        /* the step at the end of line: the erase routine ... */
+        CHECK_EQ(erase(DCM_INITIAL, &nrc), DCM_E_PENDING);
+        CHECK_EQ(nrc, DCM_POS_RESP);
+        for (i = 0U; i < 3U; i++)
+        {
+            monitor_cycle();
+        }
+        nrc = 0xEEU;
+        CHECK_EQ(erase(DCM_PENDING, &nrc), E_OK);
+        CHECK_EQ(nrc, DCM_POS_RESP);
+        CHECK_EQ(ERASED, 1U);
+        CHECK(nv_is(0U, 0U, 0U));
+        /* ... and a reset: until then this start stays locked */
+        CHECK_EQ(status(), ST_LOCKED | ST_ALARM);
+        as(SHM_PARTITION_SAFETY);
+        CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_UNINIT);
+    }
+
+    /* --- the ECU as it leaves the line: every start from now on ---------------- */
+    for (i = 0U; i < 3U; i++)
+    {
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK_EQ(status(), 0U);
+        CHECK(history_is(0U, 0U, 0U));
+        CHECK_EQ(nv_status(), 0U);
+        as(SHM_PARTITION_SAFETY);
+        CHECK_EQ(ShM_Write(SHM_CH_VEHICLE_STATE, data, sizeof(data)), SHM_E_OK);
+        as(SHM_PARTITION_CTRL);
+        CHECK_EQ(ShM_Read(SHM_CH_VEHICLE_STATE, buffer, sizeof(buffer), &length), SHM_E_OK);
+        monitor_cycle();
+        monitor_cycle();
+        CHECK(found_nothing());
+        CHECK_EQ(NV_WRITES, 0U);
+        CHECK_EQ(Stub_Smu_Alarms(), 0U);
+        CHECK_EQ(Stub_Dem_Total(), 0U);
+        CHECK_EQ(Stub_IdsM_Total(), 0U);
+    }
+
+    /* --- repair: the data flash was erased or its content replaced by that of
+     *     another ECU (signed with another key). The same step is needed again. -- */
+    for (i = 0U; i < 2U; i++)
+    {
+        if (i == 0U)
+        {
+            Stub_NvM_SetBlock(NULL);
+        }
+        else
+        {
+            ShM_Tc3xx_SafeStateNvRecordType n;
+
+            nv_make(&n, HISTORY_MAGIC, 0U, 0U, 0U);
+            record_mac(&n.record, KEY_TORQUE, n.mac);
+            Stub_NvM_SetBlock(&n);
+        }
+
+        CHECK(lost_start(power_cycle()));
+        CHECK(lost_history());
+        CHECK_EQ(nv_status(), (i == 0U) ? (NV_NO_DATA | NV_PENDING)
+                                        : (NV_NO_DATA | NV_NOT_AUTHENTIC | NV_PENDING));
+        monitor_cycle();
+        CHECK_EQ(FORGED, i);
+
+        if (FAIL_CLOSED)
+        {
+            /* the routine is started while the record of the lock is still
+             * being written: it waits for that job and for its own */
+            Std_ReturnType result = erase(DCM_INITIAL, &nrc);
+            uint32_t polls = 0U;
+
+            CHECK(Stub_NvM_Pending());
+
+            while ((result == DCM_E_PENDING) && (polls < 10U))
+            {
+                monitor_cycle();
+                result = erase(DCM_PENDING, &nrc);
+                polls++;
+            }
+
+            CHECK_EQ(result, E_OK);
+            CHECK_EQ(nrc, DCM_POS_RESP);
+        }
+        else
+        {
+            (void)settle();
+        }
+
+        CHECK(nv_is(0U, 0U, 0U));
+        CHECK_EQ(power_cycle(), SHM_E_OK);
+        CHECK(history_is(0U, 0U, 0U));
+    }
+
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
 }
 
 int main(void)
@@ -4668,6 +4916,7 @@ int main(void)
     RUN("TC-55", "IR-038", test_diag_erase);
     RUN("TC-56", "IR-039", test_history_mac);
     RUN("TC-57", "IR-041", test_history_redundant);
+    RUN("TC-61", "IR-038 IR-040", test_end_of_line);
 
     printf("\n%u checks, %u failures\n", g_checks, g_failures);
 

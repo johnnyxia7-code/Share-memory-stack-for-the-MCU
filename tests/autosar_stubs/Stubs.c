@@ -1646,7 +1646,7 @@ void NvM_MainFunction(void)
 }
 
 /* A reset ends the job of the NVRAM Manager where it is. */
-static void Stub_NvM_OnReset(void)
+void Stub_NvM_Reset(void)
 {
     if ((Stub_NvMJob == STUB_NVM_OP_WRITE) && Stub_NvMTear)
     {
@@ -1709,7 +1709,7 @@ void Stub_Mcu_Reset(Mcu_ResetType reason)
     Stub_IdsMTotal = 0U;
     (void)memset(Stub_IdsMContext, 0, sizeof(Stub_IdsMContext));
 
-    Stub_NvM_OnReset();
+    Stub_NvM_Reset();
 }
 
 void Stub_Reset(void)

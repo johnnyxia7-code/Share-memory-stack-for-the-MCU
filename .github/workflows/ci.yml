@@ -44,6 +44,7 @@ jobs:
           ./build/test_shm
           ./build/test_badcfg
           ./build/test_tc3xx
+          ./build/test_tc3xx_failopen
           ./build/test_tc3xx_altcfg1
           ./build/test_tc3xx_altcfg2
           ./build/test_tc3xx_altcfg3

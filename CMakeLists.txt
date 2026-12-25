@@ -118,6 +118,20 @@ target_compile_definitions(test_tc3xx PRIVATE SHM_TC3XX_HOST_TEST)
 target_link_libraries(test_tc3xx PRIVATE shm)
 add_test(NAME tc3xx_autosar_port COMMAND test_tc3xx)
 
+# the same tests with the other decision of the example on a start without an
+# authentic copy of the history: no history in place of the lock
+add_executable(test_tc3xx_failopen tests/test_tc3xx.c
+    tests/tc3xx_mpu_model.c
+    config/example_tc3xx/ShM_Tc3xx_Lcfg.c
+    $<TARGET_OBJECTS:shm_autosar>
+    $<TARGET_OBJECTS:shm_cfg_tc3xx>
+    $<TARGET_OBJECTS:autosar_stubs>)
+target_include_directories(test_tc3xx_failopen PRIVATE ${SHM_AUTOSAR_INCLUDES} tests)
+target_compile_definitions(test_tc3xx_failopen PRIVATE SHM_TC3XX_HOST_TEST
+    "SHM_TC3XX_NV_FAIL_CLOSED=(false)")
+target_link_libraries(test_tc3xx_failopen PRIVATE shm)
+add_test(NAME tc3xx_autosar_port_fail_open COMMAND test_tc3xx_failopen)
+
 # the port with other configurations: no read isolation, optional items
 # absent (variant 1), a partition that cannot be verified (variant 2), a start
 # without an authentic copy of the history is locked (variant 3), the same

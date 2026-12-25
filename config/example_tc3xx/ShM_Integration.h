@@ -30,8 +30,10 @@
  * served and diagnostics can read the cause; the applications do not run
  * their functions. The history is also kept in the redundant NvM block
  * ShM_SafeStateHistory, signed by the HSM, so the lock outlasts the supply.
- * A copy that is missing or not authentic counts as no history in this
- * example (SHM_TC3XX_NV_FAIL_CLOSED in ShM_Tc3xx_Lcfg.c). The lock ends when the
+ * This example fails closed (SHM_TC3XX_NV_FAIL_CLOSED in ShM_Tc3xx_Lcfg.c): a
+ * start after a loss of the supply that finds no authentic copy is a locked
+ * start as well. That includes the first start of a new ECU: the routine
+ * below and a reset are a step at the end of line. The lock ends when the
  * routine ShM_Tc3xx_Diag_EraseHistory_Start() (ShM_Tc3xx_Diag.h), configured
  * in the Dcm for the service RoutineControl, erased the history and the ECU
  * was reset.

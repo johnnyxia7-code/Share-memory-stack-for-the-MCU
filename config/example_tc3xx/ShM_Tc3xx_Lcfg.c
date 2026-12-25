@@ -211,13 +211,18 @@ const ShM_Tc3xx_ConfigType ShM_Tc3xx_Config =
  * decision of the project:
  *   false  no history from the memory. The ECU stays available after a
  *          fault of the data flash; whoever can destroy the block ends a
- *          lock. The MAC then keeps a forged record from locking the ECU
- *          and tells a manipulation from a fault.
- *   true   that start is locked until the erase routine has run. Nobody
- *          without the key of the HSM can end a lock; a new ECU, and one
- *          with both NV blocks lost, needs the routine once.
- * The example keeps the ECU available. */
-#define SHM_TC3XX_NV_FAIL_CLOSED        (false)
+ *          lock.
+ *   true   that start is locked until the erase routine has run and the
+ *          ECU was reset. Nobody without the key of the HSM can end a lock
+ *          by destroying or replacing the block.
+ * The example fails closed. Consequence: a new ECU, an ECU with new data
+ * flash content and an ECU that lost both NV blocks start locked. The erase
+ * routine (ShM_Tc3xx_Diag.h) and a reset are therefore a step at the end of
+ * line and after such a repair. A project that decides otherwise sets the
+ * macro in its build; the tests run both. */
+#ifndef SHM_TC3XX_NV_FAIL_CLOSED
+#define SHM_TC3XX_NV_FAIL_CLOSED        (true)
+#endif
 
 /* A request of every partition leads to the ECU reaction: a deviating memory
  * protection of the QM partition endangers the ASIL partitions as well. */

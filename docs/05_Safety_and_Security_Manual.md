@@ -166,9 +166,13 @@ partitions in `SHM_STATE_UNINIT`.
   reported. The MAC does not show that a record is the newest one: an older record of the same
   ECU that is written back is accepted (threat T24).
 - What a start does that needs the copy and finds no authentic one is a configuration
-  (`nvFailClosed`). Off, as in the example: no history, so a fault of the data flash, or an
-  attacker who can rewrite it, releases a lock. On: that start is locked, so the same fault or
-  attacker locks the ECU until a workshop erase, and a new ECU needs the erase routine once.
+  (`nvFailClosed`). On, as in the example: that start is locked, with a cause of its own. A new
+  ECU, an ECU whose data flash was erased, replaced or reprogrammed, and an ECU after a software
+  update from a version without MAC therefore need the erase routine and a reset once, as a
+  step at the end of line or in the workshop. A fault of the data flash, one failed read or one
+  failed MAC verification at a cold start, or an attacker who destroys the block, locks the ECU
+  until that routine has run. Off: such a start has no history, so the same fault or attacker
+  releases a lock instead.
 - An HSM that cannot verify the MAC at a start has the effect of a lost copy at that start.
 - The erase routine relies on the access control of the Dcm. It does not check session, security
   level or authentication itself.
