@@ -154,8 +154,18 @@ void Stub_NvM_FailedReadCopies(bool copies);
 void Stub_NvM_ReadWithoutData(bool none);
 /** Jobs make no progress. */
 void Stub_NvM_Stall(bool stall);
+/** An accepted read request fills the buffer of the caller with
+ *  STUB_NVM_BUFFER_MARK: the NVRAM Manager uses it before the job ends. */
+#define STUB_NVM_BUFFER_MARK    (0xC3)
+void Stub_NvM_MarkBuffer(bool mark);
+/** A job makes no progress in the next @p runs runs of NvM_MainFunction()
+ *  in which there is one; then it goes on. Kept by Stub_Mcu_Reset(). */
+void Stub_NvM_StallFor(uint32_t runs);
 /** NvM_GetErrorStatus() returns E_NOT_OK. */
 void Stub_NvM_FailStatus(bool fail);
+/** NvM_GetErrorStatus() returns E_NOT_OK from call @p calls + 1 on, counted
+ *  from this call; 0: off. */
+void Stub_NvM_FailStatusAfter(uint32_t calls);
 /** A write job that a reset interrupts leaves the copy it was writing half
  *  new, which the NVRAM Manager finds damaged. */
 void Stub_NvM_TearOnReset(bool tear);

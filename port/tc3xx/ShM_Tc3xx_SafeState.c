@@ -400,17 +400,40 @@ static bool ShM_Tc3xx_SafeState_NvSign(ShM_Tc3xx_SafeStateNvRecordType *image)
         && (length == SHM_TC3XX_SAFESTATE_NV_MAC_LEN);
 }
 
+/* Waits for the read job of the block: at most nvReadPolls steps of the
+ * memory stack.
+ * @return the result of the job; NVM_REQ_PENDING if it has not ended */
+static NvM_RequestResultType ShM_Tc3xx_SafeState_NvPoll(void)
+{
+    NvM_RequestResultType result = ShM_Tc3xx_SafeState_NvResult();
+    uint32_t polls = 0U;
+
+    while ((result == NVM_REQ_PENDING) && (polls < ShM_Tc3xx_SafeStateConfig.nvReadPolls))
+    {
+        ShM_Tc3xx_Cbk_NvMainFunction();
+        result = ShM_Tc3xx_SafeState_NvResult();
+        polls++;
+    }
+
+    return result;
+}
+
 /* One attempt to read the copy and to have its MAC verified.
+ * @param  pending  in: the read job of the attempt before has not ended.
+ *                  This attempt waits for that job; it requests nothing and
+ *                  leaves the image to the NVRAM Manager. out: the read job
+ *                  has not ended in this attempt either.
  * @return true if @p out is the authentic record of the non-volatile memory;
  *         otherwise @p again tells whether the cause may be gone at the next
- *         request: the read request was not accepted, the read job ended
- *         with a failure, or the Csm returned an error. A job that is still
- *         pending and a NVRAM Manager that does not tell its state are not
- *         asked again: the image may be in use. A block that is reported
- *         as holding no data (invalidated, never written), and a record
- *         that was read and is damaged or not authentic, stay what they
- *         are. */
-static bool ShM_Tc3xx_SafeState_NvReadOnce(ShM_Tc3xx_SafeStateRecordType *out, bool *again)
+ *         attempt: the read request was not accepted, the read job ended
+ *         with a failure or has not ended, or the Csm returned an error. A
+ *         job that was found pending before the request, and a NVRAM Manager
+ *         that does not tell its state then, are not asked again. A block
+ *         that is reported as holding no data (invalidated, never written),
+ *         and a record that was read and is damaged or not authentic, stay
+ *         what they are. */
+static bool ShM_Tc3xx_SafeState_NvReadOnce(ShM_Tc3xx_SafeStateRecordType *out, bool *again,
+                                           bool *pending)
 {
     static const ShM_Tc3xx_SafeStateNvRecordType none =
     {
@@ -420,13 +443,20 @@ static bool ShM_Tc3xx_SafeState_NvReadOnce(ShM_Tc3xx_SafeStateRecordType *out, b
     const ShM_Tc3xx_SafeStateConfigType *cfg = &ShM_Tc3xx_SafeStateConfig;
     ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
     NvM_RequestResultType result = NVM_REQ_NOT_OK;
+    bool requested = *pending;
     bool authentic = false;
 
     *again = false;
     nv->noData = SHM_TC3XX_SAFESTATE_NV_NO_DATA;
     nv->stored = none.record;
 
-    if (ShM_Tc3xx_SafeState_NvResult() == NVM_REQ_PENDING)
+    if (requested)
+    {
+        /* The job of the attempt before is still the job of the block: a
+         * job in progress cannot be ended [SWS_NvM_00537], and a second
+         * request is not allowed while it runs. */
+    }
+    else if (ShM_Tc3xx_SafeState_NvResult() == NVM_REQ_PENDING)
     {
         /* Not the state after a reset: a job of the block is running, or
          * the NVRAM Manager does not answer. The image is left to that
@@ -437,38 +467,33 @@ static bool ShM_Tc3xx_SafeState_NvReadOnce(ShM_Tc3xx_SafeStateRecordType *out, b
     {
         nv->image = none;
         nv->state = SHM_SS_NV_IDLE;
+        requested = (NvM_ReadBlock(cfg->nvBlock, &nv->image) == E_OK);
+        *again = !requested;
+    }
 
-        if (NvM_ReadBlock(cfg->nvBlock, &nv->image) == E_OK)
+    *pending = false;
+
+    if (requested)
+    {
+        result = ShM_Tc3xx_SafeState_NvPoll();
+
+        if (result == NVM_REQ_PENDING)
         {
-            uint32_t polls = 0U;
-
-            result = ShM_Tc3xx_SafeState_NvResult();
-
-            while ((result == NVM_REQ_PENDING) && (polls < cfg->nvReadPolls))
-            {
-                ShM_Tc3xx_Cbk_NvMainFunction();
-                result = ShM_Tc3xx_SafeState_NvResult();
-                polls++;
-            }
-
-            if (result == NVM_REQ_PENDING)
-            {
-                /* The NVRAM Manager may still write into the image: the
-                 * monitor leaves it alone until the job has ended. */
-                nv->state = SHM_SS_NV_WAIT;
-            }
-            else if ((result != NVM_REQ_OK) && (result != NVM_REQ_NV_INVALIDATED))
-            {
-                *again = true;
-            }
-            else
-            {
-                /* read, and checked below; or the block holds no data */
-            }
+            /* The NVRAM Manager may still write into the image: it is left
+             * alone, by the next attempt and by the monitor, until the job
+             * has ended. */
+            nv->state = SHM_SS_NV_WAIT;
+            *again = true;
+            *pending = true;
         }
         else
         {
-            *again = true;
+            nv->state = SHM_SS_NV_IDLE;
+
+            if ((result != NVM_REQ_OK) && (result != NVM_REQ_NV_INVALIDATED))
+            {
+                *again = true;
+            }
         }
     }
 
@@ -505,26 +530,27 @@ static bool ShM_Tc3xx_SafeState_NvRead(ShM_Tc3xx_SafeStateRecordType *out)
     {
         ShM_Tc3xx_SafeStateNvType *nv = cfg->nv;
         uint32_t repeated = 0U;
+        bool pending = false;
         bool again;
 
         nv->cycles = 0U;
         nv->attempts = 0U;
 
-        authentic = ShM_Tc3xx_SafeState_NvReadOnce(out, &again);
+        authentic = ShM_Tc3xx_SafeState_NvReadOnce(out, &again, &pending);
 
         while (again && (repeated < cfg->nvReadRetries))
         {
             repeated++;
 
-            /* A memory stack or an HSM that is not ready yet gets time. No
-             * job of the block is pending here: a pending one is not
-             * repeated. */
+            /* A memory stack or an HSM that is not ready yet gets time. If
+             * the read job has not ended it is still pending here: the
+             * image is not touched, and the next attempt waits for it. */
             if (cfg->nvRetryWaitMs != 0U)
             {
                 ShM_Tc3xx_Cbk_NvRetryWait(cfg->nvRetryWaitMs);
             }
 
-            authentic = ShM_Tc3xx_SafeState_NvReadOnce(out, &again);
+            authentic = ShM_Tc3xx_SafeState_NvReadOnce(out, &again, &pending);
         }
 
         nv->retried = repeated;

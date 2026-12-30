@@ -179,7 +179,12 @@ partitions in `SHM_STATE_UNINIT`.
 - The read of the copy and the verification of its MAC are repeated within the start after a
   fault that may pass (`nvReadRetries`, two repetitions in the example, at most 7): a read
   request that is not accepted, a read job that fails, an error of the Csm. Nothing is repeated
-  after a read job that does not end, a damaged record or the answer "not authentic".
+  after a damaged record or the answer "not authentic".
+- A read job that has not ended within `nvReadPolls` steps is not requested again: the NVRAM
+  Manager cannot end a job in progress. The next attempt waits for the same job, so it has
+  (1 + `nvReadRetries`) × `nvReadPolls` steps and the waits in all. A memory stack that hangs
+  for longer still costs the copy of that start. The callout of the wait should run the memory
+  stack and must request nothing for the block.
 - Before each repetition the start-up waits (`nvRetryWaitMs`, 10 ms in the example, at most
   1000 ms). The wait is a callout of the integration; the one of the example polls a GPT timer
   and gives up after a limited number of passes if the timer does not count. A memory stack or

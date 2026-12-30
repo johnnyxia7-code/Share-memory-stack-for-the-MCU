@@ -525,6 +525,31 @@ static void test_read_retry_without_wait(void)
     CHECK_EQ(Stub_NvM_Rejected(), 3U);
     CHECK_EQ(Stub_NvM_MainCount(), 0U);
     CHECK_EQ(Stub_Gpt_Starts() + Stub_Gpt_Reads(), 0U);
+    Stub_NvM_ReadyAt(0U);
+
+    /* A read job that has not ended is waited for in the next attempt, with
+     * the steps of that attempt only: it ends with the last step of the
+     * third one. It is requested once. */
+    fresh();
+    nv_set(1U, why, 0U);
+    Stub_NvM_SetJobCycles(3U * FC_READ_POLLS);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_OK);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(Stub_NvM_MainCount(), 3U * FC_READ_POLLS);
+    CHECK(history_is(1U, why, 0U));
+    CHECK_EQ(nv_status(), NV_RETRIED);
+    CHECK_EQ(Stub_Gpt_Starts() + Stub_Gpt_Reads(), 0U);
+    /* one step more: the start has no authentic copy, the job is left pending */
+    fresh();
+    nv_set(1U, why, 0U);
+    Stub_NvM_SetJobCycles((3U * FC_READ_POLLS) + 1U);
+    CHECK_EQ(start(MCU_POWER_ON_RESET), SHM_E_FAULT);
+    CHECK_EQ(Stub_NvM_Requests(STUB_NVM_OP_READ), 1U);
+    CHECK_EQ(Stub_NvM_MainCount(), 3U * FC_READ_POLLS);
+    CHECK(history_is(FC_LIMIT, CAUSE_NV, 0U));
+    CHECK_EQ(nv_status(), NV_NO_DATA | NV_PENDING | NV_RETRIED);
+    CHECK_EQ(Stub_NvM_Violations(), 0U);
+    Stub_NvM_SetJobCycles(2U);
 }
 #elif defined(ALTCFG_NO_NV)
 static void test_fail_closed_no_block(void)
@@ -1203,7 +1228,7 @@ int main(void)
 #elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_BAD_WAIT)
     RUN("TC-65", "IR-043", test_retry_wait_out_of_range);
 #elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_WAIT)
-    RUN("TC-66", "IR-042 IR-043", test_read_retry_without_wait);
+    RUN("TC-66", "IR-042 IR-043 IR-044", test_read_retry_without_wait);
 #elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_NV)
     RUN("TC-60", "IR-040", test_fail_closed_no_block);
 #elif defined(ALTCFG_FAILCLOSED) && defined(ALTCFG_NO_LIMIT)

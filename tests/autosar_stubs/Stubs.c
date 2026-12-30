@@ -1377,9 +1377,13 @@ static uint32_t Stub_NvMRejected;
 static uint32_t Stub_NvMMainCount;
 static uint32_t Stub_NvMViolations;
 static bool Stub_NvMStall;
+static bool Stub_NvMMarkBuffer;
+static uint32_t Stub_NvMStallRuns;
 static bool Stub_NvMFailedReadCopies;
 static bool Stub_NvMReadWithoutData;
 static bool Stub_NvMFailStatus;
+static uint32_t Stub_NvMFailStatusAfter;
+static uint32_t Stub_NvMStatusCalls;
 static bool Stub_NvMTear;
 
 void Stub_NvM_SetBlock(const void *data)
@@ -1446,6 +1450,22 @@ void Stub_NvM_RejectRequests(Stub_NvM_OpType op, uint32_t count)
 void Stub_NvM_Stall(bool stall)
 {
     Stub_NvMStall = stall;
+}
+
+void Stub_NvM_FailStatusAfter(uint32_t calls)
+{
+    Stub_NvMFailStatusAfter = calls;
+    Stub_NvMStatusCalls = 0U;
+}
+
+void Stub_NvM_MarkBuffer(bool mark)
+{
+    Stub_NvMMarkBuffer = mark;
+}
+
+void Stub_NvM_StallFor(uint32_t runs)
+{
+    Stub_NvMStallRuns = runs;
 }
 
 void Stub_NvM_FailedReadCopies(bool copies)
@@ -1551,6 +1571,12 @@ Std_ReturnType NvM_ReadBlock(NvM_BlockIdType BlockId, void *NvM_DstPtr)
     if (accepted)
     {
         Stub_NvMDestination = (uint8_t *)NvM_DstPtr;
+
+        if (Stub_NvMMarkBuffer)
+        {
+            /* the buffer belongs to the NVRAM Manager from now on */
+            (void)memset(Stub_NvMDestination, STUB_NVM_BUFFER_MARK, STUB_NVM_BLOCK_LEN);
+        }
     }
 
     return accepted ? E_OK : E_NOT_OK;
@@ -1573,7 +1599,13 @@ Std_ReturnType NvM_GetErrorStatus(NvM_BlockIdType BlockId, NvM_RequestResultType
 {
     Std_ReturnType result = E_NOT_OK;
 
-    if ((BlockId == NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory) && (!Stub_NvMFailStatus))
+    Stub_NvMStatusCalls++;
+
+    if ((Stub_NvMFailStatusAfter != 0U) && (Stub_NvMStatusCalls > Stub_NvMFailStatusAfter))
+    {
+        /* the NVRAM Manager has stopped telling its state */
+    }
+    else if ((BlockId == NvMConf_NvMBlockDescriptor_ShM_SafeStateHistory) && (!Stub_NvMFailStatus))
     {
         *RequestResultPtr = Stub_NvMResult;
         result = E_OK;
@@ -1653,7 +1685,12 @@ void NvM_MainFunction(void)
 {
     Stub_NvMMainCount++;
 
-    if ((Stub_NvMJob != STUB_NVM_OP_NONE) && (!Stub_NvMStall))
+    if ((Stub_NvMJob != STUB_NVM_OP_NONE) && (Stub_NvMStallRuns > 0U))
+    {
+        /* the job does not get on yet */
+        Stub_NvMStallRuns--;
+    }
+    else if ((Stub_NvMJob != STUB_NVM_OP_NONE) && (!Stub_NvMStall))
     {
         if (Stub_NvMRemaining > 0U)
         {
@@ -1971,9 +2008,13 @@ void Stub_Reset(void)
     Stub_NvMJobCycles = 2U;
     Stub_NvMTear = false;
     Stub_NvMStall = false;
+    Stub_NvMStallRuns = 0U;
+    Stub_NvMMarkBuffer = false;
     Stub_NvMFailedReadCopies = false;
     Stub_NvMReadWithoutData = false;
     Stub_NvMFailStatus = false;
+    Stub_NvMFailStatusAfter = 0U;
+    Stub_NvMStatusCalls = 0U;
     (void)memset(Stub_NvMFailCount, 0, sizeof(Stub_NvMFailCount));
     (void)memset(Stub_NvMRejectCount, 0, sizeof(Stub_NvMRejectCount));
     Stub_Mcu_Reset(MCU_POWER_ON_RESET);

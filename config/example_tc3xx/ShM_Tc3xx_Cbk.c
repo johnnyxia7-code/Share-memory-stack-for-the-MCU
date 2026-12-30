@@ -76,8 +76,9 @@ void ShM_Tc3xx_Cbk_NvMainFunction(void)
 /* The wait before the read of the history is repeated: a one-shot timer of
  * the GPT driver, polled, because no interrupt and no OS runs yet. The
  * channel is used by nothing else and has no notification; Gpt_Init() was
- * called. The memory stack is run meanwhile: no job of the block is pending,
- * and an NVRAM Manager that was busy gets its steps. The products cannot
+ * called. The memory stack is run meanwhile: an NVRAM Manager that was busy
+ * gets its steps, and a read job of the block that has not ended gets on.
+ * Nothing is requested for the block here. The products cannot
  * overflow: the ECU reaction passes at most
  * SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT milliseconds. */
 void ShM_Tc3xx_Cbk_NvRetryWait(uint32_t milliseconds)
