@@ -1,0 +1,1240 @@
+{
+ "item": {
+  "project": "ShM - Shared Memory Manager for multi-core automotive MCUs",
+  "name": "ShM stack, AURIX TC3xx port, freshness value manager, PduR adapter",
+  "doc_id": "SHM-TCC-001",
+  "revision": "1.10",
+  "asil": "ASIL D (target of the design, not a compliance claim)",
+  "environment": "host PC (x86-64 Linux): GCC 13 and Clang 18, release, ASan + UBSan and -m32 builds; no target hardware",
+  "tool": "CTest with the harness tests/test_util.h; GitHub Actions workflow .github/workflows/ci.yml",
+  "pass_rule": "A test case passes if every check of its function passes: the harness prints PASS for the test case and the test program ends with exit code 0. Expected values are exact (return codes, states, counters, tick counts); no tolerance is applied.",
+  "automation_date": "2026-12-25",
+  "not_covered": "No test on target hardware (TC3xx) or with the real OS, crypto stack, HSM, Fee and PduR; no resource usage test (WCET, stack); no back-to-back test; MC/DC not measured; no penetration or fuzz test. See docs/06_Verification_Report.md, chapter 6.",
+  "history": [
+   {
+    "revision": "1.0",
+    "date": "2026-12-23",
+    "change": "First issue: TC-01 to TC-37, including the regression tests for the findings of the code review of 2026-12-23 (timeout after tick wrap, queue ring wrap, queue endpoint after a terminated service, private objects in the configuration and isolation checks, trip counter with one lost record, one epoch per initialisation, transmit confirmations).",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.1",
+    "date": "2026-12-24",
+    "change": "TC-38 to TC-40 added for the read-back of the memory protection registers of the core (IR-019 to IR-021); TC-35 extended by a trusted partition and by the register check without read isolation. Added after the review of revision 1.0; not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.2",
+    "date": "2026-12-24",
+    "change": "TC-41 to TC-45 added for the safe state reaction, the MPU trap test and the ProtectionHook handler (SSR-019, IR-022 to IR-025); TC-05, TC-21, TC-27, TC-35, TC-36, TC-39 and TC-40 updated for the configured reaction. Added after the review of revision 1.0; not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.3",
+    "date": "2026-12-25",
+    "change": "TC-46 to TC-49 added for the ECU reaction (SMU software alarm, fault signalling protocol, watchdog reset, alive indications); TC-35 and TC-36 extended with other configurations of the ECU reaction. The sanitizer build now instruments the stack, the port and the adapters as well; before, only the test programs were instrumented.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.4",
+    "date": "2026-12-25",
+    "change": "TC-50 to TC-52 added for the history of the ECU reaction over a reset and the limit of the reset loop; TC-35 and TC-36 extended with a configuration without limit and without healing and with a start-up that fails.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.5",
+    "date": "2026-12-25",
+    "change": "TC-53 to TC-55 added for the copy of the history in non-volatile memory and for the diagnostic routine that erases it (IR-035 to IR-038); TC-50 and TC-52 updated: a lock now outlasts a loss of the supply, a lost RAM history counts on top of the copy; TC-35 and TC-36 extended by the configuration without NvM block and by one without time for the jobs. Added after the review of revision 1.0; not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.6",
+    "date": "2026-12-25",
+    "change": "TC-56 to TC-60 added for the MAC of the copy of the history, the redundant NvM block and the fail-closed option (IR-039 to IR-041); TC-53 to TC-55 run against the model of a redundant block and with signed records; TC-54 updated: an interrupted write now leaves the previous record. Added after the review of revision 1.0; not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.7",
+    "date": "2026-12-25",
+    "change": "The example configuration fails closed (nvFailClosed): TC-24 to TC-57 start from an ECU with a signed history record without reaction; TC-52 to TC-54, TC-56 and TC-57 give the expected result for a start without authentic copy for both settings and are run twice (test_tc3xx, test_tc3xx_failopen); TC-61 added for the first start of an ECU and the end-of-line step. Not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.8",
+    "date": "2026-12-25",
+    "change": "Repetition of the read of the history copy at the start (IR-042): TC-62 and TC-63 added; TC-54, TC-56 and TC-57 let the fault last through all attempts of the start and expect the status RETRIED; TC-58 runs without repetition and TC-59 with the maximum of 7; the model of the NVRAM Manager can report a successful read without data. Not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.9",
+    "date": "2026-12-25",
+    "change": "Wait before the read of the history copy is repeated (IR-043): TC-64 to TC-66 added; TC-58 configures a wait that is never used, TC-59 the longest wait; model of a GPT channel added, and the Csm and NVRAM Manager models can be not ready until a time was waited. Not reviewed.",
+    "status": "Draft, not independently reviewed"
+   },
+   {
+    "revision": "1.10",
+    "date": "2026-12-30",
+    "change": "A read job of the history copy that has not ended is waited for in the next attempt (IR-044): TC-67 added; TC-54, TC-62 and TC-64 changed for a stalled read job (all attempts wait for it), TC-66 extended. The NVRAM Manager model can hold a job for a number of runs, mark the buffer of a read request and stop telling its state. Not reviewed.",
+    "status": "Draft, not independently reviewed"
+   }
+  ],
+  "references": [
+   [
+    "docs/01_Requirements.md",
+    "requirements FR, SSR, CSR, IR with their verification column"
+   ],
+   [
+    "docs/06_Verification_Report.md",
+    "test results, fault injection overview, coverage, static analysis, open work"
+   ],
+   [
+    "tests/test_catalog.json",
+    "source of the design information in this workbook"
+   ],
+   [
+    "tests/*.c, RUN(id, requirements, function)",
+    "source of identifier, function and traced requirements"
+   ],
+   [
+    "tools/test_catalog.py, tools/trace.py",
+    "consistency gates run in CI"
+   ],
+   [
+    "ISO 26262-6:2018, clauses 9 and 10, tables 7, 8, 10, 11",
+    "methods for software unit and integration verification"
+   ],
+   [
+    "ISO/SAE 21434:2021, clause 10.4.2",
+    "verification of cybersecurity requirements"
+   ]
+  ]
+ },
+ "test_cases": [
+  {
+   "id": "TC-01",
+   "title": "CRC-32 check values and error detection",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Crc",
+   "methods": [
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "none (pure function)",
+   "inputs": "check string '123456789'; blocks of 0 to 300 bytes; a 300 byte block calculated in two calls",
+   "expected": "0x1697D06A for the check string; the table driven result equals a bit-wise reference implementation for every length; the calculation in two calls equals the one-shot result",
+   "priority": "Must-run",
+   "rationale": "integrity mechanism SM-03 of every message"
+  },
+  {
+   "id": "TC-02",
+   "title": "Hamming distance of result, module state and channel state codes",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Types.h code tables",
+   "methods": [
+    "requirements-based"
+   ],
+   "precondition": "none (constants)",
+   "inputs": "the 15 result codes, 3 module state codes and 4 channel state codes, every pair",
+   "expected": "every pair differs in at least 12 bits; every code has at least 8 bits set and at least 8 bits cleared",
+   "priority": "Must-run",
+   "rationale": "a bit flip must not turn one valid code into another (SM-12)"
+  },
+  {
+   "id": "TC-03",
+   "title": "AES-128 CMAC of the simulation port against RFC 4493",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "AES-128 CMAC of the simulation port (ShM_Cmac)",
+   "methods": [
+    "requirements-based"
+   ],
+   "precondition": "RFC 4493 key loaded",
+   "inputs": "RFC 4493 key; messages of 0, 16 and 40 bytes, the last one in two updates of 20 bytes",
+   "expected": "the three tags equal the values of RFC 4493",
+   "priority": "Must-run",
+   "rationale": "reference for the authentication tests on the host"
+  },
+  {
+   "id": "TC-04",
+   "title": "Life cycle: initialisation, de-initialisation, privilege, epoch",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "module not initialised",
+   "inputs": "services before ShM_Init; ShM_Init / ShM_DeInit from an unprivileged caller; first init with the start epoch of the port (1); write, then privileged ShM_DeInit; caller with unknown partition id 9; init after de-init with epoch 0, 2^24 and 2^24-1",
+   "expected": "SHM_E_UNINIT before init with output length 0 and no event; unprivileged ShM_Init returns SHM_E_ACCESS with event ACCESS_VIOLATION, unprivileged ShM_DeInit returns SHM_E_ACCESS, state unchanged; after init every partition is in RUN, every writer area holds its two guard words, index 0 and zeros otherwise, 13 MPU grants; after ShM_DeInit state UNINIT and every writer area zero; unknown caller gets SHM_STATE_FAULT; epoch 0 and 2^24 give SHM_E_FAULT, state FAULT and event INTERNAL_FAULT (no start); epoch 2^24-1 starts",
+   "priority": "Must-run",
+   "rationale": "entry condition of every other service; fail closed start-up"
+  },
+  {
+   "id": "TC-05",
+   "title": "Validation of the configuration and configuration signature",
+   "status": "Released",
+   "level": "SW component",
+   "object": "ShM_CfgChk",
+   "methods": [
+    "requirements-based",
+    "boundary values",
+    "equivalence classes",
+    "fault injection"
+   ],
+   "precondition": "mutable copy of the example configuration",
+   "inputs": "each rule violated once: counts, ids, kinds, lengths, readers, depth (0, 3, > max, not a power of two), retries, area base / size / alignment / wrap, overlapping areas (4 combinations), shared contexts, private object inside / at the first and last byte of / directly beside a shared area, reaction code of a partition that is none of the two defined ones (0, 0x97); 9 parameters changed one at a time for the signature (timeoutTicks, maxDeltaCounter, keyId, sec, writer, reader context, module state object, reaction of a partition, reader area base)",
+   "expected": "SHM_E_CONFIG for every violated rule, SHM_E_OK for the valid neighbours (depth 1 and 2, object adjacent to an area); each of the 9 changed parameters changes the signature",
+   "priority": "Must-run",
+   "rationale": "systematic configuration faults must not reach run time (SM-08, SM-09)"
+  },
+  {
+   "id": "TC-06",
+   "title": "State channel: write and read, last value semantics",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "read before the first write; payload lengths 1 to 32 written (40 writes), every third one read back (lengths 2 to 31), maximum length read into a buffer of exactly that size; several writes without read; two readers; read without new data",
+   "expected": "NO_NEW_DATA before the first write; each reader gets the newest value once with the written length; older values are overwritten",
+   "priority": "Must-run",
+   "rationale": "basic function FR-001"
+  },
+  {
+   "id": "TC-07",
+   "title": "Access control per channel and role",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "7 selected forbidden calls; caller with partition id 3 (= number of partitions) and SHM_PARTITION_INVALID calling ShM_Write, ShM_Read and ShM_MainFunction; then the complete matrix: every partition calls ShM_Write, ShM_Read and ShM_GetChannelState on every channel",
+   "expected": "exactly the configured writer writes and exactly the configured readers read and get the message; every other call returns SHM_E_ACCESS with output length 0 and raises one ACCESS_VIOLATION naming the channel (SHM_CHANNEL_NONE for the main function of an unknown caller); the number of events equals the number of refused calls; the rejected writers published nothing",
+   "priority": "Must-run",
+   "rationale": "freedom from interference and access control SC-01"
+  },
+  {
+   "id": "TC-08",
+   "title": "Parameter checks of the API",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "interface",
+    "boundary values",
+    "error guessing"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "null pointers (data, buffer, length, channel state); channel id = number of channels (Write, Read, GetChannelState) and 0xFFFF (Write); length 0, maxLen + 1 and 0xFFFFFFFF; buffer size maxLen - 1",
+   "expected": "SHM_E_PARAM for every call; no event raised",
+   "priority": "Must-run",
+   "rationale": "robust interface for callers of lower integrity"
+  },
+  {
+   "id": "TC-09",
+   "title": "Single bit faults in a published slot",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; a new message published before every flip",
+   "inputs": "each of the 640 bits of the slot flipped, one at a time",
+   "expected": "481 faults rejected (any return other than SHM_E_OK, output length 0); 159 faults in bits outside the message (31 lock bits, MAC field) deliver the unchanged data; altered data is never delivered; rejected reads leave an erased or untouched buffer and nothing behind the message length; at least one INTEGRITY event; a corrupted payload gives SHM_E_INTEGRITY and channel state ERROR, the next message recovers",
+   "priority": "Must-run",
+   "rationale": "corruption with Hamming distance 6 (SSR-002), fail silent output"
+  },
+  {
+   "id": "TC-10",
+   "title": "Manipulated header fields: data id of another channel, layout, length",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "data id of another channel, wrong layout version and length 0, each with recomputed CRC; reserved word set, length maxLen + 1 and 0xFFFFFFFF without CRC repair",
+   "expected": "SHM_E_INTEGRITY and one INTEGRITY event per case (6, no other event); for the oversized lengths no access beyond the message length in the private buffer (canaries)",
+   "priority": "Must-run",
+   "rationale": "masquerade, incorrect addressing, crafted length (SSR-003, CSR-005)"
+  },
+  {
+   "id": "TC-11",
+   "title": "State channel: published index and sequence lock manipulated",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "index 2, 0xFFFFFFFF and the other slot; sequence lock left odd",
+   "expected": "SHM_E_PROTOCOL with event PROTOCOL and channel state ERROR for an invalid index; SHM_E_SEQUENCE with event REPLAY for the other slot; SHM_E_BUSY with the buffer untouched while the lock is odd, SHM_E_OK when it is even again; the owner repairs the index in its main function (CTRL_SCRUB)",
+   "priority": "Must-run",
+   "rationale": "an untrusted or faulty writer must not block or mislead a reader"
+  },
+  {
+   "id": "TC-12",
+   "title": "State channel: writer publishes while the reader copies",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; port hook that runs a writer inside the copy of the reader",
+   "inputs": "writer publishes once and twice during the copy of the first attempt, and twice during the copy of every attempt",
+   "expected": "the reader delivers a consistent, newest value after a retry or SHM_E_BUSY with an erased buffer; never a mix of two values; never an unpublished value",
+   "priority": "Must-run",
+   "rationale": "lock free consistency (SM-02), regression of the stale index race"
+  },
+  {
+   "id": "TC-13",
+   "title": "Replay, counter gaps and epochs",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "recorded area written back in the same epoch (older counter) and after a re-initialisation with a higher epoch; gap of maxDeltaCounter and maxDeltaCounter + 1; counter of a future epoch with recomputed CRC; first reception after start-up with counter 9",
+   "expected": "replays and old epochs rejected with SHM_E_SEQUENCE and event REPLAY; gap within tolerance accepted; larger gap rejected once and re-synchronised",
+   "priority": "Must-run",
+   "rationale": "repetition, loss, resequencing (SSR-004) and replay (CSR-004)"
+  },
+  {
+   "id": "TC-14",
+   "title": "Reception timeout",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "boundary values",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init with the tick close to its wrap (0xFFFFFFE0); timeout 50 ticks",
+   "inputs": "age of exactly 50 and of 51 ticks; second reader supervised by ShM_MainFunction only; valid, corrupted and no reception; tick advanced by 2^32 - 50 during a timeout",
+   "expected": "no timeout at 50 ticks, SHM_E_TIMEOUT at 51, one TIMEOUT event per transition; the timeout lasts until the next accepted message, also after a wrap of the tick and after a rejected message; a corrupted value does not refresh it",
+   "priority": "Must-run",
+   "rationale": "delay, loss and blocked channel (SM-07) within the fault tolerant time"
+  },
+  {
+   "id": "TC-15",
+   "title": "Authenticated channel: forged and modified messages, key binding",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; channel with SHM_SEC_MAC",
+   "inputs": "payload changed with repaired CRC; counter forged with repaired CRC; each of the 128 tag bits flipped; tag made with the key of another channel; MAC generation requested by the reader and by a third partition; genuine message on the authenticated queue",
+   "expected": "SHM_E_AUTH with event AUTH_FAIL (130 events for payload, counter and tag bits), output length 0, buffer erased, channel state ERROR; SHM_E_CRYPTO for MAC generation by a partition that is not the writer; a genuine message on the authenticated queue is delivered",
+   "priority": "Must-run",
+   "rationale": "integrity and authenticity against an attacker with write access (CSR-003)"
+  },
+  {
+   "id": "TC-16",
+   "title": "Crypto service fails",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; channel with SHM_SEC_MAC",
+   "inputs": "MAC generation fails in ShM_Write; MAC verification service fails in ShM_Read",
+   "expected": "SHM_E_CRYPTO; nothing published (readers get SHM_E_NO_NEW_DATA) and nothing delivered (buffer erased); one CRYPTO event per failure (3); ShM_Write succeeds when the service works again; a CRC channel is not affected by the failing service",
+   "priority": "Must-run",
+   "rationale": "fail silent behaviour when the HSM is not available"
+  },
+  {
+   "id": "TC-17",
+   "title": "Queue channel: first-in first-out, full, empty, wrap",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "fill to the depth and one more; drain; alternate write and read over several ring cycles; different lengths; both endpoints placed 3 messages before the wrap of the 32-bit ring position",
+   "expected": "messages delivered once, in order, with their length; SHM_E_FULL without overwriting; SHM_E_NO_NEW_DATA when empty; order and content kept across the wrap; no event",
+   "priority": "Must-run",
+   "rationale": "basic function FR-002"
+  },
+  {
+   "id": "TC-18",
+   "title": "Queue channel: message corrupted, lost, duplicated, forged",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "payload bit of one queued message flipped; slot of a message overwritten with a copy of the following message (message lost); slot overwritten with the preceding message (replay); length 4000 in a slot; payload of a message on the authenticated queue changed with recomputed CRC",
+   "expected": "exactly one error per affected slot (INTEGRITY, SEQUENCE or AUTH); the following genuine messages are delivered in order",
+   "priority": "Must-run",
+   "rationale": "error does not stop or reorder the stream"
+  },
+  {
+   "id": "TC-19",
+   "title": "Queue channel: head and tail manipulated by the peer",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "head = depth + 1, 0xFFFFFFFF, 3 (two messages never written) and 100; tail = 1 (ahead of head), 0x80000000, 2^32 - depth (pretends full) and 64 further values",
+   "expected": "SHM_E_PROTOCOL with event PROTOCOL for an implausible head or tail, SHM_E_FULL for a tail one ring behind; slots the head claims but that were never written are rejected with SHM_E_INTEGRITY; no guard word damaged for any tail value; the owner republishes its position in its main function (CTRL_SCRUB)",
+   "priority": "Must-run",
+   "rationale": "untrusted peer index must never be used as an address or block the caller (CSR-005, CSR-007)"
+  },
+  {
+   "id": "TC-20",
+   "title": "Faults in private contexts and module state",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "bit flip in value or inverse copy of every member of writer context, reader context, module state and signature; consistent but invalid state code, index and signature; message numbers of the epoch exhausted (2^40 - 1 and one before); queue endpoint: message number and ring position one step apart (writer: found by the service and by the main function; reader: found by the service) and more than one step apart",
+   "expected": "latched FAULT for the affected partition only, no data delivered or published, left only by a privileged ShM_Init; a difference of exactly one step is completed without loss or repetition of a message and reported as CTRL_SCRUB",
+   "priority": "Must-run",
+   "rationale": "corruption of private RAM (SM-12, SM-14) and a service terminated between two updates (SSR-018)"
+  },
+  {
+   "id": "TC-21",
+   "title": "Guard words and memory protection supervision",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port",
+   "methods": [
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event",
+   "inputs": "every guard word of every writer and reader area destroyed, one at a time (different bit each); each of the 13 MPU grants of the example changed, with a new start of the stack before each; grants cannot be applied at ShM_Init",
+   "expected": "exactly one event GUARD naming the channel per destroyed guard word and no other event; exactly one event MEMPROT per changed grant, raised by the main function of the partition concerned; that partition is in FAULT with one event INTERNAL_FAULT if it is configured to become silent (SAFETY, CTRL), and stays in RUN without further event if it is configured to report (COM); the other two partitions stay in RUN; if the grants cannot be applied ShM_Init returns SHM_E_FAULT with one MEMPROT event per channel and every partition is in FAULT",
+   "priority": "Must-run",
+   "rationale": "detection of lost isolation and the configured reaction of the partition concerned (SM-01, SM-10, SM-15)"
+  },
+  {
+   "id": "TC-22",
+   "title": "Start-up with an invalid link-time configuration",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack linked with a configuration that violates a rule",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "module not initialised; shared memory filled with a pattern",
+   "inputs": "configuration whose area is one word too small; ShM_Init, then ShM_Write, ShM_Read, ShM_MainFunction and ShM_DeInit",
+   "expected": "ShM_Init and ShM_DeInit return SHM_E_CONFIG; the module stays UNINIT and the services return SHM_E_UNINIT; every word of the area keeps its pattern",
+   "priority": "Must-run",
+   "rationale": "fail closed with a wrong configuration (SSR-010, SSR-014)"
+  },
+  {
+   "id": "TC-23",
+   "title": "Concurrency stress with threads as partitions",
+   "status": "Released",
+   "level": "SW integration",
+   "object": "stack (src/) with the simulation port, 7 POSIX threads",
+   "methods": [
+    "requirements-based",
+    "interface"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; one thread per endpoint",
+   "inputs": "400 000 state writes read by two readers; 200 000 queue messages; 20 000 authenticated queue messages; self-checking payloads",
+   "expected": "every delivered payload is consistent; queue messages complete and in order; state values strictly increase and both readers see the last value; no event raised (no sanitizer finding in the sanitizer build)",
+   "priority": "Must-run",
+   "rationale": "lock free protocol under real preemption; found the stale index race"
+  },
+  {
+   "id": "TC-24",
+   "title": "TC3xx port: caller identity and trusted context",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "GetApplicationID returns each configured, an unknown and the invalid application; PSW.IO = user-0, user-1, supervisor and the reserved value",
+   "expected": "partition of the OS-Application or SHM_PARTITION_INVALID; trusted only in supervisor mode",
+   "priority": "Must-run",
+   "rationale": "identity is the base of the access control (IR-001, IR-002)"
+  },
+  {
+   "id": "TC-25",
+   "title": "TC3xx port: tick and ordered memory access",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, ShM_Tc3xx_Hw.h (host variant)",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK; simulated STM register",
+   "inputs": "tick register 0x12345678 and 0xFFFFFFFF; one atomic store and one atomic load; write and read of the vehicle state with the register at 0xFFFFFFF0, then advanced by timeoutTicks and timeoutTicks + 1 across the wrap",
+   "expected": "tick equals the register; the store writes and the load returns the value, one DSYNC each; no timeout at timeoutTicks, SHM_E_TIMEOUT with event TIMEOUT one tick later, across the wrap of the timer; timeoutTicks of the vehicle state = 46 (30 ms)",
+   "priority": "Must-run",
+   "rationale": "time base of the timeout and publication order of the protocol"
+  },
+  {
+   "id": "TC-26",
+   "title": "TC3xx port: MAC generation and verification through Csm",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded for the 4 Csm jobs (per key, partition and direction); both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "matching job; no job for the key, the partition or the direction; each of the 3 streaming calls fails; job busy; tag length wrong; service returns E_OK with result 'not ok'",
+   "expected": "tag generated and verified with the configured job only (tag equals the AES-128 CMAC over header and data, verification with 128 bit); SHM_E_AUTH for a changed tag, data, header length or key; SHM_E_CRYPTO without a job, for a failing or busy service call and for a truncated tag; the crypto service is not called without a job; the call after a failure succeeds; through the stack SHM_E_CRYPTO with event CRYPTO and nothing published, SHM_E_AUTH with event AUTH_FAIL for different keys",
+   "priority": "Must-run",
+   "rationale": "binding of keys to partitions and directions (IR-005)"
+  },
+  {
+   "id": "TC-27",
+   "title": "TC3xx port: area addresses, protection registers, access rights of tasks",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "all areas in each of the 7 allowed segments; one area in each of 11 other segments (cached view, core local view, flash, peripherals); a protection register deviating at start-up and changed at run time; ShM_Port_MemProtApply / Verify with unknown partition, invalid access value, 0 words, null and unaligned address, wrong role, range one word too long; one task or ISR of the caller with more and one task with fewer rights than its role",
+   "expected": "SHM_E_OK for the correct set-up and no event from the cyclic supervision; SHM_E_FAULT from the start-up and from the port functions for every deviation (event MEMPROT with the channel and every partition in FAULT for a wrong segment); event MEMPROT with the channel from the main function of the caller for deviating rights or a changed register; the caller then is in FAULT (SAFETY, CTRL) or stays in RUN (COM) as configured",
+   "priority": "Must-run",
+   "rationale": "the stack must find a wrong OS or linker configuration (IR-006, IR-007)"
+  },
+  {
+   "id": "TC-28",
+   "title": "TC3xx port: complete isolation matrix",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Tc3xx_CheckIsolation",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "correct tables (126 access checks: 18 objects x 7 tasks and ISRs); a third partition can read or write an area; the writer of a queue can write the area of the reader; another partition can write a reader context, a writer context or a module state; the owner cannot write its own context; foreign read access to a private object; one task of a partition with write access to everything; an area in the cached segment; a protection register changed",
+   "expected": "SHM_E_OK for the correct tables and for foreign read access to a private object; SHM_E_FAULT with event MEMPROT naming the channel (no channel for a module state and for the register) for every other case",
+   "priority": "Must-run",
+   "rationale": "isolation of shared areas and of the private data the safety mechanisms rely on (IR-008)"
+  },
+  {
+   "id": "TC-29",
+   "title": "TC3xx port: event latch and forwarding",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, example callout",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "ACCESS_VIOLATION twice, INTEGRITY and GUARD from COM; counter preset to its maximum; event id out of range; event from a caller that is no partition; INTERNAL_FAULT from supervisor mode; all 12 event types from CTRL; dispatch from COM, CTRL, the non-partition caller and the trusted basic software task",
+   "expected": "reporting calls no diagnostic module; one pending entry per event type with its channel and a saturating counter; an event is taken once; dispatch forwards the events of the caller to Dem and IdsM as mapped (12 events: 11 to Dem, 10 to IdsM) with event, partition and channel as context data, once; an event of a caller that is no partition is dropped; events of privileged callers are forwarded by the trusted task only",
+   "priority": "Must-run",
+   "rationale": "no diagnostic call from a safety function (IR-009)"
+  },
+  {
+   "id": "TC-30",
+   "title": "Freshness value manager: trip counter at start-up",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_FvM.c with the Fee stub",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; Fee records set per case",
+   "inputs": "both records valid (either order, 6 starts); one record reported invalid or inconsistent by Fee, with a changed counter, wrong CRC, magic, inverse or range, or unreadable - also when it is the newer one; write interrupted, corrupted, lost; read back fails; trip counter taken twice",
+   "expected": "two valid records: highest + 1 stored and read back; one valid record: + 2; never a value that was used before; an interrupted, corrupted or lost write or a failed read back gives E_NOT_OK, status MEM_ERROR and no epoch, the next start continues above every used value; the trip counter is handed out once per ShM_FvM_Init (status USED, then no epoch)",
+   "priority": "Must-run",
+   "rationale": "replay protection across power cycles depends on a strictly increasing epoch (IR-010, IR-011)"
+  },
+  {
+   "id": "TC-31",
+   "title": "Freshness value manager: failures and provisioning",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_FvM.c with the Fee stub",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset",
+   "inputs": "no valid record; Fee rejects a read or a write request; read job fails or is cancelled; job never ends and job that ends exactly at the cycle limit; counter at its maximum with two and with one record; RAM copy of counter or status corrupted; provisioning without records, with existing records and with failing read or write jobs",
+   "expected": "status NOT_PROVISIONED, MEM_ERROR or EXHAUSTED; no epoch; a pending job is cancelled after the cycle limit; provisioning writes both records once and refuses to lower an existing counter",
+   "priority": "Must-run",
+   "rationale": "fail closed without a trustworthy trip counter (IR-012 to IR-014)"
+  },
+  {
+   "id": "TC-32",
+   "title": "PduR adapter: transmit and confirmation",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_PduR.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "valid PDU; unknown id; null pointers; wrong length; caller is not the writer; crypto failure; queue full; several PDUs between two main function calls; confirmed and unconfirmed PDU on the same queue",
+   "expected": "E_OK and one confirmation per accepted PDU from the next main function, none for a refused or unconfirmed PDU; E_NOT_OK otherwise",
+   "priority": "Must-run",
+   "rationale": "contract with the PduR (IR-015, IR-017)"
+  },
+  {
+   "id": "TC-33",
+   "title": "PduR adapter: reception and indication",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_PduR.c",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "new value on a state channel; several queue messages; no new data; corrupted message; more messages than the limit per cycle",
+   "expected": "one indication per accepted message, in order, with the received length; nothing indicated for rejected data; bounded number of indications per call",
+   "priority": "Must-run",
+   "rationale": "contract with the PduR (IR-016)"
+  },
+  {
+   "id": "TC-34",
+   "title": "Port, freshness value manager and stack: restart, replay, events",
+   "status": "Released",
+   "level": "SW integration",
+   "object": "port, ShM_FvM and ShM_PduR with the stack, against stubs of Os, Csm, Fee, PduR, Dem, IdsM and simulated registers",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables grant every area and private object as configured; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line (provisioned); ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "one authenticated torque request from CTRL to SAFETY and one run of every example task; recording of the torque request area written back after a restart and directly after a further start; second ShM_Init without a new trip counter; start at which Fee rejects the write of the trip counter; REPLAY event of SAFETY and ACCESS_VIOLATION event of CTRL",
+   "expected": "message counter in the area = trip counter and message number; replayed message rejected with SHM_E_SEQUENCE, its event reaches IdsM (Replay) and Dem (Communication); without a usable trip counter ShM_Init / the start-up return SHM_E_FAULT and the services of SAFETY and CTRL return SHM_E_FAULT, all three partitions are in FAULT; the events of SAFETY and CTRL reach Dem and IdsM through their background tasks; no event and no diagnostic call in fault free operation",
+   "priority": "Must-run",
+   "rationale": "end-to-end argument of the integration (IR-018)"
+  },
+  {
+   "id": "TC-35",
+   "title": "TC3xx port with an alternative port configuration",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, second configuration",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables as configured; ShM not initialised; port configuration without read isolation, without register checks, without Csm jobs, with one task for SAFETY and one task plus the probe task for CTRL, COM served by an ISR; no event asks for the safe state; SAFETY trusted and without trap test, CTRL with a trap test that only writes, COM with a trap test without target; different ProtectionHook reactions per partition only, CTRL without latch; CTRL configured as confined by the MPU (userMode), SAFETY and COM as trusted; memory protection registers programmed as configured",
+   "inputs": "isolation check with foreign read access to an area and to a private object; foreign write access to the area; rights of the ISR-only partition correct and too wide; MAC generation and verification without any job; event of the partition without latch; ShM_Init without ShM_FvM_Init; register check called by the trusted partition, also with the memory protection switched off; register check called by CTRL with correct registers, with read access to an area without relation, with write access to it; trap test of CTRL with correct registers, with a readable target, with a writable target; trap test and probe function called by SAFETY; register check of COM with the memory protection switched off; trap test of COM; memory protection errors of a task of SAFETY, of CTRL, of the ISR of COM and of a task in no task list, and a timing error; ECU reaction configured with SAFETY leading to the reaction without checkpoint, CTRL stored only with checkpoint, COM neither, software alarm 15, no command of the fault signalling protocol, no reset: state before the monitor is armed; request of CTRL in user mode and its alive service; request for COM in supervisor mode; request without partition in user mode; alive service of SAFETY and COM; request of SAFETY and 20 cycles of the monitor; cycle counter of the monitor at its maximum; alarm command refused afterwards; history with resetLimit = NO_LIMIT and healCycles = NO_HEALING: 5 further starts after a watchdog reset, each ended by a request of SAFETY; a start followed by cycles without request with the cycle counter set to its maximum minus 1; history with count at its maximum, start, reaction; history with count at its maximum and a stored request of SAFETY, start; history with count 2 and stored requests of CTRL and COM (stored only), start; the same with stored requests of SAFETY and CTRL, start, ShM_Tc3xx_SafeState_TakeHistory; without NvM block: one cycle of the monitor and status of the copy, start after a power-on reset, ShM_Tc3xx_Diag_EraseHistory_Start with DCM_INITIAL and a history with count 2",
+   "expected": "read access is no finding without read isolation, write access gives SHM_E_FAULT with event MEMPROT naming the channel; the rights of the ISR are verified (SHM_E_FAULT if too wide); without a job SHM_E_CRYPTO and no call of the crypto service; the event of the partition without latch is dropped (no Dem or IdsM call); without trip counter no epoch and ShM_Init returns SHM_E_FAULT; for the trusted partition SHM_E_ACCESS and no register comparison in ShM_Port_MemProtVerify; for CTRL SHM_E_OK with correct registers and with the foreign read access, SHM_E_FAULT with the foreign write access, after which CTRL is in FAULT as ShM is configured and no safe state is requested; the trap test of CTRL passes with exactly one trap, also with the readable target, and fails with the writable target (target overwritten, pass counter unchanged); SHM_E_ACCESS and no access for SAFETY; COM reports MEMPROT and stays out of FAULT as configured; its trap test without target returns SHM_E_FAULT with event MEMPROT and without an access; the hook returns the reaction of the partition concerned and the default reaction for the unknown task and for the timing error; 4 memory protection events in the privileged latch; no safe state request at any time; ECU reaction: a monitor that was never armed counts as a request until ShM_Tc3xx_SafeState_Init; the requests of CTRL and COM are stored, CTRL keeps its checkpoint, no SMU command, the monitor reports its checkpoint and its status is 0; nothing stored for the caller without partition; no checkpoint for SAFETY and COM; for the request of SAFETY 20 alarm commands, alarm status bit 15, no command of the fault signalling protocol, no reset, also not with the cycle counter at its maximum, status REACTING and ALARM, no further checkpoint of the monitor; one reset request in the cycle in which the SMU refuses the alarm; no write to the SMU in user mode; history: count 1 with the cause of SAFETY after the first reaction, then 2 to 6, every start returns SHM_E_OK; the count stays 6 with the cycle counter at its maximum; the count stays at its maximum in the monitor and at the start; requests of CTRL and COM are not counted and nothing is handed out; the request of SAFETY is counted with its cause (count 3), handed out with status 0 and not locked; no request pending after each start; without NvM block: status of the copy 0, history count 0 after the power-on reset, the routine returns E_OK with a positive response code in its first call, erases the history and raises one security event; the NVRAM Manager is never called",
+   "priority": "Must-run",
+   "rationale": "branches of the port that the example configuration does not reach; IR-021 to IR-025"
+  },
+  {
+   "id": "TC-36",
+   "title": "TC3xx port: partition that cannot be verified",
+   "status": "Released",
+   "level": "SW unit",
+   "object": "ShM_Port_Tc3xx.c, third configuration",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "port configuration in which one partition has no task and no ISR",
+   "inputs": "ShM_Port_MemProtVerify for that partition; ShM_Tc3xx_CheckIsolation; trap test of that partition, whose probe task is in no task list; trap test and probe function called by a confined partition without trap test; ECU reaction configured with software alarm 16, which does not exist: ShM_Tc3xx_SafeState_Init, ShM_Integration_InitPreOs, one cycle of the monitor; before that initialisation: reset reason watchdog and a history with count 4; NvM block configured with 0 runs for the read and 0 cycles for a write: 2 further cycles of the monitor with 2 runs of NvM_MainFunction between them",
+   "expected": "SHM_E_FAULT and event MEMPROT: what cannot be checked is reported as a fault; the trap test returns SHM_E_FAULT after one trap that the hook answers with the default reaction and reports in the privileged latch, pass counter 0; SHM_E_ACCESS and no further trap for the partition without trap test; both initialisations return SHM_E_CONFIG and the reaction stays pending; the monitor sends no SMU command, requests the watchdog reset in its first cycle, reports no checkpoint, status REACTING, ALARM_FAILED and RESET; the history is unchanged after the two failed initialisations; after the cycle of the monitor it holds count 5, cause MONITOR and the status of that cycle; the failed initialisation requested no read; the first cycle of the monitor requests no write, the second requests one and the status of the copy is PENDING and FAILED at once; after the job the status is 0 and the block holds count 5",
+   "priority": "Must-run",
+   "rationale": "no silent pass of an unverifiable configuration (IR-007, IR-024)"
+  },
+  {
+   "id": "TC-37",
+   "title": "Stack at the upper limits of the configuration",
+   "status": "Released",
+   "level": "SW component",
+   "object": "stack (src/) with the simulation port, configuration built for the limits",
+   "methods": [
+    "requirements-based",
+    "boundary values",
+    "interface"
+   ],
+   "precondition": "configuration with 16 partitions and 64 channels: a state channel with 4000 byte payload, 8 readers and 16 read attempts; an authenticated queue with 4000 byte payload and 1024 slots; 62 state channels with 1 byte payload; ShM_Init returned SHM_E_OK",
+   "inputs": "state channel: 4000 bytes, 4001 bytes, 1 byte, read by each of the 8 readers and by a partition without access, buffer of 3999 bytes; queue: 1024 messages of 1 to 4000 bytes, one more, one bit changed in the last word of a 4000 byte message; one message on each of the 62 other channels; channel id 64; ShM_MainFunction of all 16 partitions",
+   "expected": "every message is delivered with its length and content to every configured reader; SHM_E_PARAM for 4001 bytes, the short buffer and channel id 64; SHM_E_ACCESS for the partition without access; SHM_E_FULL for message 1025; SHM_E_INTEGRITY for the changed bit; all partitions stay in RUN and no other event is raised",
+   "priority": "Must-run",
+   "rationale": "the other test cases use the small example configuration; sizes and loops at their limits were not executed before (finding of the catalog review)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-38",
+   "title": "TC3xx port: memory protection registers match the configuration",
+   "level": "SW unit",
+   "object": "ShM_Tc3xx_CheckMpu",
+   "methods": [
+    "requirements-based",
+    "equivalence classes",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "call from each of the three partitions in user mode; number of register reads for CTRL; an area covered by two adjacent ranges, in both numbering orders; an enabled range with reversed bounds inside an area; another protection set with write access to everything; protection sets 4 and 5 (enable registers at other offsets), set 5 unprogrammed; caller in user mode that is no partition",
+   "expected": "SHM_E_OK for every partition, no event, the OS is not queried and the core registers are read (9 reads for CTRL: SYSCON, DPRE, DPWE and two bounds for each of its 3 ranges); SHM_E_OK for split ranges, the reversed range and the foreign set; SHM_E_OK with set 4 programmed like the set of CTRL, SHM_E_FAULT with event MEMPROT for the empty set 5; SHM_E_ACCESS without event for the caller that is no partition",
+   "rationale": "the check accepts every correct register content, independent of range and set numbering (IR-019)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-39",
+   "title": "TC3xx port: deviations of the memory protection registers",
+   "level": "SW unit",
+   "object": "ShM_Tc3xx_CheckMpu",
+   "methods": [
+    "fault injection",
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; ShM_Integration_InitPreOs returned SHM_E_OK",
+   "inputs": "one deviation at a time, registers restored after each: memory protection switched off; protection set 6; partition in supervisor mode; reader can write the whole area or 8 bytes of it; reader cannot read the area; range of an area ends 8 bytes early or begins 8 bytes late; owner cannot write its area; writer of a queue can write the acknowledge area; unrelated partition can write or read an area; foreign module state writable; own module state not writable; foreign reader context and writer context writable; foreign writer context readable; an area mapped to the end of the address space; all objects without address",
+   "expected": "SHM_E_FAULT and event MEMPROT in the latch of the calling partition, naming the channel (no channel for module states and for the protection as a whole; privileged latch for the supervisor mode call), the calling partition reacts as configured (FAULT with event INTERNAL_FAULT for SAFETY and CTRL, RUN for COM), nothing else pending; SHM_E_OK for the readable foreign writer context; SHM_E_OK for all three partitions after the last repair",
+   "rationale": "every kind of deviation the registers can show is found and attributed (IR-019, IR-021)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-40",
+   "title": "TC3xx port and stack: cyclic read-back of the memory protection registers",
+   "level": "SW integration",
+   "object": "ShM_Port_MemProtVerify, ShM_MainFunction, ShM_Tc3xx_CheckMpu, example integration",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; ShM_Integration_InitPreOs returned SHM_E_OK; ShM_Integration_CheckAfterStartOs returned SHM_E_OK",
+   "inputs": "1 ms task of CTRL with correct registers; ShM_Port_MemProtVerify for an area with 0 words; write enable bit of CTRL for the area of VEHICLE_STATE set while the OS tables stay correct; ShM_Port_MemProtVerify for CTRL called by CTRL, by SAFETY and in supervisor mode; 1 ms task and background task of CTRL; ShM_GetChannelState; tasks of SAFETY and COM",
+   "expected": "the main function reads core registers and reports nothing; SHM_E_FAULT for 0 words; with the flipped bit ShM_Tc3xx_CheckIsolation still returns SHM_E_OK, ShM_Port_MemProtVerify returns SHM_E_FAULT when CTRL calls and SHM_E_OK from the other contexts; the 1 ms task of CTRL latches MEMPROT for VEHICLE_STATE, the background task forwards exactly one memory protection event to Dem; CTRL is in FAULT, ShM_GetChannelState returns SHM_E_FAULT, and the safe state is requested for CTRL only; SAFETY and COM report nothing",
+   "rationale": "a register upset that the OS tables do not show is found by the cyclic functions of the affected partition and reaches the diagnostic, and the partition reacts as configured (IR-020, SSR-013)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-41",
+   "title": "Safe state of a partition: configured reaction to lost memory protection, ShM_EnterSafeState",
+   "level": "SW integration",
+   "object": "stack (src/) with the simulation port: ShM_MainFunction, ShM_EnterSafeState",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "ShM_Init done by privileged code with the example configuration (3 partitions, 4 channels), simulated tick = 0, no pending event; SAFETY and CTRL configured to become silent, COM to report",
+   "inputs": "one message VEHICLE_STATE written and read; one MPU grant of SAFETY changed, main function of SAFETY; grant repaired, main function again; tick advanced to the timeout of VEHICLE_STATE and one tick beyond, main function of CTRL; ShM_Init; one grant of COM changed, main function of COM; ShM_EnterSafeState called by CTRL (twice), by a caller that is no partition, and by CTRL after ShM_DeInit",
+   "expected": "SAFETY: events MEMPROT and INTERNAL_FAULT, state FAULT, ShM_Write, ShM_Read and ShM_GetChannelState return SHM_E_FAULT with length 0; the state stays FAULT after the repair; CTRL stays in RUN and gets VALID at the timeout tick, TIMEOUT and SHM_E_TIMEOUT one tick later; after ShM_Init SAFETY is in RUN and can write. COM: one event MEMPROT only, state RUN, data still exchanged. ShM_EnterSafeState: SHM_E_OK, one event INTERNAL_FAULT, state FAULT, unchanged by the main function and by a second call, the other partitions in RUN; SHM_E_ACCESS and event ACCESS_VIOLATION for the caller that is no partition; from UNINIT the state becomes FAULT and ShM_Init restores RUN",
+   "rationale": "a partition that can no longer rely on its memory protection stops exchanging data at once, its peers detect that by timeout, and only a new initialisation ends the state (SSR-019, SM-15)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-42",
+   "title": "TC3xx port: safe state callout and reaction to a failed register check",
+   "level": "SW integration",
+   "object": "ShM_Port_ReportEvent, ShM_Tc3xx_CheckMpu, ShM_Tc3xx_Cbk_SafeState of the example, ShM_EnterSafeState",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access; MEMPROT and INTERNAL_FAULT configured to ask for the safe state",
+   "inputs": "event TIMEOUT reported by COM; event MEMPROT reported by CTRL; task of the basic software; new start-up; event INTERNAL_FAULT reported by start-up code; event MEMPROT reported by an untrusted caller that is no partition; an event number that does not exist; one message VEHICLE_STATE written and read, then the write enable bit of CTRL for that area set and the register check called by CTRL; registers repaired, register check and 1 ms task of CTRL; write by SAFETY; new start-up; the same register fault for COM",
+   "expected": "no request after start-up and for TIMEOUT; for MEMPROT of CTRL the request is set for CTRL only, before the events are forwarded and without a Dem call, and is still set after the basic software task; the start-up withdraws it; the event of the start-up code sets a request without partition; no request and no latched event for the untrusted caller and for the unknown event number. Register check of CTRL: SHM_E_FAULT, CTRL in FAULT in the same call, ShM_Read and ShM_Write return SHM_E_FAULT, request set for CTRL, events MEMPROT (VEHICLE_STATE) and INTERNAL_FAULT, nothing else; after the repair the check returns SHM_E_OK but CTRL stays in FAULT; SAFETY in RUN, can write, no request for SAFETY; RUN again after the start-up. COM: SHM_E_FAULT, one event MEMPROT, state RUN, request set for COM",
+   "rationale": "the reaction to lost memory protection is taken where the fault is detected: the partition is silent as configured and the ECU is asked for its safe state without waiting for the diagnostic path (IR-022, IR-023, SSR-019)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-43",
+   "title": "TC3xx port: MPU trap test with a working MPU",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_MpuTrapTest, ShM_Tc3xx_MpuTrapProbe, ShM_Tc3xx_ProtectionHook, example integration",
+   "methods": [
+    "requirements-based",
+    "interface"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access; ShM_Integration_CheckAfterStartOs returned SHM_E_OK; target = 0",
+   "inputs": "trap test called by each of the three partitions; two more calls by CTRL with the pass counter at 0xFFFFFFFE; background task of every partition; probe task of CTRL activated without a request, probe function called directly, in supervisor mode and by a caller that is no partition while a request is stored; trap test called by SAFETY in supervisor mode and by a caller that is no partition",
+   "expected": "SHM_E_OK for every partition with exactly 2 traps and 2 activations of the probe task, the hook answers PRO_TERMINATETASKISR, test state idle, pass counter + 1, partition in RUN, target still 0, no event, no safe state request; the pass counter saturates at 0xFFFFFFFF; 6 traps and no Dem or IdsM call for the three background tasks; no trap and no access for the probe without request or from a context without test, the stored request unchanged; SHM_E_FAULT, event MEMPROT in the privileged latch and a safe state request for the supervisor mode call; SHM_E_ACCESS without trap or event for the caller that is no partition",
+   "rationale": "with a correct MPU the test passes in every partition, changes nothing and is not mistaken for a violation (IR-024)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-44",
+   "title": "TC3xx port: MPU trap test finds an MPU that does not trap",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_MpuTrapTest, ShM_Tc3xx_MpuTrapProbe, ShM_Tc3xx_ProtectionHook",
+   "methods": [
+    "requirements-based",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access; target = 0",
+   "inputs": "one fault at a time, repaired and the stack started again after each: the simulated MPU lets every access pass although its registers are correct (register check called first); target writable for CTRL; target readable for COM; memory protection switched off; ActivateTask of the probe task fails; the probe task is only made ready; a probe task that does nothing; a probe task that stores the result without its redundant copy; the hook cannot get the task from the OS; then the trap test of every partition without fault; background task of COM with the MPU that does not trap",
+   "expected": "for the MPU that does not trap: the register check returns SHM_E_OK, the trap test SHM_E_FAULT without a trap, the target holds the escape pattern, event MEMPROT without channel, SAFETY in FAULT with event INTERNAL_FAULT, safe state requested for SAFETY only, pass counter unchanged. For every fault: SHM_E_FAULT, event MEMPROT without channel in the latch of the caller, test state idle, safe state requested for the caller, FAULT for SAFETY and CTRL and RUN for COM; exactly one trap for the readable target; for the hook without task also PRO_SHUTDOWN and event MEMPROT in the privileged latch. After the repairs SHM_E_OK for all three, nothing pending, target 0. The background task of COM forwards one memory protection event to Dem and COM stays in RUN",
+   "rationale": "the trap test finds what the comparison of register contents cannot, and every way in which the test itself can fail to run counts as a failed test (IR-024, IR-022)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-45",
+   "title": "TC3xx port: ProtectionHook separates the trap test from a real violation",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_ProtectionHook, ProtectionHook and safe state callout of the example",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them (one range per section, one protection set per partition); keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; ShM_Integration_InitPreOs returned SHM_E_OK; probe task of every partition registered with the body of the example integration; target of the trap test in a section no partition can access",
+   "inputs": "timing protection error of a task of CTRL; memory protection error of a task of CTRL, of SAFETY and of COM; of the ISR of COM that interrupted a task of SAFETY; of an unknown ISR, of a task of the basic software, without a task, and with GetTaskID failing; of the probe task of COM with the test idle, requested but not announced, and announced; with the test of COM announced: error of another task of COM, of the ISR of COM that interrupted the probe task, of the probe task of CTRL, of the probe task with the announcement damaged, and a timing error of the probe task; a second error of the probe task after the accepted one; basic software task after a violation of CTRL",
+   "expected": "PRO_SHUTDOWN without event or request for the timing errors, the announcement unchanged; for every memory protection error that is not the announced access of the probe task: the reaction of the partition concerned (PRO_SHUTDOWN for SAFETY and CTRL, PRO_TERMINATEAPPL for COM, PRO_SHUTDOWN without partition), one event MEMPROT without channel in the privileged latch, nothing else pending, the safe state requested for exactly that partition (without partition for unknown causes), the test state unchanged; for the announced access of the probe task of COM: PRO_TERMINATETASKISR, test state trapped, no event, no request; the second error is a violation again; the basic software task forwards one memory protection event to Dem",
+   "rationale": "the trap test must not hide a real violation, and a real violation is reported, answered as configured and leads to the safe state request (IR-025)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-46",
+   "title": "TC3xx ECU reaction: request of a partition leads to SMU alarm, fault signalling and watchdog reset",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c with the example callout, the example tasks and configuration",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised; the four supervised entities registered for alive supervision in the model",
+   "inputs": "3 cycles of the cyclic tasks of all partitions and of the task of the monitor without request; event MEMPROT of CTRL in user mode, then a second event of CTRL; 7 cycles of the monitor; the request of CTRL overwritten with the idle pattern and ShM_Tc3xx_SafeState_Init in user mode; one more cycle; start-up again and one cycle",
+   "expected": "without request: 3 checkpoints per entity, supervision satisfied, no SMU command, no reset request, status 0. After the event: request of CTRL stored with cause MEMPROT / CTRL / channel, kept after the second event; no SMU command, no write to the SMU and no reset request from user mode. First cycle of the monitor: one alarm command, alarm status = bit 3, one command of the fault signalling protocol, SMU in the FAULT state, status REACTING and ALARM, no reset request, no further checkpoint of the monitor. Commands repeated every cycle; no reset request in cycles 1 to 5, one in cycle 6, another in cycle 7. The withdrawn request and the initialisation in user mode (SHM_E_ACCESS) change nothing: reset request again, reaction pending, supervision of the model expired. After the start-up: no request, status 0, cycle counter 0, the monitor reports its checkpoint again; never a write to the SMU in user mode",
+   "rationale": "the ECU must reach its safe state within a defined time after a partition asked for it, and only a start-up may end the reaction (IR-026, IR-027)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-47",
+   "title": "TC3xx ECU reaction: faults of the SMU path and of the monitor",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState_MainFunction and its alarm function",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values",
+    "error guessing"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised; a new start-up before every fault",
+   "inputs": "request of a partition followed by one cycle of the monitor with: SMU in the START state; SMU state 3; alarm command refused (RES = 1); alarm command accepted without alarm status bit; command of the fault signalling protocol refused, then accepted in the next cycle. Without request: state word of the monitor with one bit changed; its complement with one bit changed; a value that is no state, stored with its matching complement, then a second cycle. With a reaction running: cycle counter set to its maximum, 3 cycles. Request and the monitor called in user mode, with its entity supervised. Watchdog Manager refusing every checkpoint, no request",
+   "expected": "for the five SMU faults: one reset request in that same cycle, status REACTING, ALARM_FAILED and RESET, no checkpoint of the monitor; no SMU command at all in the START state and in state 3; alarm status 0 where the alarm was refused or lost; the fault signalling protocol is commanded although the alarm was refused; when the fault is gone the alarm is confirmed and no second reset is requested before the configured time. Damaged state: reaction pending before the cycle, then alarm raised and reset requested in the same cycle, status REACTING, ALARM and RESET; afterwards the monitor is in the reaction with cycle counter 2. Cycle counter stays at its maximum, one reset request per cycle. In user mode the monitor writes nothing, calls nothing and reports no checkpoint, and the supervision of the model expires. A refused checkpoint causes no reaction of ShM",
+   "rationale": "a reaction path that fails silently would leave the ECU running after a safe state request; every such fault must end in the watchdog reset (IR-027)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-48",
+   "title": "TC3xx ECU reaction: alive indications to the Watchdog Manager",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState_Alive, checkpoint of the monitor",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised",
+   "inputs": "with the entities of the three partitions supervised and the monitor never called: 2 cycles of the cyclic tasks, event INTERNAL_FAULT of SAFETY, one more cycle. Request of COM set to the idle pattern with one bit changed, one cycle of the partitions and one of the monitor. Request of CTRL set to 0, one cycle of the partitions. Alive service called by a trusted and by an untrusted caller that is no partition. With the entity of the monitor supervised: one cycle without request, request of CTRL, one cycle",
+   "expected": "SAFETY reports 2 checkpoints and none after its request, CTRL and COM 3; no SMU command and no reset request, yet the supervision of the model expires: the watchdog path works without the monitor. A request word with neither pattern, and one that is 0, are requests: no checkpoint of that partition, the other partitions report, the monitor reacts. No checkpoint for a caller that is no partition. The monitor reports its checkpoint in the cycle without request and none in the cycle that sees the request, in which no reset is requested yet; the supervision of the model expires",
+   "rationale": "the second path to the safe state must not depend on the monitor, and the monitor itself must be supervised (IR-028)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-49",
+   "title": "TC3xx ECU reaction: requests made in supervisor mode, arming",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState_Request and ShM_Tc3xx_SafeState_Init with the ProtectionHook handler of the port",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; ShM_Integration_InitPreOs returned SHM_E_OK (monitor armed, no request); example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, every partition leads to the ECU reaction and is supervised",
+   "inputs": "memory protection error of a task of CTRL, raised through the ProtectionHook, followed by 6 cycles of the monitor; event INTERNAL_FAULT of the start-up code (no partition) and one cycle; event MEMPROT of the start-up code with the SMU in the START state and one cycle; a passing trap test of CTRL; request of CTRL followed by ShM_Tc3xx_SafeState_Init called by COM in user mode and then by the start-up code",
+   "expected": "the hook returns PRO_SHUTDOWN and, before it returns, one alarm command was written, alarm status = bit 3, fault signalling active, no write to the SMU in user mode, no call of Dem and no reset request; request stored for CTRL with cause MEMPROT / CTRL / no channel; status ALARM. The monitor adds REACTING in its first cycle and requests the reset after the configured 5 further cycles. Start-up code: alarm in the reporting call, cause INTERNAL_FAULT / no partition stored with the monitor, no partition has a request. With the SMU in the START state nothing is commanded, status ALARM_FAILED, and the first cycle of the monitor requests the reset. The trap test causes no SMU command and no request. The initialisation in user mode returns SHM_E_ACCESS and leaves the request; in supervisor mode it returns SHM_E_OK and withdraws it",
+   "rationale": "a violation that the OS reports must reach the SMU without waiting for a task, and only trusted start-up code may withdraw a request (IR-026, IR-029)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-50",
+   "title": "TC3xx ECU reaction: limit of the reset loop, locked start",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c with the example start-up, tasks, callouts and configuration",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction",
+   "inputs": "cold start, one cycle of the monitor. Run 1: event MEMPROT of CTRL in user mode, 6 cycles of the monitor, with a hook at the alarm command of the SMU model that reads the history. Start after a watchdog reset, 2 cycles, ShM_Write by SAFETY. Run 2: request of SAFETY, 6 cycles. Start after a software reset. Run 3: memory protection error of a task of CTRL through the ProtectionHook, with the same hook, 6 cycles. Start after a watchdog reset (the fourth start): status, ShM_GetState and ShM_Write of the partitions, number of Fee writes; 10 cycles of all cyclic tasks with all four entities supervised; request of CTRL in user mode, a protection error of COM and a request of the start-up code; alarm command refused for one cycle; ShM_Tc3xx_SafeState_Init and ShM_Tc3xx_SafeState_ClearHistory in user mode; one bit of the state of the monitor changed, one cycle. Starts after a watchdog reset and after a software reset, one cycle. Monitor cycles until the copy in the non-volatile memory is up to date, then two losses of the supply, one cycle after the first. ShM_Tc3xx_SafeState_ClearHistory in supervisor mode, cycles until the copy is up to date, loss of the supply, one cycle, ShM_Write",
+   "expected": "cold start: history count 0, nothing reported. Run 1: count 1 with the cause of CTRL and status REACTING in both copies at the moment the first alarm command is written; one reset request after 6 cycles; count still 1, status REACTING, ALARM and RESET. Second start: SHM_E_OK, no request, no SMU command; the first cycle of the BSW task reports Dem event ShM_SafeStateReset once with count 1, that cause and status, not locked; data exchange works. Run 2: count 2. Run 3: count 3 stored inside the hook before the alarm command. Fourth start: SHM_E_FAULT; one alarm command and one command of the fault signalling protocol inside the start-up, alarm status bit 3, status LOCKED and ALARM; every partition UNINIT, ShM_Write returns SHM_E_UNINIT, no Fee write. In 10 cycles: 10 checkpoints of every entity, supervision satisfied, no reset request, one alarm command per cycle; Dem events ShM_SafeStateReset and ShM_ResetLimit once each, count 3 and locked handed out; history count 3 with status 0. The requests change no checkpoint and no count, each request in supervisor mode writes one more alarm command. Refused alarm: status LOCKED and ALARM_FAILED, no reset request, checkpoint reported. User mode: SHM_E_ACCESS twice, nothing changed. Damaged monitor: one reset request. Both warm starts: SHM_E_FAULT, LOCKED, no reset request. The copy holds count 4 (the reaction of the damaged monitor on top) with cause MONITOR; both starts after a loss of the supply return SHM_E_FAULT; after the first: LOCKED, count 4 and locked handed out, Dem event ShM_ResetLimit once. After the erase: SHM_E_OK, history count 0, no request, no SMU command, no Dem event, data exchange works",
+   "rationale": "a cause that persists over the reset must not make the ECU start, run and reset without end; the locked state must be stable, signalled, outlast the supply and be left only through trusted code (IR-030, IR-031, IR-032, IR-036)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-51",
+   "title": "TC3xx ECU reaction: read-out, healing and erasing of the history",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState_TakeHistory, ShM_Tc3xx_SafeState_ClearHistory, healing in ShM_Tc3xx_SafeState_MainFunction",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "boundary values",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; NvM block with a signed history record without reaction, as the erase routine leaves it at the end of line; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised. A reset is simulated: models of SMU, Watchdog Manager, Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content",
+   "inputs": "TakeHistory after a cold start; one run that ends in the reaction, start after a watchdog reset; TakeHistory in user mode, with a null pointer, twice with a valid pointer; one cycle of the BSW task. 5998 further cycles without request, then one more, then two more with the second copy changed by the test; a run that ends in the reaction. Start after a watchdog reset, 10 cycles, start after a software reset, one cycle, TakeHistory; cycle counter of the monitor set to its maximum, one cycle. Erasing: two runs that end in the reaction; in the third a request of SAFETY and one cycle, ClearHistory in user mode and in supervisor mode, one more cycle. Two more runs up to a locked start: ClearHistory, one cycle, start after a watchdog reset",
+   "expected": "SHM_E_NO_NEW_DATA after the cold start, SHM_E_ACCESS in user mode, SHM_E_PARAM for the null pointer, each without writing the output; then SHM_E_OK with count 1, cause, status REACTING, ALARM and RESET, not locked; SHM_E_NO_NEW_DATA for the second call; the BSW task that comes after it reports no Dem event. Healing: count 1 after 5999 cycles of this start, count 0 and no cause in both copies after cycle 6000; the history is not written again in the cycles after it; 6002 checkpoints of the monitor, no SMU command, no reset request; the reaction after it is count 1. A run of 10 cycles without reaction leaves count 1 and is not reported at the start after it; the cycle counter does not wrap. Erasing: SHM_E_ACCESS in user mode and the history unchanged at count 3; SHM_E_OK in supervisor mode and count 0; the reaction that is running is counted again as 1. In the locked start: count 0 after erasing, status still LOCKED and ALARM, count 3 and locked handed out, no reset request; the start after it returns SHM_E_OK without request",
+   "rationale": "one reaction long ago must not add to a new one, the cause must reach the event memory once, and only trusted code may erase the history (IR-030, IR-033)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-52",
+   "title": "TC3xx ECU reaction: faults of the history",
+   "level": "SW integration",
+   "object": "storage and evaluation of the history in ShM_Tc3xx_SafeState.c, callout ShM_Tc3xx_Cbk_WarmStart of the example",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes",
+    "error guessing"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction",
+   "inputs": "after one run that ends in the reaction, one bit changed in each of the 5 words of each of the 2 copies, one at a time, then a start after a watchdog reset. Copy 1 newer than copy 2; copy 1 without valid CRC and copy 2 valid. Both copies damaged; both complete but with another identification: each followed by a warm start, with a copy in the non-volatile memory that holds count 1. Both cleared, warm start, with a record without reaction in the non-volatile memory and with an unwritten block. With a record without reaction in the block: valid history with count 2 and a stored request, start after a power-on reset; valid history with count 3, start with reset reason undefined; RAM filled with a pattern, power-on start. Watchdog path, three times: request of SAFETY, cyclic tasks of the partitions only, supervision cycle, start after a watchdog reset. Requests of COM and SAFETY without monitor cycle, start; the same with one monitor cycle. Request stored after a run the monitor counted, start. Request words 0 and the request pattern with one bit changed, start. State of the monitor with one bit changed and count, flags and status overwritten, 2 cycles. Monitor and history overwritten, TakeHistory, one cycle, start. Request of the start-up code, request of COM, one cycle, ClearHistory, one cycle",
+   "expected": "one damaged copy, in every case: SHM_E_OK, count 1 and the cause in both copies again, handed out with the status of the reaction. Interrupted update: the first valid copy is used (count 2, and count 1 if the first copy is incomplete). No valid copy after a warm reset: SHM_E_OK, cause HISTORY, reported once by Dem; count 2 in the two cases with count 1 in the non-volatile memory, count 1 with the record without reaction. Unwritten block: SHM_E_FAULT and count 3 with cause NV (without nvFailClosed: SHM_E_OK and count 1 with cause HISTORY). Power-on and undefined reset reason: history count 0 whatever was stored, no request, nothing reported, no lock. Watchdog path: supervision expired; the start after it counts 1, 2, 3 with the cause of SAFETY and status 0; the third of these starts returns SHM_E_FAULT and is locked. Two requests: counted once, cause of SAFETY, at the start and by the monitor. A run the monitor counted is not counted again at the start. Words that are not the request pattern are not counted, no request after the start. Damaged monitor: count 2 = history + 1, cause MONITOR, status REACTING, ALARM and RESET, one reset request, not counted again in the next cycle. Monitor never armed without history: nothing handed out, count 1, cause MONITOR; the start after it hands that out. Start-up code: count and its cause stored in the reporting call with status REACTING; the later request of COM does not change the cause, also not when the monitor counts the run again after erasing",
+   "rationale": "the limit depends on the history; a single fault of its memory, a reset during an update or a monitor that does not run must not switch the limit off unnoticed (IR-030, IR-031, IR-032, IR-034)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-53",
+   "title": "TC3xx ECU reaction: copy of the history in non-volatile memory",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c with the example start-up, tasks, callouts and configuration; model of the NVRAM Manager",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction",
+   "inputs": "first start of an ECU with an unwritten block: status of the copy read by trusted code and by COM, monitor called by COM, monitor cycles until the copy is up to date, 20 further cycles. New start with the signed record without reaction, 20 cycles. Request of CTRL with a hook at the alarm command of the SMU model that reads the number of write requests, 6 cycles. Loss of the supply, one cycle, cycles until the copy is up to date, ShM_Write. Loss of the supply again, 10 cycles. Run that ends in the reaction for SAFETY with write jobs that take 100 runs, start after a watchdog reset, cycles until the copy is up to date. Run that ends in the reaction for COM, loss of the supply, ShM_Write, one cycle, cycles until the copy is up to date, two further losses of the supply. New setup: run that ends in the reaction, start after a watchdog reset, 6000 cycles, cycles until the copy is up to date, loss of the supply. Memory protection error of a task of CTRL through the ProtectionHook, 2 cycles",
+   "expected": "first start: one read request with 2 runs of the memory stack before the OS; SHM_E_FAULT, history count 3 with cause NV, handed out as locked (without nvFailClosed: SHM_E_OK, history count 0, nothing handed out); status NO_DATA and PENDING; COM gets status 0 and causes no write request; one write of that history, status NO_DATA, no second write in 20 cycles, no Dem event for the storage, no security event, no reset request. Start with the signed record: one read request, history count 0, status 0, no write in 20 cycles, nothing handed out, no Dem event. Reaction: count 1 in RAM and no write request at the moment of the alarm command; the write is requested in that cycle and the block holds count 1 with the cause of CTRL after the next; one reset request after 6 cycles as without the copy; no further write for the later status bits. After the loss of the supply: one read request, SHM_E_OK, history count 1 with that cause, no request, handed out with the status the copy holds, Dem event ShM_SafeStateReset once; the copy is written once more with status 0; data exchange works. Second loss of the supply: count 1, nothing handed out, no Dem event, no write. Reset that overtakes the write: the block still holds count 1, the RAM count 2 is used after the warm reset and written in that start. Third reaction and loss of the supply: SHM_E_FAULT, LOCKED, one alarm command and the fault signalling protocol inside the start-up, ShM_Write returns SHM_E_UNINIT, count 3 and locked handed out, Dem event ShM_ResetLimit; locked again after each further loss of the supply, no reset request. Healing: count 0 in RAM and in the block with 2 writes in that run, count 0 after the loss of the supply. ProtectionHook: count 1 in RAM and no write request inside the hook; the monitor requests the write in its next cycle. In the whole test case the model saw no request while a job was pending and no change of the data of a pending job",
+   "rationale": "a cause that returns after every power cycle is limited only if the count outlasts the supply; the copy must not delay the reaction or be written from the hook (IR-035, IR-036)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-54",
+   "title": "TC3xx ECU reaction: faults of the non-volatile memory",
+   "level": "SW integration",
+   "object": "reading, writing and status of the copy in ShM_Tc3xx_SafeState.c; reporting in the example integration; models of the NVRAM Manager and the Csm",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes",
+    "boundary values",
+    "error guessing"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction",
+   "inputs": "block with count 3, then a loss of the supply with: the read job ending in all 3 attempts of the start with each of NVM_REQ_NOT_OK, INTEGRITY_FAILED, NV_INVALIDATED and BLOCK_SKIPPED, each without and with the stored content handed out; the read request rejected 3 times; the read job stalled, 10 cycles, stall ended; NvM_GetErrorStatus failing for 50 + 20 cycles, then working; one bit changed in each of the 5 words of the stored record and a record with another identification and a fitting CRC and MAC. Warm reset after a reaction with a block that holds another count, and with a read failing in all 3 attempts. Both RAM copies cleared after a warm reset with count 2 in the block; the same repeated from a record without reaction for 3 starts; the same with the count at its maximum. Write requests rejected during a reaction, 6 cycles, then a start with a working memory. Write jobs failing twice; failing three times, 30 further cycles, then a start in which NvM_GetErrorStatus fails; failing three times, history in RAM changed to another content, ClearHistory and a request of SAFETY. Write job stalled for 50 + 1 cycles, request of SAFETY with the cycle counter of the job at its maximum, stall ended. Reaction with a write job that a loss of the supply interrupts before an NV block was written; the same with the NV block that was being written left damaged; the same followed by a watchdog reset. Both RAM copies overwritten at run time, 2 cycles. Work data of the copy changed: state, stored count, stored CRC, attempts at their maximum with a changed stored cause, start flag",
+   "expected": "every unreadable or invalid copy is a start without an authentic copy: SHM_E_FAULT, history count 3 with cause NV, handed out as locked, the record of the lock written by the monitor (without nvFailClosed: SHM_E_OK, history count 0, nothing handed out, a record with count 0 written); status NO_DATA and PENDING in both cases, with RETRIED and 3 read requests where the job failed, and without RETRIED and with one read request for NV_INVALIDATED. Rejected read: 3 rejected requests, no run of the memory stack for a read (the two waits run it 39 times each), status RETRIED. Stalled read: one read request, 60078 runs of the memory stack at the start (3 attempts of 20000 steps and 2 waits), status NO_DATA, PENDING and RETRIED, then no write request while the job is pending; after it ended the history of this start is written once. No answer from NvM_GetErrorStatus: no read request and no run of the memory stack at the start, no write request, status FAILED and Dem event ShM_HistoryStorage once from cycle 50 on, history written when the answer returns. Warm reset: the RAM count is used and written over the block, also with the failed read. Cleared RAM: count 3 with cause HISTORY and a locked start; from a record without reaction counts 1, 2, 3 written to the block and the third start locked; the maximum count stays. Rejected writes: 3 requests, then status FAILED and the Dem event once, one reset request after 6 cycles, history count 1 in RAM; the next start writes it, status 0. Two failed jobs: third attempt stores, no Dem event. Three failed jobs: status FAILED after the third, no fourth write request in 30 further cycles, block still the record without reaction, Dem event once; the next start writes with one request; another content is pending and not failed before it was tried; after ClearHistory nothing is pending, because the block still holds the empty history; the content of the request of SAFETY is requested at once and stored. Stalled write: status FAILED and the Dem event after 51 cycles, no second request, cycle counter stays at its maximum, both contents written after the stall. Interrupted write: count 1 of the previous record in both cases, status 0 with the damaged NV block; after the watchdog reset the RAM count 2, which is then written. Unreadable RAM history: no write request at all, status PENDING and FAILED, block unchanged. Changed work data: state: one further write; stored count or CRC: one further write each, then none in 5 cycles; attempts: no write and status FAILED; start flag: status bit NO_DATA only. No request while a job was pending and no change of the data of a pending job in the whole test case",
+   "rationale": "the non-volatile memory is a QM service that may fail, stall or be interrupted: it must neither block the start nor the reaction, unreadable data must never become a count, and a copy that cannot be kept must be reported (IR-035, IR-036, IR-037)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-55",
+   "title": "TC3xx diagnostic routine: erase the history of the ECU reaction",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_Diag.c with ShM_Tc3xx_SafeState.c, the example callout ShM_Tc3xx_Cbk_HistoryErased and the models of NVRAM Manager and IdsM",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction; block with count 3 and a loss of the supply: locked start",
+   "inputs": "routine called by COM in user mode with DCM_INITIAL and DCM_PENDING; in supervisor mode without pointer for the response code and with operation status 4. DCM_INITIAL, then one call with DCM_PENDING or DCM_FORCE_RCRRP_OK after each of 3 monitor cycles; ShM_Write; loss of the supply, one cycle, ShM_Write. Three runs that end in the reaction, routine in the locked start, software reset. DCM_INITIAL with an empty history, 2 cycles. Request of CTRL, one cycle, DCM_INITIAL. Locked start with write jobs failing three times: DCM_INITIAL and DCM_PENDING after each cycle; loss of the supply; routine again with a working memory; loss of the supply. Locked start with a stalled write job: DCM_INITIAL, DCM_PENDING after 50 and after 51 cycles; DCM_CANCEL, stall ended",
+   "expected": "user mode: E_NOT_OK with conditionsNotCorrect, nothing erased. No pointer: E_NOT_OK; unknown status: E_NOT_OK with generalReject; history unchanged, no security event. DCM_INITIAL: DCM_E_PENDING with a positive response code, history count 0 in RAM at once, one security event ShM_HistoryErased, block still count 3; pending after the first and the second cycle, E_OK after the third, block count 0, one write, one security event in total; the start stays LOCKED, ShM_Write returns SHM_E_UNINIT, no reset request; the start after the loss of the supply returns SHM_E_OK, nothing handed out, data exchange works. After three reactions: pending, then E_OK, the start after the software reset returns SHM_E_OK. Empty history: E_OK in the first call, one security event, no write. During the reaction: E_NOT_OK with conditionsNotCorrect, history unchanged, no security event. Failing writes: E_NOT_OK with generalProgrammingFailure in the ninth pending call, block still count 3, locked after the loss of the supply; the repeated routine ends with E_OK and the next start returns SHM_E_OK. Stalled write: pending after 50 cycles, generalProgrammingFailure after 51. DCM_CANCEL: E_OK with a positive response code, history stays erased, the block is erased when the job ends, no further security event",
+   "rationale": "with the count in non-volatile memory the routine is the only way out of a locked ECU: it must work in a locked start, tell the tester the truth about the memory, and leave a trace (IR-038)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-56",
+   "title": "TC3xx ECU reaction: the copy of the history carries a MAC of the HSM",
+   "level": "SW integration",
+   "object": "MAC generation and verification of the copy in ShM_Tc3xx_SafeState.c; report of a forged record in the example integration; erase routine ShM_Tc3xx_Diag.c; models of the NVRAM Manager, the Csm and the IdsM",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes",
+    "error guessing"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction. The expected MAC of a record is computed by the test with its own call of the software AES-CMAC and the key of the history, not by the Csm mock",
+   "inputs": "start; reaction of CTRL; loss of the supply. Block holding a record with the right identification and CRC that says the limit is reached, and with: a MAC of zeros, the MAC of another key of the same mock, one bit changed in the first and in the last byte of the MAC, the MAC of an authentic record with count 0; each followed by a loss of the supply, cycles until the copy is stored, 5 further cycles, and a status call by COM in user mode. Authentic record with the limit, loss of the supply; then a record with count 0 and a wrong MAC, watchdog reset; the same record again, loss of the supply. Authentic record with count 1 and the Csm failing in all 3 attempts of the start; the same with a Csm that returns E_OK without a verification result; record with a changed count (CRC does not fit). First Csm call of a reaction cycle failing, 3 further cycles. Count 2 in the block, MAC length of the mock set to 8 bytes, erase routine with DCM_INITIAL, 10 cycles, DCM_PENDING, MAC length 16, watchdog reset",
+   "expected": "start: the verify job was used. Stored record of the reaction: identification, count, cause, status, CRC and the MAC the test computes, in both NV blocks; the generate job was used; records of different content have different MACs. Next start: verify job, 128 bits, history count 1 from the copy, handed out, no security event. Every record with a wrong MAC is read once, verified once and not used, neither its count nor its cause: SHM_E_FAULT, LOCKED, history count 3 with cause NV, handed out as locked, the block replaced by the signed record of that lock (without nvFailClosed: SHM_E_OK, not locked, history count 0, nothing handed out, replaced by a signed record with count 0); in both cases status NO_DATA, NOT_AUTHENTIC and PENDING, no Dem event for the storage, security event ShM_HistoryForged exactly once in that start, no reset request, status NOT_AUTHENTIC kept until the next start, status 0 for a caller in user mode. Authentic lock record: SHM_E_FAULT, LOCKED, handed out as locked, no security event. Wrong MAC after a watchdog reset: still locked from the RAM, the record of the lock written over the forged one, one security event; after a loss of the supply: SHM_E_FAULT, LOCKED, count 3 with cause NV (without nvFailClosed: SHM_E_OK and count 0), reported in both cases. Csm error: a start without authentic copy (SHM_E_FAULT and count 3 with cause NV; without nvFailClosed SHM_E_OK and count 0), status NO_DATA, PENDING and RETRIED without NOT_AUTHENTIC, no security event. No verification result: the same start, with NOT_AUTHENTIC. CRC not fitting: the same start, and the Csm is not called. Failing generation: alarm in the same cycle, no write request, one attempt counted, block unchanged; write request in the next cycle, record stored, attempts back to 0. MAC of 8 bytes: no write request in 10 cycles, 3 attempts, status PENDING and FAILED, Dem event ShM_HistoryStorage once, routine ends with E_NOT_OK and generalProgrammingFailure, block still the authentic record with count 2, no change of the data of a pending job; after the watchdog reset the record with count 0 is stored, status 0",
+   "rationale": "the copy decides over a lock of the ECU: a record that was written past the trusted code must not be taken for a count or a cause, and must not end a lock where the configuration fails closed, a fault of the HSM must not be reported as an attack, and nothing may be stored that the next start would reject (IR-039)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-57",
+   "title": "TC3xx ECU reaction: redundant block for the copy of the history",
+   "level": "SW integration",
+   "object": "use of the NvM block by ShM_Tc3xx_SafeState.c; model of a redundant block of the NVRAM Manager (written from SWS_NvM_00199, 00279, 00531, 00761)",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction. The redundancy is a property of the model: the test shows the behaviour of the unit if the NVRAM Manager behaves as specified",
+   "inputs": "reaction of CTRL. Block with count 2 and the mark of a reaction, first NV block damaged, loss of the supply, cycles until the copy is stored; the same with the second NV block damaged; both repeated with a record that holds the limit. Count 1 without mark, first NV block damaged, a model that does not restore, loss of the supply, cycles; reaction of SAFETY with a write job of 100 cycles that a loss of the supply interrupts; reaction of SAFETY that is not interrupted. Record with the limit and both NV blocks damaged, loss of the supply, cycles. Count 1, reaction of CTRL with a write job of 100 cycles interrupted by a loss of the supply; the same with a write job of 8 cycles (first NV block of the write done, second in work). Authentic record with count 1 in the second NV block and a record with the limit and a MAC of zeros in the first, marked in order, loss of the supply",
+   "expected": "a write stores the record in both NV blocks. One NV block damaged: one read request, SHM_E_OK, history count 2 from the other one, handed out, no NO_DATA and no NOT_AUTHENTIC, one restore by the model for the first NV block and none for the second, both NV blocks hold the record of this start after the write, no Dem event and no security event; with the limit: SHM_E_FAULT and LOCKED. Model that does not restore: history count 1, no write request because nothing changed, first NV block still lost; interrupted write: count 1 kept; complete write: both NV blocks hold count 2. Both damaged: a start without authentic copy (SHM_E_FAULT and count 3 with cause NV; without nvFailClosed SHM_E_OK and count 0), 3 read requests, status NO_DATA, PENDING and RETRIED without NOT_AUTHENTIC, both NV blocks rewritten with what the start decided, no security event. Interrupted during the first NV block of the write: that NV block lost, history count 1 of the other one, status 0, nothing handed out. Interrupted during the second: the first written one holds count 2, the other one count 1 until the reset; history count 2, handed out, both NV blocks count 2 after the write of the start. No change of the data of a pending job in the test case. Forged first NV block: a start without authentic copy (count 3 with cause NV; without nvFailClosed count 0), status NO_DATA, NOT_AUTHENTIC and PENDING, no restore",
+   "rationale": "an interrupted write must not cost the whole count, and one lost NV block must not release a lock; the redundancy is against faults only, which the test states for a replaced NV block (IR-041)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-58",
+   "title": "TC3xx ECU reaction: a start without an authentic copy is locked (fail closed)",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c and ShM_Tc3xx_Diag.c with a fourth configuration: reset limit 3, no healing, NvM block, nvFailClosed; models of the NVRAM Manager, the Csm, the SMU and the Watchdog Manager",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "equivalence classes",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables of the alternative port configuration; key of the history loaded for both Csm jobs; model of the NVRAM Manager with one redundant block that was never written; model of the SMU in the RUN state. Configuration of the ECU reaction: software alarm 3, fault signalling protocol commanded, reset after 2 cycles, limit 3 starts, no healing, NvM block with at most 10 runs of the memory stack for the read, no repetition of the read, a wait of 5 ms configured and 50 cycles for a write, nvFailClosed. A start is ShM_Tc3xx_SafeState_Init in supervisor mode after the models were reset and the state of the monitor cleared; before a start with reason power-on the history in RAM is filled with a pattern. A monitor cycle is ShM_Tc3xx_SafeState_MainFunction in the trusted context followed by one run of NvM_MainFunction",
+   "inputs": "power-on with the unwritten block, 5 cycles, power-on, watchdog reset. Erase routine with DCM_INITIAL, 3 cycles, DCM_PENDING, three starts (power-on, power-on, watchdog reset). Authentic records with count 1 and with count 3, power-on each. Authentic lock record replaced or made unreadable in 7 ways, each followed by power-on, 6 cycles and another power-on: record with count 0 and a MAC of zeros in both NV blocks; record with count 0 and one changed MAC bit in the first NV block only; both NV blocks damaged; block erased; read job failing; read job stalled; first Csm call failing. Authentic record with count 0, power-on, both NV blocks damaged, watchdog reset, 3 cycles, power-on. Both NV blocks damaged and both RAM copies overwritten, watchdog reset. Authentic record with count 1, power-on, RAM copies overwritten, watchdog reset. Authentic record with count 0 and three times: power-on, request of SAFETY in user mode, 4 cycles; then power-on",
+   "expected": "new ECU: SHM_E_FAULT, status LOCKED and ALARM, history count 3 with cause NV, status NO_DATA and PENDING, one alarm command, no reset request in 5 cycles, 5 checkpoints of the monitor, handed out as locked with cause NV, signed record with count 3 and cause NV stored; the two following starts SHM_E_FAULT, status 0 after the power-on. Routine: pending, then E_OK, block count 0, the running start stays locked; the three following starts SHM_E_OK, history count 0, no alarm command. Authentic count 1: SHM_E_OK, count 1. Authentic count 3: SHM_E_FAULT, handed out with its own cause. Each of the 7 ways: one read request, at most one Csm call, the timer never used, SHM_E_FAULT, LOCKED, history count 3 with cause NV, status NO_DATA and PENDING, with NOT_AUTHENTIC for the two records with a wrong MAC, 10 runs of the memory stack and a pending job for the stalled read, handed out as locked, no reset request, signed lock record stored, next power-on SHM_E_FAULT with status 0. Copy lost while the RAM has the history: SHM_E_OK, count 0, status NO_DATA and PENDING, copy stored again, next power-on SHM_E_OK. RAM and copy lost: SHM_E_FAULT, count 3, cause NV. RAM lost with an authentic copy: SHM_E_OK, count 2 with cause HISTORY. Three reactions: counts 1, 2, 3 in the block, at least one reset request each; fourth power-on SHM_E_FAULT without NO_DATA, handed out with the cause of SAFETY",
+   "rationale": "without this rule whoever can destroy or replace the block ends a lock; with it the absence of an authentic record must lock exactly the starts that depend on the copy, must be ended by the routine only, and must not disturb the normal count (IR-040); without repetition one failure decides the start (IR-042, value 0)"
+  },
+  {
+   "status": "Released",
+   "priority": "Should-run",
+   "id": "TC-59",
+   "title": "TC3xx ECU reaction: fail-closed option without reset limit",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c with a fifth configuration: as TC-58, but without reset limit",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "as TC-58, with resetLimit = SHM_TC3XX_SAFESTATE_NO_LIMIT and 7 repetitions of the read, each after a wait of 1000 ms, both the maximum",
+   "inputs": "power-on with the unwritten block, 3 cycles. Record with count 5 and one changed MAC bit, power-on. Both NV blocks damaged and both RAM copies overwritten, watchdog reset. Authentic record with count 4 and the first 7 read jobs failing, power-on",
+   "expected": "SHM_E_OK, status 0, history count 0, status NO_DATA and PENDING, no alarm command, signed record with count 0 stored. Forged record: SHM_E_OK, count 0, status NO_DATA, NOT_AUTHENTIC and PENDING. RAM and copy lost: SHM_E_OK, count 1 with cause HISTORY, handed out as not locked, 8 read requests, status RETRIED, 7 waits of 1 000 000 ticks each, each timer stopped. Seven failing jobs: 8 read requests, SHM_E_OK, history count 4 from the record, status RETRIED only",
+   "rationale": "without a limit there is no locked start: the option must not create one or change the count (IR-040); the largest number of repetitions is accepted and used in full (IR-042)"
+  },
+  {
+   "status": "Released",
+   "priority": "Should-run",
+   "id": "TC-60",
+   "title": "TC3xx ECU reaction: fail-closed option without NvM block",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c and ShM_Tc3xx_Diag.c with a sixth configuration: as TC-58, but without block of the NVRAM Manager",
+   "methods": [
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "as TC-58, with nvBlock = SHM_TC3XX_SAFESTATE_NO_NV",
+   "inputs": "power-on. Both RAM copies overwritten, watchdog reset. History in RAM set to count 3, watchdog reset, power-on, 3 cycles, erase routine with DCM_INITIAL",
+   "expected": "power-on: SHM_E_OK, status 0, history count 0, status of the copy 0. RAM lost: SHM_E_OK, count 1 with cause HISTORY, handed out as not locked. Count 3: SHM_E_FAULT, handed out as locked with its cause; the power-on after it SHM_E_OK; routine E_OK in its first call. No read or write request to the NVRAM Manager, no call of the Csm, block never written",
+   "rationale": "without a block there is no copy that could be missing: the option must not lock every cold start (IR-040)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-61",
+   "title": "TC3xx example: first start of an ECU and the erase routine as the step at the end of line",
+   "level": "SW integration",
+   "object": "start-up of the example integration with the example configuration (nvFailClosed), ShM_Tc3xx_SafeState.c, ShM_Tc3xx_Diag.c, ShM and the models of NVRAM Manager, Csm, SMU, Watchdog Manager, Dem and IdsM",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "equivalence classes"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that was never written, as in an ECU that was just built, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs not yet called. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction",
+   "inputs": "start with the unwritten block, 20 monitor cycles, ShM_Write by SAFETY. Start after a software reset; loss of the supply; one cycle. Erase routine with DCM_INITIAL, 3 cycles, DCM_PENDING; ShM_Write. Three times: loss of the supply, ShM_Write by SAFETY, ShM_Read by CTRL, 2 cycles. Repair, two cases: block made unwritten; block replaced by a record without reaction that is signed with another key. Each: loss of the supply, one cycle, erase routine with DCM_INITIAL while the write of the start is pending, DCM_PENDING after each cycle, loss of the supply",
+   "expected": "first start: SHM_E_FAULT, status LOCKED and ALARM, history count 3 with cause NV, handed out as locked, that record stored signed with one write, no reset request, no security event, ShM_Write returns SHM_E_UNINIT, alarm of the SMU set. Software reset and loss of the supply: SHM_E_FAULT both times, count 3 with cause NV, now from the authentic record (status of the copy 0), handed out as locked, no reset request. Routine: pending with a positive response code, E_OK after 3 cycles, one security event ShM_HistoryErased, block holds the signed record with count 0; the running start stays LOCKED and ShM_Write returns SHM_E_UNINIT. Every following start: SHM_E_OK, status 0, history count 0, status of the copy 0, data exchange works, nothing handed out, no write request, no alarm, no Dem event, no security event. Repair: SHM_E_FAULT and count 3 with cause NV; status NO_DATA and PENDING for the unwritten block, with NOT_AUTHENTIC and one security event ShM_HistoryForged for the record of the other key; the routine ends with E_OK within 10 cycles although it was started during the write of the lock record; block count 0; the start after it returns SHM_E_OK with history count 0. No change of the data of a pending job. Without nvFailClosed (test_tc3xx_failopen): the first start and the starts after the repair return SHM_E_OK with history count 0, ShM_Write works, a record with count 0 is stored without the routine",
+   "rationale": "the example locks every start that finds no authentic copy, so a new ECU is locked: the way from there to a running ECU must exist, must be the erase routine and nothing else, and must work again after a repair of the data flash (IR-038, IR-040)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-62",
+   "title": "TC3xx ECU reaction: the read of the history copy at the start is repeated after a fault that may pass",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c (read of the copy at the start), start-up and 10 ms task of the example integration with the example configuration (2 repetitions), and the models of NVRAM Manager, Csm, SMU, Dem and IdsM",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "equivalence classes",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction. The expected MAC of a record is computed by the test with its own call of the software AES-CMAC and the key of the history, not by the Csm mock",
+   "inputs": "each followed by a loss of the supply. Authentic record with count 1, no fault. The first 1 and the first 2 read jobs ending with each of NVM_REQ_NOT_OK, INTEGRITY_FAILED and BLOCK_SKIPPED, then 3 cycles and a status call by COM in user mode. Authentic record with the limit and 2 failing read jobs. Count 1 and 3 failing read jobs, one cycle. Count 2 and the first 1 and 2 read requests rejected. Count 2 and the first 1 and 2 Csm calls failing, one cycle; 8 Csm calls failing; one failing read job together with one failing Csm call. Not to be repeated: read job ending with NV_INVALIDATED; record with a wrong CRC; record with one changed MAC bit after one failed read job; Csm returning E_OK without verification result; read job stalled; NvM_GetErrorStatus failing, one cycle. Image of the work data preset with an authentic record without reaction and a read job that reports success without delivering data; the same in the repetition after a failed job that handed out the record. Reaction of CTRL, one failing read job, watchdog reset. Repetition count of the work data set to its maximum, status call, loss of the supply",
+   "expected": "no fault: one read request, one Csm call, status 0, no Dem event. Failed jobs that pass: as many read requests as failures plus one, SHM_E_OK, history count 1 and cause of the record, status RETRIED only, nothing handed out, Dem event ShM_HistoryRead exactly once in 3 cycles and no other Dem event, no write request, status 0 for a caller in user mode. Lock record found in the third attempt: SHM_E_FAULT, 3 read requests, history count 3 with the cause of the record, status RETRIED. Three failing jobs: exactly 3 read requests, a start without authentic copy (SHM_E_FAULT and count 3 with cause NV; without nvFailClosed SHM_E_OK and count 0), status NO_DATA, PENDING and RETRIED, Dem event once. Rejected requests: that many rejected, one accepted, SHM_E_OK, count 2, status RETRIED. Csm errors that pass: one Csm call and one read request more than failures, verify job, count 2, status RETRIED, no security event, Dem event once; 8 failing calls: exactly 3 Csm calls and 3 read requests, start without authentic copy, status NO_DATA, PENDING and RETRIED; job and Csm failing once each: 3 read requests, count 2. Not repeated: NV_INVALIDATED, wrong CRC (Csm not called), missing verification result (one Csm call, NOT_AUTHENTIC) with one read request and without RETRIED; stalled job: one read request, waited for in all 3 attempts (60078 runs of the memory stack, job still pending), status RETRIED; wrong MAC after a failed job with 2 read requests, one Csm call and status NO_DATA, NOT_AUTHENTIC, PENDING and RETRIED; no answer of the NVRAM Manager without any request and without the Dem event; each a start without authentic copy. Preset image: a start without authentic copy with one read request and status NO_DATA and PENDING; in the repetition 2 read requests and RETRIED in addition. Warm start: 2 read requests, history count 1 from the RAM, RETRIED without NO_DATA. Work data: any count other than 0 is the bit RETRIED; cleared by the next start. No request while a job was pending and no change of the data of a pending job",
+   "rationale": "with nvFailClosed one transient fault of the memory stack or the HSM at a cold start would lock the ECU until a workshop erase; the repetition has to cover exactly the faults that may pass, stay bounded, give no second try for a record the HSM rejected, and leave a trace (IR-042)"
+  },
+  {
+   "status": "Released",
+   "priority": "Should-run",
+   "id": "TC-63",
+   "title": "TC3xx ECU reaction: more repetitions of the read than allowed is a configuration error",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c and the start-up of the example integration with a sixth configuration: as TC-58, but with 8 repetitions of the read",
+   "methods": [
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "as TC-58, with nvReadRetries = SHM_TC3XX_SAFESTATE_MAX_NV_RETRIES + 1; authentic record with count 1 in the block, history in RAM with count 2",
+   "inputs": "ShM_Tc3xx_SafeState_Init after a watchdog reset; TakeHistory; ShM_Integration_InitPreOs; start with reason power-on; one monitor cycle",
+   "expected": "SHM_E_CONFIG from both initialisations and after the loss of the supply; no read request, none rejected, no run of the memory stack and no Csm call; history in RAM unchanged, nothing handed out (SHM_E_NO_NEW_DATA); the reaction stays pending and the monitor, which was never armed, requests the watchdog reset in its first cycle; block unchanged; the timer never used",
+   "rationale": "the number of repetitions bounds the start-up time; a value above the limit must not be used silently (IR-042, first value above the range)"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-64",
+   "title": "TC3xx ECU reaction: wait before the read of the history copy is repeated",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c (read of the copy at the start), the callout ShM_Tc3xx_Cbk_NvRetryWait of the example (ShM_Tc3xx_Cbk.c), start-up of the example integration with the example configuration (2 repetitions, 10 ms wait), and the models of NVRAM Manager, Csm, GPT driver, Dem and IdsM",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "equivalence classes",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction. The expected MAC of a record is computed by the test with its own call of the software AES-CMAC and the key of the history, not by the Csm mock; model of one one-shot channel of the GPT driver at 1000 ticks per millisecond: stopped after a reset, each call of Gpt_GetTimeElapsed while it runs takes 250 ticks, the channel stays at its target time; the time waited since the reset is counted",
+   "inputs": "each followed by a loss of the supply unless stated. Authentic record, no fault. The first 1, 2, 3 and 4 read requests rejected. One failing read job together with one failing Csm call. Record with a wrong MAC; block reported as empty; read job stalled. Csm failing until 1 tick, 5 ms, 10 ms, 10 ms + 1 tick, 20 ms, 20 ms + 1 tick and 50 ms were waited since the reset, one monitor cycle each; read requests of the NVRAM Manager rejected until the same 7 times, with a record that holds the limit. Csm failing until 10 ms, loss of the supply, watchdog reset. One failing read job with a timer step of 3000 ticks, with a step larger than the time, and with a timer that does not count. Callout called directly with 1 ms and, with a step of 100000 ticks, with 1000 ms. Two failing write jobs during a reaction of CTRL, cycles until the copy is stored",
+   "expected": "no fault: timer not started and not read. Rejected requests: one wait before each repetition and none after the last attempt (1, 2, 2 and 2 waits), each with a target of 10000 ticks, 40 readings of the timer and 39 runs of the memory stack, each timer stopped; time waited 10 ms per wait; with 1 and 2 rejections SHM_E_OK and the record used, with 3 and 4 a start without authentic copy (SHM_E_FAULT and count 3 with cause NV; without nvFailClosed SHM_E_OK and count 0). Job and Csm failing: 2 waits. Wrong MAC and empty block: no wait. Stalled job: 2 waits and 60078 runs of the memory stack. Csm ready at 1 tick, 5 ms and 10 ms: 2 attempts, 10 ms waited, SHM_E_OK, record used, status RETRIED; at 10 ms + 1 tick and 20 ms: 3 attempts, 20 ms waited, record used; at 20 ms + 1 tick and 50 ms: 3 attempts, 20 ms waited, start without authentic copy, status NO_DATA, PENDING and RETRIED; in all cases as many Csm calls and read requests as attempts, no security event, Dem event ShM_HistoryRead once. NVRAM Manager: the same numbers of attempts and waits, rejected requests one less than attempts and one accepted, SHM_E_FAULT with the lock and the cause of the record where it was read. Warm start: one wait again, the time starts with the reset. Step 3000: 4 readings, exactly 10 ms waited; step beyond the time: one reading. Timer not counting: wait ended after 100000 passes, timer stopped, record used. Direct call: targets 1000 and 1 000 000 ticks, that time waited, two starts and two stops. Failing writes: timer not used. The timer is never started while it runs, never stopped while it does not run, never started with 0; no request while a job was pending",
+   "rationale": "a memory stack or an HSM that is not ready right after the reset fails every immediate repetition; the wait has to happen exactly between the attempts, for the configured time, with the memory stack running, and must not hold the start-up if the timer fails (IR-043)"
+  },
+  {
+   "status": "Released",
+   "priority": "Should-run",
+   "id": "TC-65",
+   "title": "TC3xx ECU reaction: a longer wait before a repeated read than allowed is a configuration error",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c and the start-up of the example integration with a seventh configuration: as TC-58, but with one repetition of the read and a wait of 1001 ms",
+   "methods": [
+    "requirements-based",
+    "boundary values"
+   ],
+   "precondition": "as TC-58, with nvReadRetries = 1 and nvRetryWaitMs = SHM_TC3XX_SAFESTATE_MAX_NV_RETRY_WAIT + 1; authentic record with count 1 in the block, history in RAM with count 2",
+   "inputs": "as TC-63",
+   "expected": "as TC-63: SHM_E_CONFIG from both initialisations and after the loss of the supply, nothing read, verified, waited for or armed, history and block unchanged, reset request by the monitor",
+   "rationale": "the wait bounds the start-up time; a value above the limit must not be used silently (IR-043, first value above the range)"
+  },
+  {
+   "status": "Released",
+   "priority": "Should-run",
+   "id": "TC-66",
+   "title": "TC3xx ECU reaction: repetitions of the read without a wait",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c with an eighth configuration: as TC-58, but with 2 repetitions of the read and nvRetryWaitMs = 0; callout of the example, models of NVRAM Manager, Csm and GPT driver",
+   "methods": [
+    "requirements-based",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "as TC-58, with nvReadRetries = 2 and nvRetryWaitMs = 0; authentic record with count 1 in the block",
+   "inputs": "each followed by a start with reason power-on: the first 2 read jobs failing; Csm failing until 1 tick was waited; read requests rejected until 1 tick was waited; a read job of 30 steps (3 attempts of 10) and one of 31 steps",
+   "expected": "failing jobs: 3 read requests, SHM_E_OK, history count 1 from the record, status RETRIED. Csm not ready: 3 Csm calls and 3 read requests, SHM_E_FAULT, history count 3 with cause NV, status NO_DATA, PENDING and RETRIED, no time waited. Read requests not accepted: 3 rejected, SHM_E_FAULT, no run of the memory stack. Read job of 30 steps: one read request, 30 runs of the memory stack, SHM_E_OK, record used, status RETRIED; of 31 steps: one read request, 30 runs, SHM_E_FAULT, job left pending, no request while it was pending. In all cases the timer is neither started nor read: the callout is not called",
+   "rationale": "with a wait of 0 the callout must not be called, and the repetition must work as before (IR-042, IR-043, lower boundary); shows what the wait is for: without it a component that needs any time at all is not survived"
+  },
+  {
+   "status": "Released",
+   "priority": "Must-run",
+   "id": "TC-67",
+   "title": "TC3xx ECU reaction: a read job of the history copy that has not ended is waited for in the next attempt",
+   "level": "SW integration",
+   "object": "ShM_Tc3xx_SafeState.c (read of the copy at the start, monitor), the callout of the wait of the example, start-up of the example integration with the example configuration (20000 steps per attempt, 2 repetitions, 10 ms wait = 39 runs of the memory stack per wait), and the models of NVRAM Manager, Csm, GPT driver, Dem and IdsM",
+   "methods": [
+    "requirements-based",
+    "interface",
+    "fault injection",
+    "boundary values"
+   ],
+   "precondition": "stubs reset; OS tables and memory protection registers of the core as a correct OS and linker configuration provides them; keys loaded; both Fee records = 0; model of the SMU in the RUN state, an accepted alarm moves it to the FAULT state; model of the Watchdog Manager accepts every checkpoint; model of the NVRAM Manager with one redundant block (two NV blocks, each found in order or damaged by the NVRAM Manager) that holds a signed record without reaction (count 0), as the erase routine leaves it at the end of line, one job at a time, a job ends in the second run of its main function, a write takes the data for the NV block that was not read at half of its time and for the other one at its end, a read delivers the first NV block in order, a reset drops a pending job; Csm mock with a software AES-CMAC and the key of the history for its two jobs; reset reason of the Mcu mock = power-on; ShM_Integration_InitPreOs returned SHM_E_OK. Example configuration: software alarm 3, fault signalling protocol commanded, reset after 5 cycles of the monitor, limit 3 starts, healing after 6000 cycles, every partition leads to the ECU reaction and is supervised; NvM block for the copy of the history, at most 20000 runs of the memory stack for the read at the start, the read repeated at most twice after a fault that may pass, each time after a wait of 10 ms, 50 cycles for a write; a start that needs the copy and finds no authentic one is locked (nvFailClosed). The program test_tc3xx_failopen runs the same test case with the example built without that option; where the expected result differs, both are given. A reset is simulated: models of SMU, Watchdog Manager, NVRAM Manager (pending job dropped, block kept), Dem and IdsM reset, state of the monitor cleared, reset reason set, start-up of the example run again; history and request objects keep their content. A loss of the supply is simulated as a reset with reason power-on after the history in RAM and the request objects were filled with a pattern. A monitor cycle is the 10 ms task of the basic software followed by one run of NvM_MainFunction. The expected MAC of a record is computed by the test with its own call of the software AES-CMAC and the key of the history, not by the Csm mock; model of one one-shot channel of the GPT driver at 1000 ticks per millisecond: stopped after a reset, each call of Gpt_GetTimeElapsed while it runs takes 250 ticks, the channel stays at its target time; the time waited since the reset is counted; on request of the test a job of the NVRAM Manager makes no progress for a given number of runs, the NVRAM Manager fills the buffer of a read request with a mark when it accepts it, or stops telling its state after a given number of calls",
+   "inputs": "each followed by a loss of the supply unless stated. Read job of 20000 steps. Read job, with a record one below the limit, of 20001, 20039, 20040, 40039, 40040, 60078 and 60079 steps, then 3 monitor cycles. Lock record with a read job of 20005 steps. Stalled read job with the buffer marked. Job that makes no progress for 20003 runs and then fails once; the same after 40081 runs. Read job of 20005 steps with a wrong MAC, with the result NV_INVALIDATED, and (no progress for 20003 runs) with one failing Csm call. Stalled job with the NVRAM Manager not telling its state from the second attempt on. Read job of 60081 steps, monitor cycles until it has ended. Reaction of CTRL, watchdog reset with a read job of 20001 steps",
+   "expected": "20000 steps: SHM_E_OK without repetition, timer not used. 20001 and 20039 steps (the job ends in the first wait): record used, 20039 runs of the memory stack; 20040 and 40039 steps (in the second attempt): 20040 and 40039 runs; 40040 steps (in the second wait): 40078 runs, 2 waits; 60078 steps (last step of the last attempt): 60078 runs; in these cases SHM_E_OK, count and cause of the record, status RETRIED, Dem event ShM_HistoryRead once, no security event, and no write of the copy by the monitor. 60079 steps: start without authentic copy, job still pending, status NO_DATA, PENDING and RETRIED, 2 waits. Always exactly one read request, none rejected or refused, none while a job was pending. Late lock record: SHM_E_FAULT with its count and cause. Marked buffer: unchanged in every byte after the start, no Csm call. Late failure: second read request after a wait, record used; in the last attempt: one request, start without authentic copy, nothing pending, the monitor stores the history. Late wrong MAC: final, one request, one wait, status NOT_AUTHENTIC, security event once. Late empty block: final, one request, one wait. Late Csm error: read and verified again, record used. No state from the NVRAM Manager: taken as pending, one request. Job pending after the start: no write request until it has ended, then one write of the history of this start. Warm start: one request, history from the RAM, status RETRIED",
+   "rationale": "a job in progress cannot be ended and requested again [SWS_NvM_00537], and the buffer belongs to the NVRAM Manager while it runs; a memory stack that is slow once must not cost the copy and, with nvFailClosed, lock the ECU, and the extra time must be exactly the attempts and waits configured (IR-044)"
+  }
+ ]
+}

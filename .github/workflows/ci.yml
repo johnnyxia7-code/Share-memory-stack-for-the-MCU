@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc-release,   cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Release" }
+          - { name: clang-release, cc: clang, flags: "-DCMAKE_BUILD_TYPE=Release" }
+          - { name: gcc-sanitize,  cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Debug -DSHM_SANITIZE=ON" }
+          # 32-bit data model: uint32 and uint32_t are different types, as on TriCore
+          - { name: gcc-32bit,     cc: gcc,   flags: "-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS=-m32", multilib: true }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install 32-bit libraries
+        if: ${{ matrix.multilib }}
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - name: Configure
+        run: CC=${{ matrix.cc }} cmake -S . -B build ${{ matrix.flags }}
+      - name: Build (warnings are errors)
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with coverage
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DSHM_COVERAGE=ON
+          cmake --build build
+      - name: Run requirement based tests
+        run: |
+          ./build/test_shm
+          ./build/test_badcfg
+          ./build/test_tc3xx
+          ./build/test_tc3xx_failopen
+          ./build/test_tc3xx_altcfg1
+          ./build/test_tc3xx_altcfg2
+          ./build/test_tc3xx_altcfg3
+          ./build/test_tc3xx_altcfg4
+          ./build/test_tc3xx_altcfg5
+          ./build/test_tc3xx_altcfg6
+          ./build/test_tc3xx_altcfg7
+          ./build/test_tc3xx_altcfg8
+      - name: Coverage gate (stack)
+        run: python3 tools/coverage_gate.py build/CMakeFiles/shm.dir/src
+      - name: Coverage gate (TC3xx port)
+        run: python3 tools/coverage_gate.py build/CMakeFiles/shm_autosar.dir/port/tc3xx
+      - name: Coverage gate (ShM_FvM, ShM_PduR)
+        run: python3 tools/coverage_gate.py build/CMakeFiles/shm_autosar.dir/bsw
+
+  static-analysis:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Traceability (requirements <-> test cases)
+        run: python3 tools/trace.py
+      - name: Test case catalog (catalog <-> test code <-> requirements)
+        run: python3 tools/test_catalog.py
+      - name: Install cppcheck
+        run: sudo apt-get update && sudo apt-get install -y cppcheck
+      - name: MISRA C:2012 screening
+        run: python3 tools/misra_gate.py
