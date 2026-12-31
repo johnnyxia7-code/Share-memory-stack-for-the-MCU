@@ -55,10 +55,14 @@ typedef struct {
     Std_TransformerClass     transformerClass;
 } Std_TransformerError;
 
+/* Forwarded transformer status (draft in R22-11).  The specification reuses the
+ * names E_SAFETY_INVALID_REP/SEQ for these values although the safety error
+ * table assigns 0x41/0x42 to them; the forward codes therefore carry their own
+ * prefix here.                                                               */
 typedef uint8 Std_TransformerForwardCode;
-#define E_SAFETY_INVALID_REP                  0x01u
-#define E_SAFETY_INVALID_SEQ                  0x02u
-#define E_SAFETY_INVALID_CRC                  0x03u
+#define STD_TRANSFORMER_FORWARD_INVALID_REP   0x01u
+#define STD_TRANSFORMER_FORWARD_INVALID_SEQ   0x02u
+#define STD_TRANSFORMER_FORWARD_INVALID_CRC   0x03u
 
 typedef struct {
     Std_TransformerForwardCode errorCode;

@@ -1,0 +1,788 @@
+/**
+ * @file    SomeIpXf.c
+ * @brief   SOME/IP Transformer: table driven serializer and deserializer.
+ *
+ * The type descriptors are walked recursively; the depth is bounded by the
+ * nesting of the described data types and additionally limited to
+ * SOMEIPXF_MAX_NESTING, so the stack usage is known at configuration time.
+ */
+#include <string.h>
+
+#include "SomeIpXf.h"
+#include "SomeIpXf_Cfg.h"
+
+#if (SOMEIPXF_DEV_ERROR_DETECT == STD_ON)
+#include "Det.h"
+#define SOMEIPXF_DET_REPORT(api, err)   (void)Det_ReportError(SOMEIPXF_MODULE_ID, 0u, (api), (err))
+#else
+#define SOMEIPXF_DET_REPORT(api, err)
+#endif
+
+#ifndef SOMEIPXF_MAX_NESTING
+#define SOMEIPXF_MAX_NESTING            8u
+#endif
+
+/* Header layout (offsets inside the transformer buffer) */
+#define SOMEIPXF_HDR_CLIENT_ID          0u
+#define SOMEIPXF_HDR_SESSION_ID         2u
+#define SOMEIPXF_HDR_PROTOCOL_VERSION   4u
+#define SOMEIPXF_HDR_INTERFACE_VERSION  5u
+#define SOMEIPXF_HDR_MESSAGE_TYPE       6u
+#define SOMEIPXF_HDR_RETURN_CODE        7u
+
+const SomeIpXf_TypeType SomeIpXf_Type_boolean = { SOMEIPXF_BOOLEAN, 1u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_uint8   = { SOMEIPXF_UINT8,   1u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_sint8   = { SOMEIPXF_SINT8,   1u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_uint16  = { SOMEIPXF_UINT16,  2u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_sint16  = { SOMEIPXF_SINT16,  2u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_uint32  = { SOMEIPXF_UINT32,  4u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_sint32  = { SOMEIPXF_SINT32,  4u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_uint64  = { SOMEIPXF_UINT64,  8u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_sint64  = { SOMEIPXF_SINT64,  8u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_float32 = { SOMEIPXF_FLOAT32, 4u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+const SomeIpXf_TypeType SomeIpXf_Type_float64 = { SOMEIPXF_FLOAT64, 8u, 0u, NULL_PTR, 0u, NULL_PTR, 0u, 0u, 0u, 0u, 0u };
+
+static boolean SomeIpXf_Initialized = FALSE;
+
+/* ------------------------------------------------------------------------- */
+/* Byte stream writer / reader                                                */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8*  buf;
+    uint32  size;           /* capacity of buf                               */
+    uint32  pos;
+    uint8   pendingAlign;   /* alignment to apply before the next element    */
+    boolean bigEndian;
+    boolean ok;
+} SomeIpXf_WriterType;
+
+typedef struct {
+    const uint8* buf;
+    uint32  limit;          /* end of the region that may be read            */
+    uint32  pos;
+    uint8   pendingAlign;
+    boolean bigEndian;
+    boolean ok;
+} SomeIpXf_ReaderType;
+
+static void SomeIpXf_PutRaw(uint8* dst, uint64 value, uint8 numBytes, boolean bigEndian)
+{
+    uint8 i;
+
+    for (i = 0u; i < numBytes; i++) {
+        uint8 shift = (uint8)(8u * ((bigEndian == TRUE) ? (uint8)(numBytes - 1u - i) : i));
+        dst[i] = (uint8)(value >> shift);
+    }
+}
+
+static uint64 SomeIpXf_GetRaw(const uint8* src, uint8 numBytes, boolean bigEndian)
+{
+    uint64 value = 0u;
+    uint8  i;
+
+    for (i = 0u; i < numBytes; i++) {
+        uint8 shift = (uint8)(8u * ((bigEndian == TRUE) ? (uint8)(numBytes - 1u - i) : i));
+        value |= ((uint64)src[i]) << shift;
+    }
+    return value;
+}
+
+/* Inserts the padding requested by a preceding variable length element. */
+static void SomeIpXf_WriterAlign(SomeIpXf_WriterType* w)
+{
+    if (w->pendingAlign > 1u) {
+        while ((w->ok == TRUE) && ((w->pos % w->pendingAlign) != 0u)) {
+            if (w->pos < w->size) {
+                w->buf[w->pos] = 0u;
+                w->pos++;
+            } else {
+                w->ok = FALSE;
+            }
+        }
+    }
+    w->pendingAlign = 0u;
+}
+
+static void SomeIpXf_WriterPut(SomeIpXf_WriterType* w, uint64 value, uint8 numBytes)
+{
+    SomeIpXf_WriterAlign(w);
+    if ((w->ok == FALSE) || ((w->size - w->pos) < numBytes)) {
+        w->ok = FALSE;
+        return;
+    }
+    SomeIpXf_PutRaw(&w->buf[w->pos], value, numBytes, w->bigEndian);
+    w->pos += numBytes;
+}
+
+/* Back-patches a length field; fails if the value does not fit into it. */
+static void SomeIpXf_WriterPatchLength(SomeIpXf_WriterType* w, uint32 fieldPos, uint32 length, uint8 numBytes)
+{
+    if (w->ok == FALSE) {
+        return;
+    }
+    if (((numBytes == 1u) && (length > 0xFFu)) || ((numBytes == 2u) && (length > 0xFFFFu))) {
+        w->ok = FALSE;
+        return;
+    }
+    SomeIpXf_PutRaw(&w->buf[fieldPos], length, numBytes, w->bigEndian);
+}
+
+static void SomeIpXf_ReaderAlign(SomeIpXf_ReaderType* r)
+{
+    if (r->pendingAlign > 1u) {
+        uint32 rest = r->pos % r->pendingAlign;
+
+        if (rest != 0u) {
+            uint32 skip = (uint32)r->pendingAlign - rest;
+
+            if ((r->limit - r->pos) < skip) {
+                r->ok = FALSE;
+            } else {
+                r->pos += skip;
+            }
+        }
+    }
+    r->pendingAlign = 0u;
+}
+
+static uint64 SomeIpXf_ReaderGet(SomeIpXf_ReaderType* r, uint8 numBytes)
+{
+    uint64 value;
+
+    SomeIpXf_ReaderAlign(r);
+    if ((r->ok == FALSE) || ((r->limit - r->pos) < numBytes)) {
+        r->ok = FALSE;
+        return 0u;
+    }
+    value = SomeIpXf_GetRaw(&r->buf[r->pos], numBytes, r->bigEndian);
+    r->pos += numBytes;
+    return value;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Basic types                                                                */
+/* ------------------------------------------------------------------------- */
+
+static uint8 SomeIpXf_BasicSize(SomeIpXf_TypeKindType kind)
+{
+    uint8 size;
+
+    switch (kind) {
+        case SOMEIPXF_BOOLEAN: case SOMEIPXF_UINT8: case SOMEIPXF_SINT8:     size = 1u; break;
+        case SOMEIPXF_UINT16:  case SOMEIPXF_SINT16:                         size = 2u; break;
+        case SOMEIPXF_UINT32:  case SOMEIPXF_SINT32: case SOMEIPXF_FLOAT32:  size = 4u; break;
+        case SOMEIPXF_UINT64:  case SOMEIPXF_SINT64: case SOMEIPXF_FLOAT64:  size = 8u; break;
+        default:                                                             size = 0u; break;
+    }
+    return size;
+}
+
+/* Reads a basic value from its C object (alignment safe). */
+static uint64 SomeIpXf_LoadBasic(SomeIpXf_TypeKindType kind, const uint8* obj)
+{
+    uint64 raw = 0u;
+
+    switch (SomeIpXf_BasicSize(kind)) {
+        case 1u: raw = (kind == SOMEIPXF_BOOLEAN) ? (uint64)((obj[0] != 0u) ? 1u : 0u) : (uint64)obj[0]; break;
+        case 2u: { uint16 v; (void)memcpy(&v, obj, sizeof(v)); raw = v; } break;
+        case 4u: { uint32 v; (void)memcpy(&v, obj, sizeof(v)); raw = v; } break;
+        case 8u: (void)memcpy(&raw, obj, sizeof(raw)); break;
+        default: break;
+    }
+    return raw;
+}
+
+static void SomeIpXf_StoreBasic(SomeIpXf_TypeKindType kind, uint8* obj, uint64 raw)
+{
+    switch (SomeIpXf_BasicSize(kind)) {
+        case 1u: obj[0] = (kind == SOMEIPXF_BOOLEAN) ? (uint8)((raw != 0u) ? 1u : 0u) : (uint8)raw; break;
+        case 2u: { uint16 v = (uint16)raw; (void)memcpy(obj, &v, sizeof(v)); } break;
+        case 4u: { uint32 v = (uint32)raw; (void)memcpy(obj, &v, sizeof(v)); } break;
+        case 8u: (void)memcpy(obj, &raw, sizeof(raw)); break;
+        default: break;
+    }
+}
+
+/* Size indicator of a variable size array in its C representation. */
+static uint32 SomeIpXf_LoadSize(const SomeIpXf_TypeType* type, const uint8* obj)
+{
+    uint32 count = 0u;
+
+    switch (type->sizeBytes) {
+        case 1u: count = obj[type->sizeOffset]; break;
+        case 2u: { uint16 v; (void)memcpy(&v, &obj[type->sizeOffset], sizeof(v)); count = v; } break;
+        case 4u: (void)memcpy(&count, &obj[type->sizeOffset], sizeof(count)); break;
+        default: break;
+    }
+    return count;
+}
+
+static void SomeIpXf_StoreSize(const SomeIpXf_TypeType* type, uint8* obj, uint32 count)
+{
+    switch (type->sizeBytes) {
+        case 1u: obj[type->sizeOffset] = (uint8)count; break;
+        case 2u: { uint16 v = (uint16)count; (void)memcpy(&obj[type->sizeOffset], &v, sizeof(v)); } break;
+        case 4u: (void)memcpy(&obj[type->sizeOffset], &count, sizeof(count)); break;
+        default: break;
+    }
+}
+
+static boolean SomeIpXf_LengthFieldValid(uint8 numBytes)
+{
+    return (boolean)((numBytes == 0u) || (numBytes == 1u) || (numBytes == 2u) || (numBytes == 4u));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Serialization                                                              */
+/* ------------------------------------------------------------------------- */
+
+static void SomeIpXf_Serialize(SomeIpXf_WriterType* w, const SomeIpXf_TypeType* type, const uint8* obj,
+                               uint8 depth)
+{
+    uint32 lengthPos = 0u;
+    uint32 start;
+    uint32 i;
+    uint8  lengthField;
+
+    if (w->ok == FALSE) {
+        return;
+    }
+    if ((type == NULL_PTR) || (depth > SOMEIPXF_MAX_NESTING) ||
+        (SomeIpXf_LengthFieldValid(type->lengthFieldSize) == FALSE)) {
+        w->ok = FALSE;
+        return;
+    }
+
+    switch (type->kind) {
+        case SOMEIPXF_STRUCT:
+        case SOMEIPXF_ARRAY:
+            lengthField = type->lengthFieldSize;
+            if (lengthField > 0u) {
+                SomeIpXf_WriterAlign(w);
+                lengthPos = w->pos;
+                SomeIpXf_WriterPut(w, 0u, lengthField);
+            }
+            start = w->pos;
+            if (type->kind == SOMEIPXF_STRUCT) {
+                for (i = 0u; i < type->numMembers; i++) {       /* depth-first, in declaration order */
+                    SomeIpXf_Serialize(w, type->members[i].type, &obj[type->members[i].offset],
+                                       (uint8)(depth + 1u));
+                }
+            } else if (type->element != NULL_PTR) {
+                for (i = 0u; i < type->numElements; i++) {
+                    SomeIpXf_Serialize(w, type->element, &obj[i * type->element->size], (uint8)(depth + 1u));
+                }
+            } else {
+                w->ok = FALSE;
+            }
+            if (lengthField > 0u) {
+                SomeIpXf_WriterPatchLength(w, lengthPos, w->pos - start, lengthField);
+            }
+            break;
+
+        case SOMEIPXF_DYNAMIC_ARRAY: {
+            uint32 count = SomeIpXf_LoadSize(type, obj);
+
+            lengthField = (type->lengthFieldSize == 0u) ? 4u : type->lengthFieldSize;
+            if ((type->element == NULL_PTR) || (count > type->numElements)) {
+                w->ok = FALSE;
+                break;
+            }
+            SomeIpXf_WriterAlign(w);
+            lengthPos = w->pos;
+            SomeIpXf_WriterPut(w, 0u, lengthField);
+            start = w->pos;
+            for (i = 0u; i < count; i++) {
+                SomeIpXf_Serialize(w, type->element, &obj[type->dataOffset + (i * type->element->size)],
+                                   (uint8)(depth + 1u));
+            }
+            SomeIpXf_WriterPatchLength(w, lengthPos, w->pos - start, lengthField);
+            /* Padding is only emitted if further data follows (SWS_SomeIpXf_00259). */
+            w->pendingAlign = type->alignment;
+            break;
+        }
+
+        default:
+            SomeIpXf_WriterPut(w, SomeIpXf_LoadBasic(type->kind, obj), SomeIpXf_BasicSize(type->kind));
+            break;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Deserialization                                                            */
+/* ------------------------------------------------------------------------- */
+
+static void SomeIpXf_Deserialize(SomeIpXf_ReaderType* r, const SomeIpXf_TypeType* type, uint8* obj, uint8 depth)
+{
+    uint32 savedLimit = r->limit;
+    uint32 end        = r->limit;
+    uint32 i;
+    uint8  lengthField;
+
+    if (r->ok == FALSE) {
+        return;
+    }
+    if ((type == NULL_PTR) || (depth > SOMEIPXF_MAX_NESTING) ||
+        (SomeIpXf_LengthFieldValid(type->lengthFieldSize) == FALSE)) {
+        r->ok = FALSE;
+        return;
+    }
+
+    switch (type->kind) {
+        case SOMEIPXF_STRUCT:
+        case SOMEIPXF_ARRAY:
+            lengthField = type->lengthFieldSize;
+            if (lengthField > 0u) {
+                uint32 length = (uint32)SomeIpXf_ReaderGet(r, lengthField);
+
+                if ((r->ok == FALSE) || ((r->limit - r->pos) < length)) {
+                    r->ok = FALSE;
+                    break;
+                }
+                end      = r->pos + length;
+                r->limit = end;
+            }
+            if (type->kind == SOMEIPXF_STRUCT) {
+                for (i = 0u; i < type->numMembers; i++) {
+                    SomeIpXf_Deserialize(r, type->members[i].type, &obj[type->members[i].offset],
+                                         (uint8)(depth + 1u));
+                }
+            } else if (type->element != NULL_PTR) {
+                for (i = 0u; i < type->numElements; i++) {
+                    SomeIpXf_Deserialize(r, type->element, &obj[i * type->element->size], (uint8)(depth + 1u));
+                }
+            } else {
+                r->ok = FALSE;
+            }
+            if ((lengthField > 0u) && (r->ok == TRUE)) {
+                r->pos = end;               /* skip members this version does not know (SWS_SomeIpXf_00219) */
+            }
+            r->limit = savedLimit;
+            break;
+
+        case SOMEIPXF_DYNAMIC_ARRAY: {
+            uint32 length;
+            uint32 count = 0u;
+
+            lengthField = (type->lengthFieldSize == 0u) ? 4u : type->lengthFieldSize;
+            if (type->element == NULL_PTR) {
+                r->ok = FALSE;
+                break;
+            }
+            length = (uint32)SomeIpXf_ReaderGet(r, lengthField);
+            if ((r->ok == FALSE) || ((r->limit - r->pos) < length)) {
+                r->ok = FALSE;
+                break;
+            }
+            end      = r->pos + length;
+            r->limit = end;
+            while ((r->ok == TRUE) && (r->pos < end) && (count < type->numElements)) {
+                SomeIpXf_Deserialize(r, type->element, &obj[type->dataOffset + (count * type->element->size)],
+                                     (uint8)(depth + 1u));
+                count++;
+            }
+            if (r->ok == TRUE) {
+                r->pos = end;               /* elements beyond the capacity are skipped (SWS_SomeIpXf_00223) */
+                SomeIpXf_StoreSize(type, obj, count);
+            }
+            r->limit        = savedLimit;
+            r->pendingAlign = type->alignment;
+            break;
+        }
+
+        default: {
+            uint64 raw = SomeIpXf_ReaderGet(r, SomeIpXf_BasicSize(type->kind));
+
+            if (r->ok == TRUE) {
+                SomeIpXf_StoreBasic(type->kind, obj, raw);
+            }
+            break;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Header handling                                                            */
+/* ------------------------------------------------------------------------- */
+
+static void SomeIpXf_WriteHeader(uint8* buffer, uint16 clientId, uint16 sessionId, uint8 interfaceVersion,
+                                 uint8 messageType, uint8 returnCode)
+{
+    buffer[SOMEIPXF_HDR_CLIENT_ID]              = (uint8)(clientId >> 8);
+    buffer[SOMEIPXF_HDR_CLIENT_ID + 1u]         = (uint8)clientId;
+    buffer[SOMEIPXF_HDR_SESSION_ID]             = (uint8)(sessionId >> 8);
+    buffer[SOMEIPXF_HDR_SESSION_ID + 1u]        = (uint8)sessionId;
+    buffer[SOMEIPXF_HDR_PROTOCOL_VERSION]       = SOMEIPXF_PROTOCOL_VERSION;
+    buffer[SOMEIPXF_HDR_INTERFACE_VERSION]      = interfaceVersion;
+    buffer[SOMEIPXF_HDR_MESSAGE_TYPE]           = messageType;
+    buffer[SOMEIPXF_HDR_RETURN_CODE]            = returnCode;
+}
+
+/* Checks length, protocol and interface version of a received message. */
+static uint8 SomeIpXf_CheckHeader(const uint8* buffer, uint32 bufferLength, uint8 interfaceVersion)
+{
+    if (bufferLength < SOMEIPXF_HEADER_LENGTH) {
+        return E_SER_MALFORMED_MESSAGE;
+    }
+    if (buffer[SOMEIPXF_HDR_PROTOCOL_VERSION] != SOMEIPXF_PROTOCOL_VERSION) {
+        return E_SER_WRONG_PROTOCOL_VERSION;
+    }
+    if (buffer[SOMEIPXF_HDR_INTERFACE_VERSION] != interfaceVersion) {
+        return E_SER_WRONG_INTERFACE_VERSION;
+    }
+    return E_OK;
+}
+
+static void SomeIpXf_ReadTransactionHandle(const uint8* buffer, Rte_Cs_TransactionHandleType* handle)
+{
+    handle->clientId        = (uint16)(((uint16)buffer[SOMEIPXF_HDR_CLIENT_ID] << 8) |
+                                       buffer[SOMEIPXF_HDR_CLIENT_ID + 1u]);
+    handle->sequenceCounter = (uint16)(((uint16)buffer[SOMEIPXF_HDR_SESSION_ID] << 8) |
+                                       buffer[SOMEIPXF_HDR_SESSION_ID + 1u]);
+}
+
+/* Common entry check of the transformer functions. */
+static boolean SomeIpXf_EntryOk(boolean pointersValid, uint8 apiId)
+{
+    if (SomeIpXf_Initialized == FALSE) {
+        SOMEIPXF_DET_REPORT(apiId, SOMEIPXF_E_UNINIT);
+        return FALSE;
+    }
+    if (pointersValid == FALSE) {
+        SOMEIPXF_DET_REPORT(apiId, SOMEIPXF_E_PARAM_POINTER);
+        return FALSE;
+    }
+    (void)apiId;
+    return TRUE;
+}
+
+/* Serializes a list of arguments behind the header and reports the used length. */
+static uint8 SomeIpXf_SerializeArgs(uint8* buffer, uint32 bufferSize, uint32* bufferLength,
+                                    SomeIpXf_ByteOrderType byteOrder, const SomeIpXf_TypeType* const* types,
+                                    const void* const* args, uint8 numArgs)
+{
+    SomeIpXf_WriterType w;
+    uint8               i;
+
+    w.buf          = buffer;
+    w.size         = bufferSize;
+    w.pos          = SOMEIPXF_HEADER_LENGTH;
+    w.pendingAlign = 0u;
+    w.bigEndian    = (boolean)(byteOrder == SOMEIPXF_BIG_ENDIAN);
+    w.ok           = (boolean)(bufferSize >= SOMEIPXF_HEADER_LENGTH);
+
+    for (i = 0u; i < numArgs; i++) {
+        if ((types == NULL_PTR) || (args == NULL_PTR) || (args[i] == NULL_PTR)) {
+            w.ok = FALSE;
+        } else {
+            SomeIpXf_Serialize(&w, types[i], (const uint8*)args[i], 0u);
+        }
+    }
+    if (w.ok == FALSE) {
+        return E_SER_GENERIC_ERROR;
+    }
+    *bufferLength = w.pos;
+    return E_OK;
+}
+
+static uint8 SomeIpXf_DeserializeArgs(const uint8* buffer, uint32 bufferLength, SomeIpXf_ByteOrderType byteOrder,
+                                      const SomeIpXf_TypeType* const* types, void* const* args, uint8 numArgs)
+{
+    SomeIpXf_ReaderType r;
+    uint8               i;
+
+    r.buf          = buffer;
+    r.limit        = bufferLength;
+    r.pos          = SOMEIPXF_HEADER_LENGTH;
+    r.pendingAlign = 0u;
+    r.bigEndian    = (boolean)(byteOrder == SOMEIPXF_BIG_ENDIAN);
+    r.ok           = TRUE;
+
+    for (i = 0u; i < numArgs; i++) {
+        if ((types == NULL_PTR) || (args == NULL_PTR) || (args[i] == NULL_PTR)) {
+            return E_SER_GENERIC_ERROR;
+        }
+        SomeIpXf_Deserialize(&r, types[i], (uint8*)args[i], 0u);
+    }
+    /* Data behind the known arguments is ignored (SWS_SomeIpXf_00016, 00169). */
+    return (r.ok == TRUE) ? (uint8)E_OK : (uint8)E_SER_MALFORMED_MESSAGE;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Module API                                                                 */
+/* ------------------------------------------------------------------------- */
+
+void SomeIpXf_Init(const SomeIpXf_ConfigType* config)
+{
+    uint16 i;
+
+    if ((config != NULL_PTR) && (config->numSrTransformers > 0u) && (config->srTransformers == NULL_PTR)) {
+        SOMEIPXF_DET_REPORT(SOMEIPXF_SID_INIT, SOMEIPXF_E_INIT_FAILED);
+        SomeIpXf_Initialized = FALSE;
+        return;
+    }
+    if (config != NULL_PTR) {
+        for (i = 0u; i < config->numSrTransformers; i++) {
+            if ((config->srTransformers[i] != NULL_PTR) && (config->srTransformers[i]->sessionCounter != NULL_PTR)) {
+                *config->srTransformers[i]->sessionCounter = 1u;        /* SWS_SomeIpXf_00213 */
+            }
+        }
+    }
+    SomeIpXf_Initialized = TRUE;
+}
+
+void SomeIpXf_DeInit(void)
+{
+    SomeIpXf_Initialized = FALSE;
+}
+
+void SomeIpXf_GetVersionInfo(Std_VersionInfoType* versionInfo)
+{
+    if (versionInfo == NULL_PTR) {
+        SOMEIPXF_DET_REPORT(SOMEIPXF_SID_GET_VERSION_INFO, SOMEIPXF_E_PARAM_POINTER);
+        return;
+    }
+    versionInfo->vendorID         = SOMEIPXF_VENDOR_ID;
+    versionInfo->moduleID         = SOMEIPXF_MODULE_ID;
+    versionInfo->sw_major_version = SOMEIPXF_SW_MAJOR_VERSION;
+    versionInfo->sw_minor_version = SOMEIPXF_SW_MINOR_VERSION;
+    versionInfo->sw_patch_version = SOMEIPXF_SW_PATCH_VERSION;
+}
+
+Std_ReturnType SomeIpXf_ExtractProtocolHeaderFields(const uint8* buffer, uint32 bufferLength,
+                                                    Std_MessageTypeType* messageType,
+                                                    Std_MessageResultType* messageResult)
+{
+    uint8 type;
+
+    if ((buffer == NULL_PTR) || (messageType == NULL_PTR) || (messageResult == NULL_PTR)) {
+        SOMEIPXF_DET_REPORT(SOMEIPXF_SID_EXTRACT_HEADER_FIELDS, SOMEIPXF_E_PARAM_POINTER);
+        return E_NOT_OK;
+    }
+    if ((bufferLength < SOMEIPXF_HEADER_LENGTH) ||                                  /* SWS_SomeIpXf_00297 */
+        (buffer[SOMEIPXF_HDR_PROTOCOL_VERSION] != SOMEIPXF_PROTOCOL_VERSION)) {    /* SWS_SomeIpXf_00298 */
+        return E_NOT_OK;
+    }
+    type = buffer[SOMEIPXF_HDR_MESSAGE_TYPE];
+    if (type == SOMEIPXF_MESSAGE_TYPE_REQUEST) {
+        *messageType = STD_MESSAGETYPE_REQUEST;
+    } else if ((type == SOMEIPXF_MESSAGE_TYPE_RESPONSE) || (type == SOMEIPXF_MESSAGE_TYPE_ERROR)) {
+        *messageType = STD_MESSAGETYPE_RESPONSE;
+    } else {
+        return E_NOT_OK;                                                            /* SWS_SomeIpXf_00299 */
+    }
+    *messageResult = ((type == SOMEIPXF_MESSAGE_TYPE_ERROR) || (buffer[SOMEIPXF_HDR_RETURN_CODE] != 0u))
+                         ? (Std_MessageResultType)STD_MESSAGERESULT_ERROR
+                         : (Std_MessageResultType)STD_MESSAGERESULT_OK;
+    return E_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Sender/receiver                                                            */
+/* ------------------------------------------------------------------------- */
+
+uint8 SomeIpXf_SR_Serialize(const SomeIpXf_SRConfigType* config, uint8* buffer, uint32* bufferLength,
+                            const void* dataElement)
+{
+    const void* args[1];
+    uint16      session = 0u;
+    uint8       result;
+
+    if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (buffer != NULL_PTR) && (bufferLength != NULL_PTR)),
+                         SOMEIPXF_SID_TRANSFORMER) == FALSE) {
+        return E_SER_GENERIC_ERROR;
+    }
+    if ((config->dataType != NULL_PTR) && (dataElement == NULL_PTR)) {
+        SOMEIPXF_DET_REPORT(SOMEIPXF_SID_TRANSFORMER, SOMEIPXF_E_PARAM_POINTER);
+        return E_SER_GENERIC_ERROR;
+    }
+
+    args[0] = dataElement;
+    result  = SomeIpXf_SerializeArgs(buffer, config->bufferSize, bufferLength, config->byteOrder,
+                                     &config->dataType, args, (config->dataType != NULL_PTR) ? 1u : 0u);
+    if (result != E_OK) {
+        return result;
+    }
+    if (config->sessionCounter != NULL_PTR) {
+        session = *config->sessionCounter;
+        /* SWS_SomeIpXf_00214 / 00215: increment, roll over from 0xFFFF to 1. */
+        *config->sessionCounter = (session == 0xFFFFu) ? 1u : (uint16)(session + 1u);
+    }
+    SomeIpXf_WriteHeader(buffer, 0u, session, config->interfaceVersion, config->messageType, E_OK);
+    return E_OK;
+}
+
+uint8 SomeIpXf_SR_Deserialize(const SomeIpXf_SRConfigType* config, const uint8* buffer, uint32 bufferLength,
+                              void* dataElement)
+{
+    void* args[1];
+    uint8 result;
+
+    if ((buffer == NULL_PTR) && (bufferLength == 0u)) {
+        return E_NO_DATA;                                               /* SWS_SomeIpXf_00264 */
+    }
+    if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (buffer != NULL_PTR)),
+                         SOMEIPXF_SID_INV_TRANSFORMER) == FALSE) {
+        return E_SER_GENERIC_ERROR;
+    }
+    if ((config->dataType != NULL_PTR) && (dataElement == NULL_PTR)) {
+        SOMEIPXF_DET_REPORT(SOMEIPXF_SID_INV_TRANSFORMER, SOMEIPXF_E_PARAM_POINTER);
+        return E_SER_GENERIC_ERROR;
+    }
+    result = SomeIpXf_CheckHeader(buffer, bufferLength, config->interfaceVersion);
+    if (result != E_OK) {
+        return result;
+    }
+    if (buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != config->messageType) {
+        return E_SER_WRONG_MESSAGE_TYPE;
+    }
+    args[0] = dataElement;
+    return SomeIpXf_DeserializeArgs(buffer, bufferLength, config->byteOrder, &config->dataType, args,
+                                    (config->dataType != NULL_PTR) ? 1u : 0u);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Client/server                                                              */
+/* ------------------------------------------------------------------------- */
+
+uint8 SomeIpXf_CS_SerializeRequest(const SomeIpXf_CSConfigType* config,
+                                   const Rte_Cs_TransactionHandleType* TransactionHandle,
+                                   uint8* buffer, uint32* bufferLength, const void* const* args)
+{
+    uint8 result;
+
+    if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
+                                   (buffer != NULL_PTR) && (bufferLength != NULL_PTR)),
+                         SOMEIPXF_SID_TRANSFORMER) == FALSE) {
+        return E_SER_GENERIC_ERROR;
+    }
+    result = SomeIpXf_SerializeArgs(buffer, config->bufferSize, bufferLength, config->byteOrder,
+                                    config->requestArgs, args, config->numRequestArgs);
+    if (result == E_OK) {
+        SomeIpXf_WriteHeader(buffer, TransactionHandle->clientId, TransactionHandle->sequenceCounter,
+                             config->interfaceVersion, SOMEIPXF_MESSAGE_TYPE_REQUEST, E_OK);   /* SWS_SomeIpXf_00106 */
+    }
+    return result;
+}
+
+uint8 SomeIpXf_CS_DeserializeRequest(const SomeIpXf_CSConfigType* config,
+                                     Rte_Cs_TransactionHandleType* TransactionHandle,
+                                     const uint8* buffer, uint32 bufferLength, void* const* args)
+{
+    uint8 result;
+
+    if ((buffer == NULL_PTR) && (bufferLength == 0u)) {
+        return E_NO_DATA;                                               /* SWS_SomeIpXf_00265 */
+    }
+    if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
+                                   (buffer != NULL_PTR)), SOMEIPXF_SID_INV_TRANSFORMER) == FALSE) {
+        return E_SER_GENERIC_ERROR;
+    }
+    if (bufferLength < SOMEIPXF_HEADER_LENGTH) {
+        return E_SER_MALFORMED_MESSAGE;
+    }
+    /* The request ID is needed for the response, even for an error response. */
+    SomeIpXf_ReadTransactionHandle(buffer, TransactionHandle);
+    result = SomeIpXf_CheckHeader(buffer, bufferLength, config->interfaceVersion);
+    if (result != E_OK) {
+        return result;
+    }
+    if (buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != SOMEIPXF_MESSAGE_TYPE_REQUEST) {
+        return E_SER_WRONG_MESSAGE_TYPE;
+    }
+    return SomeIpXf_DeserializeArgs(buffer, bufferLength, config->byteOrder, config->requestArgs, args,
+                                    config->numRequestArgs);
+}
+
+uint8 SomeIpXf_CS_SerializeResponse(const SomeIpXf_CSConfigType* config,
+                                    const Rte_Cs_TransactionHandleType* TransactionHandle,
+                                    uint8* buffer, uint32* bufferLength, Std_ReturnType returnValue,
+                                    const void* const* args)
+{
+    uint8 returnCode = E_OK;
+    uint8 result;
+
+    if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
+                                   (buffer != NULL_PTR) && (bufferLength != NULL_PTR)),
+                         SOMEIPXF_SID_TRANSFORMER) == FALSE) {
+        return E_SER_GENERIC_ERROR;
+    }
+
+    if ((config->autonomousErrorReaction == TRUE) && (returnValue >= 0x80u)) {
+        /* SWS_SomeIpXf_00201: header only, return code = error - 0x80. */
+        if (config->bufferSize < SOMEIPXF_HEADER_LENGTH) {
+            return E_SER_GENERIC_ERROR;
+        }
+        SomeIpXf_WriteHeader(buffer, TransactionHandle->clientId, TransactionHandle->sequenceCounter,
+                             config->interfaceVersion, SOMEIPXF_MESSAGE_TYPE_RESPONSE,
+                             (uint8)(returnValue - 0x80u));
+        *bufferLength = SOMEIPXF_HEADER_LENGTH;
+        return E_OK;                                                    /* SWS_SomeIpXf_00202 */
+    }
+
+    if (config->hasPossibleErrors == TRUE) {
+        if (returnValue >= 0x40u) {
+            return E_SER_GENERIC_ERROR;         /* not an application error (range 0x01..0x3F) */
+        }
+        if (returnValue != E_OK) {
+            returnCode = (uint8)(returnValue + SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET);   /* SWS_SomeIpXf_00107 */
+        }
+    }
+    result = SomeIpXf_SerializeArgs(buffer, config->bufferSize, bufferLength, config->byteOrder,
+                                    config->responseArgs, args, config->numResponseArgs);
+    if (result == E_OK) {
+        SomeIpXf_WriteHeader(buffer, TransactionHandle->clientId, TransactionHandle->sequenceCounter,
+                             config->interfaceVersion, SOMEIPXF_MESSAGE_TYPE_RESPONSE, returnCode);
+    }
+    return result;
+}
+
+uint8 SomeIpXf_CS_DeserializeResponse(const SomeIpXf_CSConfigType* config,
+                                      Rte_Cs_TransactionHandleType* TransactionHandle,
+                                      const uint8* buffer, uint32 bufferLength,
+                                      Std_ReturnType* returnValue, void* const* args)
+{
+    uint8 result;
+    uint8 returnCode;
+
+    if ((buffer == NULL_PTR) && (bufferLength == 0u)) {
+        return E_NO_DATA;
+    }
+    if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
+                                   (buffer != NULL_PTR)), SOMEIPXF_SID_INV_TRANSFORMER) == FALSE) {
+        return E_SER_GENERIC_ERROR;
+    }
+    result = SomeIpXf_CheckHeader(buffer, bufferLength, config->interfaceVersion);
+    if (result != E_OK) {
+        return result;
+    }
+    if ((buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != SOMEIPXF_MESSAGE_TYPE_RESPONSE) &&
+        (buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != SOMEIPXF_MESSAGE_TYPE_ERROR)) {
+        return E_SER_WRONG_MESSAGE_TYPE;
+    }
+    SomeIpXf_ReadTransactionHandle(buffer, TransactionHandle);
+
+    returnCode = buffer[SOMEIPXF_HDR_RETURN_CODE];
+    if ((returnCode != E_OK) && (returnCode <= SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET)) {
+        /* The server reported a SOME/IP level error (e.g. an autonomous error
+         * response): no payload; the error is handed on as hard transformer
+         * error in the 0x80 range, mirroring SWS_SomeIpXf_00201.              */
+        if (returnValue != NULL_PTR) {
+            *returnValue = (Std_ReturnType)(returnCode + 0x80u);
+        }
+        return (uint8)(returnCode + 0x80u);
+    }
+    if (returnCode != E_OK) {
+        if ((returnValue == NULL_PTR) || (config->hasPossibleErrors == FALSE)) {
+            return E_SER_GENERIC_ERROR;         /* application error although none is defined */
+        }
+        *returnValue = (Std_ReturnType)(returnCode - SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET);
+    } else if (returnValue != NULL_PTR) {
+        *returnValue = E_OK;
+    } else {
+        /* no return value transported */
+    }
+    return SomeIpXf_DeserializeArgs(buffer, bufferLength, config->byteOrder, config->responseArgs, args,
+                                    config->numResponseArgs);
+}

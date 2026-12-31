@@ -1,0 +1,6 @@
+#ifndef SOMEIPXF_CFG_H
+#define SOMEIPXF_CFG_H
+
+#define SOMEIPXF_DEV_ERROR_DETECT      STD_ON
+
+#endif /* SOMEIPXF_CFG_H */

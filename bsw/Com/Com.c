@@ -22,6 +22,7 @@
 #include "Com.h"
 #include "Com_Cbk.h"
 #include "Com_Cfg.h"
+#include "Bsw_BitAccess.h"
 #include "PduR_Com.h"
 #include "SchM_Com.h"
 #include "Det.h"
@@ -79,123 +80,19 @@ static boolean               Com_IpduGroupStarted[COM_ARRAY_SIZE(COM_MAX_IPDU_GR
 static boolean               Com_IpduGroupDm[COM_ARRAY_SIZE(COM_MAX_IPDU_GROUPS)];
 
 /* ------------------------------------------------------------------------- */
-/* Bit level access                                                           */
+/* Bit level access (shared implementation in Bsw_BitAccess.h)                 */
 /* ------------------------------------------------------------------------- */
 
-static uint64 Com_MaskOf(uint16 bitSize)
-{
-    return (bitSize >= 64u) ? 0xFFFFFFFFFFFFFFFFull : ((1ull << bitSize) - 1ull);
-}
-
-static sint64 Com_SignExtend(uint64 raw, uint16 bitSize)
-{
-    if ((bitSize > 0u) && (bitSize < 64u) && (((raw >> (bitSize - 1u)) & 1u) != 0u)) {
-        raw |= ~Com_MaskOf(bitSize);
-    }
-    return (sint64)raw;
-}
-
-static boolean Com_GetBit(const uint8* buf, uint32 pos)
-{
-    return (boolean)((buf[pos >> 3] >> (pos & 7u)) & 1u);
-}
-
-static void Com_SetBit(uint8* buf, uint32 pos, boolean value)
-{
-    if (value != FALSE) {
-        buf[pos >> 3] = (uint8)(buf[pos >> 3] | (uint8)(1u << (pos & 7u)));
-    } else {
-        buf[pos >> 3] = (uint8)(buf[pos >> 3] & (uint8)~(uint8)(1u << (pos & 7u)));
-    }
-}
-
-static uint64 Com_ReadBits(const uint8* buf, uint32 bitPos, uint16 bitSize, Com_SignalEndiannessType endianness)
-{
-    uint64 raw       = 0u;
-    uint16 remaining = bitSize;
-
-    if (endianness == COM_BIG_ENDIAN) {
-        uint32 byte = bitPos >> 3;
-        uint8  bit  = (uint8)(bitPos & 7u);         /* current most significant bit */
-
-        while (remaining > 0u) {
-            uint8 n = (uint8)(((uint16)(bit + 1u) < remaining) ? (bit + 1u) : remaining);
-            uint8 chunk = (uint8)((buf[byte] >> (bit + 1u - n)) & (uint8)((1u << n) - 1u));
-
-            raw = (raw << n) | chunk;
-            remaining = (uint16)(remaining - n);
-            byte++;
-            bit = 7u;
-        }
-    } else {
-        uint32 pos   = bitPos;
-        uint8  shift = 0u;
-
-        while (remaining > 0u) {
-            uint8 off = (uint8)(pos & 7u);
-            uint8 n   = (uint8)(((uint16)(8u - off) < remaining) ? (8u - off) : remaining);
-            uint8 chunk = (uint8)((buf[pos >> 3] >> off) & (uint8)((1u << n) - 1u));
-
-            raw |= ((uint64)chunk) << shift;
-            shift = (uint8)(shift + n);
-            pos += n;
-            remaining = (uint16)(remaining - n);
-        }
-    }
-    return raw;
-}
-
-static void Com_WriteBits(uint8* buf, uint32 bitPos, uint16 bitSize, Com_SignalEndiannessType endianness,
-                          uint64 raw)
-{
-    uint16 remaining = bitSize;
-
-    if (endianness == COM_BIG_ENDIAN) {
-        uint32 byte = bitPos >> 3;
-        uint8  bit  = (uint8)(bitPos & 7u);
-
-        while (remaining > 0u) {
-            uint8 n      = (uint8)(((uint16)(bit + 1u) < remaining) ? (bit + 1u) : remaining);
-            uint8 lsbOff = (uint8)(bit + 1u - n);
-            uint8 mask   = (uint8)(((1u << n) - 1u) << lsbOff);
-            uint8 chunk  = (uint8)((raw >> (remaining - n)) & ((1u << n) - 1u));
-
-            buf[byte] = (uint8)((buf[byte] & (uint8)~mask) | (uint8)(chunk << lsbOff));
-            remaining = (uint16)(remaining - n);
-            byte++;
-            bit = 7u;
-        }
-    } else {
-        uint32 pos   = bitPos;
-        uint8  shift = 0u;
-
-        while (remaining > 0u) {
-            uint8 off   = (uint8)(pos & 7u);
-            uint8 n     = (uint8)(((uint16)(8u - off) < remaining) ? (8u - off) : remaining);
-            uint8 mask  = (uint8)(((1u << n) - 1u) << off);
-            uint8 chunk = (uint8)((raw >> shift) & ((1u << n) - 1u));
-
-            buf[pos >> 3] = (uint8)((buf[pos >> 3] & (uint8)~mask) | (uint8)(chunk << off));
-            shift = (uint8)(shift + n);
-            pos += n;
-            remaining = (uint16)(remaining - n);
-        }
-    }
-}
+#define Com_MaskOf(bitSize)             Bsw_MaskOf(bitSize)
+#define Com_SignExtend(raw, bitSize)    Bsw_SignExtend((raw), (bitSize))
+#define Com_GetBit(buf, pos)            Bsw_GetBit((buf), (pos))
+#define Com_SetBit(buf, pos, value)     Bsw_SetBit((buf), (pos), (value))
 
 /* Index of the last I-PDU byte the signal touches. */
 static uint32 Com_SignalLastByte(const Com_SignalType* sig)
 {
-    if ((sig->endianness == COM_BIG_ENDIAN) && (sig->type != COM_UINT8_N)) {
-        uint32 firstByte   = sig->bitPosition >> 3;
-        uint32 bitsInFirst = (sig->bitPosition & 7u) + 1u;
-
-        if (sig->bitSize <= bitsInFirst) {
-            return firstByte;
-        }
-        return firstByte + ((sig->bitSize - bitsInFirst + 7u) >> 3);
-    }
-    return (sig->bitPosition + sig->bitSize - 1u) >> 3;
+    return Bsw_LastByteOf(sig->bitPosition, sig->bitSize,
+                          (boolean)((sig->endianness == COM_BIG_ENDIAN) && (sig->type != COM_UINT8_N)));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -253,12 +150,13 @@ static boolean Com_IsSigned(Com_SignalTypeType type)
 
 static uint64 Com_ReadSignalRaw(const Com_SignalType* sig, const uint8* buf)
 {
-    return Com_ReadBits(buf, sig->bitPosition, sig->bitSize, sig->endianness);
+    return Bsw_ReadBits(buf, sig->bitPosition, sig->bitSize, (boolean)(sig->endianness == COM_BIG_ENDIAN));
 }
 
 static void Com_WriteSignalRaw(const Com_SignalType* sig, uint8* buf, uint64 raw)
 {
-    Com_WriteBits(buf, sig->bitPosition, sig->bitSize, sig->endianness, raw & Com_MaskOf(sig->bitSize));
+    Bsw_WriteBits(buf, sig->bitPosition, sig->bitSize, (boolean)(sig->endianness == COM_BIG_ENDIAN),
+                  raw & Com_MaskOf(sig->bitSize));
 }
 
 static uint64 Com_InitRaw(const Com_SignalType* sig)
