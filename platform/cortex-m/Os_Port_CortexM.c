@@ -1,14 +1,21 @@
 /**
  * @file    Os_Port_CortexM.c
- * @brief   Kernel port for ARM Cortex-M (GCC), reference implementation.
+ * @brief   Kernel port for ARM Cortex-M (GCC).
  *
  * The board start-up code has to configure the SysTick timer for the tick
  * period of the OS configuration (1 ms in the example ECU) before StartOS and
  * route the SysTick exception to SysTick_Handler below.
+ *
+ * OS_PORT_CORTEXM_BENCH: build option for test benches that run the dispatcher
+ * from their own loop and simulate several power cycles in one program (see
+ * platform/qemu-mps2).  StartOS and ShutdownOS then return to their caller.
  */
 #include "Os_Port.h"
+#include "Os_Port_CortexM.h"
 
 #if defined(__arm__) && defined(__GNUC__)
+
+static volatile uint32 Os_Port_TickCount;
 
 uint32 Os_Port_DisableInterrupts(void)
 {
@@ -25,25 +32,35 @@ void Os_Port_RestoreInterrupts(uint32 state)
 
 void Os_Port_StartScheduler(void)
 {
+#if !defined(OS_PORT_CORTEXM_BENCH)
     while (Os_IsShutdown() == FALSE) {
         if (Os_Dispatch() == FALSE) {
             __asm volatile ("wfi");         /* sleep until the next interrupt */
         }
     }
+#endif
 }
 
 void Os_Port_Shutdown(StatusType Error)
 {
     (void)Error;
+#if !defined(OS_PORT_CORTEXM_BENCH)
     (void)Os_Port_DisableInterrupts();
     for (;;) {
         __asm volatile ("wfi");             /* wait for the reset requested by the EcuM */
     }
+#endif
+}
+
+uint32 Os_Port_CortexM_GetTickCount(void)
+{
+    return Os_Port_TickCount;
 }
 
 void SysTick_Handler(void);
 void SysTick_Handler(void)
 {
+    Os_Port_TickCount++;
     Os_Tick();
 }
 

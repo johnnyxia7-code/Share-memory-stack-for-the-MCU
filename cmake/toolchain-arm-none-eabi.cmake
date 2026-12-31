@@ -7,6 +7,12 @@
 # The build produces the static library of the demo ECU configuration
 # (libdemo_ecu_bsw.a); the hardware ports Can_Hw, Fls_Hw and Mcu_Hw and the
 # start-up code belong to the board project that links it.
+#
+# With -DAUTOSAR_BOARD=qemu-mps2 the build also links demo_ecu.elf, the guided
+# demo as firmware for QEMU's Cortex-M4 board model:
+#
+#   qemu-system-arm -M mps2-an386 -nographic -semihosting -icount shift=5 \
+#                   -kernel build-arm/examples/demo_ecu/demo_ecu.elf
 
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR arm)
@@ -16,6 +22,7 @@ set(CMAKE_AR arm-none-eabi-ar)
 set(CMAKE_RANLIB arm-none-eabi-ranlib)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES AUTOSAR_ARM_CPU)
 if(NOT AUTOSAR_ARM_CPU)
   set(AUTOSAR_ARM_CPU cortex-m4)
 endif()

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "DemoSim.h"
+#include "DemoSim_Port.h"
 #include "IoHwAb.h"
 #include "Det.h"
 #include "Os.h"
@@ -184,8 +185,9 @@ int main(void)
     check(DemoSim_GetVehicleStatus(&status) && (status.TorqueLimit == 180u), "calibration survived the reset");
     printf("\n");
 
-    printf("Development errors reported to the Det: %u\n", (unsigned)Det_GetCount(DET_KIND_DEVELOPMENT));
-    if (Det_GetCount(DET_KIND_DEVELOPMENT) != 0u) {
+    printf("Development errors reported to the Det: %u, missed OS ticks: %u\n",
+           (unsigned)Det_GetCount(DET_KIND_DEVELOPMENT), (unsigned)DemoSim_Port_TickOverruns());
+    if ((Det_GetCount(DET_KIND_DEVELOPMENT) != 0u) || (DemoSim_Port_TickOverruns() != 0u)) {
         failures++;
     }
     printf("%s\n", (failures == 0) ? "All steps passed." : "Some steps FAILED.");

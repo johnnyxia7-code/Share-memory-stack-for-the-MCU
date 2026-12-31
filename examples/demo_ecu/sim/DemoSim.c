@@ -10,7 +10,7 @@
 
 #include "EcuM.h"
 #include "Os.h"
-#include "Os_Port_Sim.h"
+#include "DemoSim_Port.h"
 #include "Can_Hw_Sim.h"
 #include "Fls_Hw_Sim.h"
 #include "Mcu_Hw_Sim.h"
@@ -218,7 +218,7 @@ void DemoSim_PowerOn(boolean eraseFlash)
     Sim_PowerOff();
     CanSim_Reset();
     CanSim_SetTxCallback(Sim_OnCanTx);
-    OsSim_Reset();
+    DemoSim_Port_PowerOn();
     McuSim_Reset();
     if (eraseFlash == TRUE) {
         Fls_Hw_Sim_Reset();
@@ -246,7 +246,7 @@ void DemoSim_PowerOn(boolean eraseFlash)
     (void)E2E_P05ProtectInit(&Sim_P05_TorqueState);
     (void)E2E_P04ProtectInit(&Sim_P04_CommandState);
 
-    EcuM_Init();        /* returns on the simulation port; the loop below drives the OS */
+    EcuM_Init();        /* returns on the ports used with the harness; the loop below drives the OS */
 }
 
 void DemoSim_Run(uint32 milliseconds)
@@ -261,7 +261,7 @@ void DemoSim_Run(uint32 milliseconds)
             Sim_SendBodyStatus();
         }
         if (Os_IsShutdown() == FALSE) {
-            Os_Tick();
+            DemoSim_Port_WaitTick();
             Os_RunUntilIdle();
         }
         Sim_PollShm();
