@@ -22,6 +22,7 @@ typedef uint8 EcuM_StateType;
 #define ECUM_STATE_RUN                0x30u
 #define ECUM_STATE_APP_RUN            0x32u
 #define ECUM_STATE_APP_POST_RUN       0x33u
+#define ECUM_STATE_POST_RUN_ALIAS      ECUM_STATE_APP_POST_RUN
 #define ECUM_STATE_SHUTDOWN           0x40u
 #define ECUM_STATE_PREP_SHUTDOWN      0x44u
 #define ECUM_STATE_GO_SLEEP           0x49u
