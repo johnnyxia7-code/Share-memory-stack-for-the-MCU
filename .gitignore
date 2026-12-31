@@ -1,0 +1,9 @@
+/build*/
+/out/
+*.o
+*.a
+*.gcda
+*.gcno
+compile_commands.json
+.vscode/
+.idea/
