@@ -275,20 +275,34 @@ static boolean Dem_NvBlockRestored(uint16 blockId)
 #endif
 }
 
+#if (DEM_NVM_SUPPORT == STD_ON)
+/* TRUE if the NvM accepts a request for the block now.  While a job of the
+ * block is pending the NvM rejects further requests, so the caller keeps its
+ * request and repeats it from the next Dem_MainFunction().                    */
+static boolean Dem_NvBlockIdle(uint16 blockId)
+{
+    NvM_RequestResultType result = NVM_REQ_NOT_OK;
+
+    return (boolean)((NvM_GetErrorStatus(blockId, &result) == E_OK) && (result != NVM_REQ_PENDING));
+}
+#endif
+
 /** Tells the NvM about modified images.  Never called from an exclusive area. */
 static void Dem_NvFlushDirty(void)
 {
 #if (DEM_NVM_SUPPORT == STD_ON)
     if (Dem_NvStatusDirty) {
-        Dem_NvStatusDirty = FALSE;
-        if (Dem_Cfg->NvStatusBlockId != DEM_NVM_BLOCK_NONE) {
-            (void)NvM_SetRamBlockStatus(Dem_Cfg->NvStatusBlockId, TRUE);
+        if ((Dem_Cfg->NvStatusBlockId == DEM_NVM_BLOCK_NONE) ||
+            ((Dem_NvBlockIdle(Dem_Cfg->NvStatusBlockId) == TRUE) &&
+             (NvM_SetRamBlockStatus(Dem_Cfg->NvStatusBlockId, TRUE) == E_OK))) {
+            Dem_NvStatusDirty = FALSE;
         }
     }
     if (Dem_NvMemoryDirty) {
-        Dem_NvMemoryDirty = FALSE;
-        if (Dem_Cfg->NvPrimaryMemoryBlockId != DEM_NVM_BLOCK_NONE) {
-            (void)NvM_SetRamBlockStatus(Dem_Cfg->NvPrimaryMemoryBlockId, TRUE);
+        if ((Dem_Cfg->NvPrimaryMemoryBlockId == DEM_NVM_BLOCK_NONE) ||
+            ((Dem_NvBlockIdle(Dem_Cfg->NvPrimaryMemoryBlockId) == TRUE) &&
+             (NvM_SetRamBlockStatus(Dem_Cfg->NvPrimaryMemoryBlockId, TRUE) == E_OK))) {
+            Dem_NvMemoryDirty = FALSE;
         }
     }
 #else
@@ -1391,13 +1405,15 @@ void Dem_MainFunction(void)
 #if (DEM_NVM_SUPPORT == STD_ON)
     if (Dem_NvMemoryWritePending) {
         if ((Dem_Cfg->NvPrimaryMemoryBlockId == DEM_NVM_BLOCK_NONE) ||
-            (NvM_WriteBlock(Dem_Cfg->NvPrimaryMemoryBlockId, NULL_PTR) == E_OK)) {
+            ((Dem_NvBlockIdle(Dem_Cfg->NvPrimaryMemoryBlockId) == TRUE) &&
+             (NvM_WriteBlock(Dem_Cfg->NvPrimaryMemoryBlockId, NULL_PTR) == E_OK))) {
             Dem_NvMemoryWritePending = FALSE;
         }
     }
     if (Dem_NvStatusWritePending) {
         if ((Dem_Cfg->NvStatusBlockId == DEM_NVM_BLOCK_NONE) ||
-            (NvM_WriteBlock(Dem_Cfg->NvStatusBlockId, NULL_PTR) == E_OK)) {
+            ((Dem_NvBlockIdle(Dem_Cfg->NvStatusBlockId) == TRUE) &&
+             (NvM_WriteBlock(Dem_Cfg->NvStatusBlockId, NULL_PTR) == E_OK))) {
             Dem_NvStatusWritePending = FALSE;
         }
     }

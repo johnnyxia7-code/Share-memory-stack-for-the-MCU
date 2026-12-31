@@ -22,6 +22,7 @@
 #define DcmConf_DcmDspSessionRow_Extended       2u
 
 #define DCM_SECURITY_LEVEL_SERVICE              1u      /* requestSeed 0x01, sendKey 0x02 */
+#define DcmConf_DcmDspSecurityRow_Service       0u      /* row of that level in the security table */
 
 /* Data identifiers and routines */
 #define DCM_DID_VEHICLE_SPEED                   0x0100u

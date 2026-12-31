@@ -14,7 +14,7 @@
 #define SES_PROGRAMMING DCM_SESSION_BIT(DcmConf_DcmDspSessionRow_Programming)
 #define SES_EXTENDED    DCM_SESSION_BIT(DcmConf_DcmDspSessionRow_Extended)
 #define SES_NON_DEFAULT (SES_PROGRAMMING | SES_EXTENDED)
-#define SEC_UNLOCKED    DCM_SECURITY_BIT(DCM_SECURITY_LEVEL_SERVICE)
+#define SEC_UNLOCKED    DCM_SECURITY_BIT(DcmConf_DcmDspSecurityRow_Service)
 
 static const Dcm_ConnectionCfgType Dcm_Connections[] = {
     { DcmConf_DcmDslProtocolRx_Physical, DcmConf_DcmDslProtocolRx_Functional,

@@ -5,7 +5,7 @@
  *   WheelSpeedImplausible  0x500164  counter debounced, freeze frame: vehicle speed
  *   TorqueRequestE2E       0xC10083  counter debounced
  *   TorqueRequestTimeout   0xC10087  reported by the monitor
- *   CanBusOff              0xC07388  reported by the CanSM
+ *   CanBusOff              0xC07388  reported by the CanSM, counter debounced
  */
 #include "Dem_Cfg.h"
 #include "NvM_Cfg.h"
@@ -42,6 +42,11 @@ static const Dem_DtcCfgType Dem_Dtcs[] = {
 /* +1 per PREFAILED, -1 per PREPASSED, failed at +3, passed at -3 */
 static const Dem_DebounceCounterCfgType Dem_Debounce3 = { 1, 1, 3, -3, FALSE, 0, FALSE, 0, DEM_DEBOUNCE_FREEZE };
 
+/* The CanSM reports PREFAILED with every bus-off and PASSED after the recovery.
+ * Jump-up to 0 plus one step reaches the failed threshold, so the first
+ * bus-off already qualifies the event; raise FailedThreshold to tolerate n.  */
+static const Dem_DebounceCounterCfgType Dem_DebounceBusOff = { 1, 1, 1, -1, TRUE, 0, FALSE, 0, DEM_DEBOUNCE_FREEZE };
+
 static const Dem_EventCfgType Dem_Events[] = {
     /* WheelSpeedImplausible */
     { 0u, DemConf_DemOperationCycle_Power, 1u, DEM_DEBOUNCE_COUNTER_BASED, &Dem_Debounce3, NULL_PTR, 0u, 0u,
@@ -53,7 +58,7 @@ static const Dem_EventCfgType Dem_Events[] = {
     { 2u, DemConf_DemOperationCycle_Power, 1u, DEM_DEBOUNCE_MONITOR_INTERNAL, NULL_PTR, NULL_PTR, 0u, 0u,
       DEM_INDICATOR_NONE, DEM_INDICATOR_OFF, 1u, 0u, NULL_PTR, NULL_PTR, NULL_PTR, NULL_PTR },
     /* CanBusOff */
-    { 3u, DemConf_DemOperationCycle_Power, 1u, DEM_DEBOUNCE_MONITOR_INTERNAL, NULL_PTR, NULL_PTR, 0u, 0u,
+    { 3u, DemConf_DemOperationCycle_Power, 1u, DEM_DEBOUNCE_COUNTER_BASED, &Dem_DebounceBusOff, NULL_PTR, 0u, 0u,
       DEM_INDICATOR_NONE, DEM_INDICATOR_OFF, 1u, 0u, NULL_PTR, NULL_PTR, NULL_PTR, NULL_PTR }
 };
 

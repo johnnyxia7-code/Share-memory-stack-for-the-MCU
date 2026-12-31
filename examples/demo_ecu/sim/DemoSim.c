@@ -16,6 +16,7 @@
 #include "Mcu_Hw_Sim.h"
 #include "ShmChannel.h"
 #include "E2E.h"
+#include "Can.h"
 
 #include "CanIf_Cfg.h"
 #include "CddShm_Cfg.h"
@@ -29,6 +30,7 @@
 #define SIM_KEY_MASK                0xA5C3F00Fu
 #define SIM_FC_TIMEOUT_MS           200u
 #define SIM_CF_TIMEOUT_MS           200u
+#define SIM_REQUEST_GAP_MS          20u     /* time a tester leaves between response and next request */
 
 /* ---- CAN observation ---- */
 #define SIM_NUM_CAN_IDS             4u
@@ -190,6 +192,18 @@ static Sim_ShmStat* Sim_FindShm(uint16 wireId)
 /* Power and time                                                             */
 /* ------------------------------------------------------------------------- */
 
+/* A real power cycle clears the RAM.  In the simulation the static data of the
+ * BSW survives, so the one module that refuses a second initialisation (the
+ * CAN driver, as its specification demands) is taken back to its power-on
+ * state through its own API.  Reports this causes on the very first start are
+ * discarded by Det_Init during the start-up that follows.                    */
+static void Sim_PowerOff(void)
+{
+    (void)Can_SetControllerMode(SIM_CAN_CHANNEL, CAN_CS_STOPPED);
+    Can_MainFunction_Mode();
+    Can_DeInit();
+}
+
 void DemoSim_PowerOn(boolean eraseFlash)
 {
     static const Can_IdType canIds[SIM_NUM_CAN_IDS] = {
@@ -201,6 +215,7 @@ void DemoSim_PowerOn(boolean eraseFlash)
     uint8 i;
 
     /* hardware */
+    Sim_PowerOff();
     CanSim_Reset();
     CanSim_SetTxCallback(Sim_OnCanTx);
     OsSim_Reset();
@@ -453,6 +468,8 @@ sint32 DemoSim_Uds(boolean functional, const uint8* request, uint16 requestLengt
         if ((length == 3) && (response[0] == 0x7Fu) && (response[2] == 0x78u)) {
             continue;
         }
+        /* The ECU still has to process the confirmation of its last frame. */
+        DemoSim_Run(SIM_REQUEST_GAP_MS);
         return length;
     }
 }

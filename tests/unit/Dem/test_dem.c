@@ -1111,6 +1111,39 @@ static void test_user_wir_and_availability(void)
     UT_CHECK_EQ(Dem_SetEventStatus(EV_E, FAILED), E_OK);
 }
 
+/* While the NvM works on a block it rejects further requests for it: the Dem
+ * keeps its request and repeats it once the job is finished.                 */
+static void test_nvm_requests_wait_for_pending_jobs(void)
+{
+    cold_start();
+    reset_counters();
+    nvm_status_result = NVM_REQ_PENDING;
+    nvm_memory_result = NVM_REQ_PENDING;
+
+    UT_CHECK_EQ(Dem_SetEventStatus(EV_F, FAILED), E_OK);    /* immediate storage configured */
+    Dem_MainFunction();
+    Dem_MainFunction();
+    UT_CHECK_EQ(nvm_set_status_calls[0], 0);
+    UT_CHECK_EQ(nvm_set_status_calls[1], 0);
+    UT_CHECK_EQ(nvm_write_calls[0], 0);
+    UT_CHECK_EQ(nvm_write_calls[1], 0);
+
+    nvm_status_result = NVM_REQ_OK;                         /* status block idle again */
+    Dem_MainFunction();
+    UT_CHECK_EQ(nvm_set_status_calls[0], 1);
+    UT_CHECK_EQ(nvm_write_calls[0], 1);
+    UT_CHECK_EQ(nvm_set_status_calls[1], 0);
+    UT_CHECK_EQ(nvm_write_calls[1], 0);
+
+    nvm_memory_result = NVM_REQ_OK;
+    Dem_MainFunction();
+    UT_CHECK_EQ(nvm_set_status_calls[1], 1);
+    UT_CHECK_EQ(nvm_write_calls[1], 1);
+    Dem_MainFunction();                                     /* nothing left to do */
+    UT_CHECK_EQ(nvm_set_status_calls[0], 1);
+    UT_CHECK_EQ(nvm_write_calls[1], 1);
+}
+
 static void test_nvm_interaction(void)
 {
     cold_start();
@@ -1337,6 +1370,7 @@ int main(void)
     UT_RUN(test_operation_cycle_and_reset_event_status);
     UT_RUN(test_user_wir_and_availability);
     UT_RUN(test_nvm_interaction);
+    UT_RUN(test_nvm_requests_wait_for_pending_jobs);
     UT_RUN(test_images_restored_independently);
     UT_RUN(test_test_failed_not_stored);
     UT_RUN(test_preinit_queue);

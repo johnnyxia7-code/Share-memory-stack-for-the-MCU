@@ -130,6 +130,41 @@ static void test_or_rule_wakeup_mask_and_dcm(void)
     UT_CHECK(strcmp(trace, "WD") == 0);
 }
 
+/* The last action of a shutdown sequence may de-initialise the BswM itself. */
+static int  n_after_deinit;
+static void act_deinit(void) { BswM_Deinit(); }
+static void act_after(void)  { n_after_deinit++; }
+
+static void test_deinit_from_an_action(void)
+{
+    static const BswM_PortType ports[] = {
+        { BSWM_SOURCE_GENERIC, 1u, 0u, BSWM_IMMEDIATE },
+        { BSWM_SOURCE_GENERIC, 2u, 0u, BSWM_IMMEDIATE }
+    };
+    static const BswM_ConditionType c0[] = { { 0u, BSWM_EQUALS, 1u } };
+    static const BswM_ConditionType c1[] = { { 0u, BSWM_EQUALS, 1u }, { 1u, BSWM_EQUALS, 0u } };
+    static const BswM_ActionType a0[] = { act_deinit, act_after };
+    static const BswM_ActionType a1[] = { act_after };
+    static const BswM_ActionListType l0 = { a0, 2u, BSWM_ON_TRIGGER };
+    static const BswM_ActionListType l1 = { a1, 1u, BSWM_ON_TRIGGER };
+    static const BswM_RuleType rules[] = {
+        { c0, 1u, BSWM_AND, BSWM_RULE_FALSE, &l0, NULL_PTR },
+        { c1, 2u, BSWM_AND, BSWM_RULE_FALSE, &l1, NULL_PTR }
+    };
+    static const BswM_ConfigType config = { ports, 2u, rules, 2u };
+
+    Det_Init(NULL_PTR);
+    n_after_deinit = 0;
+    BswM_Init(&config);
+    BswM_RequestMode(1u, 1u);
+    UT_CHECK_EQ(n_after_deinit, 1);             /* the running action list completes, later rules do not run */
+    BswM_MainFunction();
+    BswM_Init(&config);                         /* usable again after a new initialisation */
+    BswM_RequestMode(2u, 5u);
+    UT_CHECK_EQ(BswM_GetPortValue(1u), 5);
+    UT_CHECK_EQ(utest_schm_depth(), 0);
+}
+
 static void test_errors(void)
 {
     static const BswM_ConditionType BadCond[] = { { 20u, BSWM_EQUALS, 0u } };
@@ -156,6 +191,7 @@ int main(void)
     UT_RUN(test_deferred_port_and_condition_list);
     UT_RUN(test_nested_indication_from_action);
     UT_RUN(test_or_rule_wakeup_mask_and_dcm);
+    UT_RUN(test_deinit_from_an_action);
     UT_RUN(test_errors);
     return UT_RESULT();
 }

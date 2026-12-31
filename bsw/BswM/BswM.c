@@ -76,13 +76,15 @@ static void BswM_RunActionList(const BswM_ActionListType* list, boolean changed)
     }
 }
 
-/* Evaluates all rules that depend on a port. */
+/* Evaluates all rules that depend on a port.  An action may shut the module
+ * down (BswM_Deinit during the shutdown sequence): evaluation then stops.     */
 static void BswM_EvaluatePort(uint16 port)
 {
-    uint16 r;
+    const BswM_ConfigType* config = BswM_ConfigPtr;
+    uint16                 r;
 
-    for (r = 0u; r < BswM_ConfigPtr->numRules; r++) {
-        const BswM_RuleType* rule = &BswM_ConfigPtr->rules[r];
+    for (r = 0u; (config != NULL_PTR) && (config == BswM_ConfigPtr) && (r < config->numRules); r++) {
+        const BswM_RuleType* rule = &config->rules[r];
 
         if (BswM_RuleUsesPort(rule, port) == TRUE) {
             BswM_RuleStateType state   = (BswM_EvaluateRule(rule) == TRUE) ? BSWM_RULE_TRUE : BSWM_RULE_FALSE;
@@ -97,12 +99,13 @@ static void BswM_EvaluatePort(uint16 port)
 /* Processes the ports flagged in `flags`, including those flagged by the actions executed here. */
 static void BswM_Process(boolean* flags)
 {
-    boolean again = TRUE;
-    uint8   pass  = 0u;
-    uint16  p;
+    const BswM_ConfigType* config = BswM_ConfigPtr;
+    boolean                again  = TRUE;
+    uint8                  pass   = 0u;
+    uint16                 p;
 
     SchM_EnterCritical();
-    if (BswM_Evaluating == TRUE) {
+    if ((BswM_Evaluating == TRUE) || (config == NULL_PTR)) {
         SchM_ExitCritical();
         return;                     /* the running evaluation picks the flag up */
     }
@@ -112,7 +115,7 @@ static void BswM_Process(boolean* flags)
     while ((again == TRUE) && (pass < BSWM_MAX_PASSES)) {
         again = FALSE;
         pass++;
-        for (p = 0u; p < BswM_ConfigPtr->numPorts; p++) {
+        for (p = 0u; (config == BswM_ConfigPtr) && (p < config->numPorts); p++) {
             boolean pending;
 
             SchM_EnterCritical();
@@ -124,6 +127,9 @@ static void BswM_Process(boolean* flags)
                 BswM_EvaluatePort(p);
                 again = TRUE;
             }
+        }
+        if (config != BswM_ConfigPtr) {
+            again = FALSE;          /* de-initialised by an action */
         }
     }
     BswM_Evaluating = FALSE;
