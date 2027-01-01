@@ -22,10 +22,12 @@ LOCAL_INLINE uint64 Bsw_MaskOf(uint16 bitSize)
 
 LOCAL_INLINE sint64 Bsw_SignExtend(uint64 raw, uint16 bitSize)
 {
+    uint64 value = raw;
+
     if ((bitSize > 0u) && (bitSize < 64u) && (((raw >> (uint16)(bitSize - 1u)) & (uint64)1u) != 0u)) {
-        raw |= ~Bsw_MaskOf(bitSize);
+        value |= ~Bsw_MaskOf(bitSize);
     }
-    return (sint64)raw;
+    return (sint64)value;
 }
 
 LOCAL_INLINE boolean Bsw_GetBit(const uint8* buf, uint32 pos)

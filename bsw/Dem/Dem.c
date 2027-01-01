@@ -108,7 +108,6 @@ static const Dem_ConfigType*  Dem_Cfg;
 
 static Dem_EventRamType       Dem_EventRam[DEM_MAX_NUMBER_OF_EVENTS];
 static uint16                 Dem_DtcFirstEvent[DEM_MAX_NUMBER_OF_DTCS];
-static Dem_UdsStatusByteType  Dem_DtcStatusScratch[DEM_MAX_NUMBER_OF_DTCS];
 static Dem_ClientType         Dem_Clients[DEM_MAX_NUMBER_OF_CLIENTS];
 static Dem_QueuedReportType   Dem_PreInitQueue[DEM_BSW_ERROR_BUFFER_SIZE];
 static uint8                  Dem_PreInitQueueCount;
@@ -338,12 +337,12 @@ static void Dem_NotifyEventStatus(uint16 evIdx, Dem_UdsStatusByteType oldStatus,
     }
 }
 
-static void Dem_NotifyDtcStatus(uint16 dtcIdx, Dem_UdsStatusByteType oldStatus, Dem_UdsStatusByteType newStatus)
+static void Dem_NotifyDtcStatus(uint16 dtcIdx, Dem_UdsStatusByteType oldRaw, Dem_UdsStatusByteType newRaw)
 {
+    const Dem_UdsStatusByteType oldStatus = oldRaw & Dem_Cfg->DtcStatusAvailabilityMask;
+    const Dem_UdsStatusByteType newStatus = newRaw & Dem_Cfg->DtcStatusAvailabilityMask;
     uint8 i;
 
-    oldStatus &= Dem_Cfg->DtcStatusAvailabilityMask;
-    newStatus &= Dem_Cfg->DtcStatusAvailabilityMask;
     if (oldStatus == newStatus) {
         return;
     }
@@ -567,13 +566,17 @@ static uint16 Dem_WriteFfRecord(uint16 dtcIdx, const Dem_NvEntryType* entry, uin
     uint16 raw = 0u;
     uint8  i;
 
-    out[pos++] = dtc->FreezeFrameRecords[recIdx].RecordNumber;
-    out[pos++] = ffClass->NumDids;
+    out[pos] = dtc->FreezeFrameRecords[recIdx].RecordNumber;
+    pos++;
+    out[pos] = ffClass->NumDids;
+    pos++;
     for (i = 0u; i < ffClass->NumDids; i++) {
         uint16 written;
 
-        out[pos++] = (uint8)(ffClass->Dids[i].Did >> 8);
-        out[pos++] = (uint8)(ffClass->Dids[i].Did & 0xFFu);
+        out[pos] = (uint8)(ffClass->Dids[i].Did >> 8);
+        pos++;
+        out[pos] = (uint8)(ffClass->Dids[i].Did & 0xFFu);
+        pos++;
         written = Dem_WriteElements(ffClass->Dids[i].Elements, ffClass->Dids[i].NumElements,
                                     &stored[raw], &out[pos], dtcIdx, entry);
         pos = (uint16)(pos + written);
@@ -680,7 +683,8 @@ static Dem_NvEntryType* Dem_AllocEntry(uint16 dtcIdx, uint16* displacedDtc)
     entry->DtcIndex          = dtcIdx;
     entry->OccurrenceCounter = 1u;
     entry->AgingCounter      = 0u;
-    entry->Sequence          = Dem_NvStatusData.NextSequence++;
+    entry->Sequence          = Dem_NvStatusData.NextSequence;
+    Dem_NvStatusData.NextSequence++;
     Dem_NvStatusDirty = TRUE;
     Dem_NvMemoryDirty = TRUE;
     return entry;
@@ -849,7 +853,8 @@ static boolean Dem_UpdateEventMemory(uint16 evIdx, uint16 dtcIdx, uint8 transiti
                 }
             }
             entry->AgingCounter = 0u;
-            entry->Sequence     = Dem_NvStatusData.NextSequence++;
+            entry->Sequence     = Dem_NvStatusData.NextSequence;
+            Dem_NvStatusData.NextSequence++;
             Dem_NvStatusDirty   = TRUE;
             changed = TRUE;
         }
@@ -1201,6 +1206,7 @@ static void Dem_EventCycleRestart(uint16 evIdx)
 
 static void Dem_DoRestartCycle(uint8 cycleId)
 {
+    static Dem_UdsStatusByteType  Dem_DtcStatusScratch[DEM_MAX_NUMBER_OF_DTCS];
     uint16 i;
 
     for (i = 0u; i < Dem_Cfg->NumDtcs; i++) {
@@ -2323,8 +2329,9 @@ static uint16 Dem_FilterNext(Dem_ClientType* client)
         client->FilterNext  = 0u;
     }
     while (client->FilterNext < Dem_Cfg->NumDtcs) {
-        uint16 dtcIdx = client->FilterNext++;
+        uint16 dtcIdx = client->FilterNext;
 
+        client->FilterNext++;
         if (client->FilterChrono && (Dem_FindEntry(dtcIdx) != NULL_PTR)) {
             continue;       /* already reported in the chronological phase */
         }

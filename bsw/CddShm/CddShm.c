@@ -22,10 +22,34 @@ static boolean                  CddShm_TxPending[CDDSHM_ARRAY_SIZE(CDDSHM_MAX_TX
 static boolean                  CddShm_RxBusy;
 
 /* Delivers up to `budget` received frames to the PduR. */
+/* Hands one received frame to the PDU router. */
+static void CddShm_Deliver(const CddShm_ConfigType* cfg, uint16 wireId, uint16 length)
+{
+    boolean found = FALSE;
+    uint16  i;
+
+    for (i = 0u; (i < cfg->numRxPdus) && (found == FALSE); i++) {
+        if (cfg->rxPdus[i].wireId == wireId) {
+            PduInfoType info;
+
+            info.SduDataPtr  = cfg->rxBuffer;
+            info.MetaDataPtr = NULL_PTR;
+            info.SduLength   = (PduLengthType)length;
+            PduR_CddShmRxIndication(cfg->rxPdus[i].upperPduId, &info);
+            found = TRUE;
+        }
+    }
+    if (found == FALSE) {
+        (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_MAIN_FUNCTION,
+                                     CDDSHM_E_UNKNOWN_FRAME);
+    }
+}
+
 static void CddShm_ProcessRx(uint8 budget)
 {
     const CddShm_ConfigType* cfg = CddShm_ConfigPtr;
     boolean                  mayRun;
+    boolean                  more    = TRUE;
     uint8                    handled = 0u;
 
     /* The receive side of the ring has exactly one consumer: keep the interrupt
@@ -36,51 +60,35 @@ static void CddShm_ProcessRx(uint8 budget)
         CddShm_RxBusy = TRUE;
     }
     SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
-    if (mayRun == FALSE) {
-        return;
-    }
 
-    while (handled < budget) {
-        uint16                wireId = 0u;
-        uint16                length = 0u;
-        ShmChannel_ResultType result;
-        uint16                i;
+    if (mayRun == TRUE) {
+        while ((more == TRUE) && (handled < budget)) {
+            uint16 wireId = 0u;
+            uint16 length = 0u;
+            const ShmChannel_ResultType result =
+                ShmChannel_Receive(&CddShm_Channel, &wireId, cfg->rxBuffer, cfg->rxBufferSize, &length);
 
-        result = ShmChannel_Receive(&CddShm_Channel, &wireId, cfg->rxBuffer, cfg->rxBufferSize, &length);
-        if (result == SHMCHANNEL_E_EMPTY) {
-            break;
-        }
-        handled++;
-        if (result == SHMCHANNEL_E_CORRUPT) {
-            (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_MAIN_FUNCTION,
-                                         CDDSHM_E_CHANNEL_CORRUPT);
-            break;
-        }
-        if (result != SHMCHANNEL_OK) {
-            (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_MAIN_FUNCTION,
-                                         CDDSHM_E_UNKNOWN_FRAME);
-            continue;
-        }
-        for (i = 0u; i < cfg->numRxPdus; i++) {
-            if (cfg->rxPdus[i].wireId == wireId) {
-                PduInfoType info;
-
-                info.SduDataPtr  = cfg->rxBuffer;
-                info.MetaDataPtr = NULL_PTR;
-                info.SduLength   = (PduLengthType)length;
-                PduR_CddShmRxIndication(cfg->rxPdus[i].upperPduId, &info);
-                break;
+            if (result == SHMCHANNEL_E_EMPTY) {
+                more = FALSE;
+            } else {
+                handled++;
+                if (result == SHMCHANNEL_E_CORRUPT) {
+                    (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_MAIN_FUNCTION,
+                                                 CDDSHM_E_CHANNEL_CORRUPT);
+                    more = FALSE;
+                } else if (result != SHMCHANNEL_OK) {
+                    (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_MAIN_FUNCTION,
+                                                 CDDSHM_E_UNKNOWN_FRAME);
+                } else {
+                    CddShm_Deliver(cfg, wireId, length);
+                }
             }
         }
-        if (i == cfg->numRxPdus) {
-            (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_MAIN_FUNCTION,
-                                         CDDSHM_E_UNKNOWN_FRAME);
-        }
-    }
 
-    SchM_Enter_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
-    CddShm_RxBusy = FALSE;
-    SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
+        SchM_Enter_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
+        CddShm_RxBusy = FALSE;
+        SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
+    }
 }
 
 void CddShm_Init(const CddShm_ConfigType* ConfigPtr)

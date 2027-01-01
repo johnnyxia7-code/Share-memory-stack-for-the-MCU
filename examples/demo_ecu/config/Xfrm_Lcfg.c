@@ -20,31 +20,32 @@
 
 /* Positions are relative to the start of the signal group array; bytes 0..2
  * are the E2E profile 5 header (CRC, counter).                               */
-static const ComXf_SignalMappingType ComXf_Map_WheelSpeeds[] = {
-    COMXF_MAPPING(WheelSpeeds_T, Front,   COMXF_UINT16, 24u, 16u, COMXF_LITTLE_ENDIAN),
-    COMXF_MAPPING(WheelSpeeds_T, Rear,    COMXF_UINT16, 40u, 16u, COMXF_LITTLE_ENDIAN),
-    COMXF_MAPPING(WheelSpeeds_T, Quality, COMXF_UINT8,  56u, 8u,  COMXF_LITTLE_ENDIAN)
-};
-static const ComXf_TransformerConfigType ComXf_Cfg_WheelSpeeds = {
-    ComXf_Map_WheelSpeeds, 3u, COM_SIGNALGROUP_ARRAY_LENGTH_WheelSpeeds, 0xFFu
-};
-
-static const ComXf_SignalMappingType ComXf_Map_TorqueRequest[] = {
-    COMXF_MAPPING(TorqueRequest_T, Torque, COMXF_SINT16,  24u, 16u, COMXF_LITTLE_ENDIAN),
-    COMXF_MAPPING(TorqueRequest_T, Mode,   COMXF_UINT8,   40u, 8u,  COMXF_LITTLE_ENDIAN),
-    COMXF_MAPPING(TorqueRequest_T, Enable, COMXF_BOOLEAN, 48u, 1u,  COMXF_LITTLE_ENDIAN)
-};
-static const ComXf_TransformerConfigType ComXf_Cfg_TorqueRequest = {
-    ComXf_Map_TorqueRequest, 3u, COM_SIGNALGROUP_ARRAY_LENGTH_TorqueRequest, 0xFFu
-};
 
 uint8 ComXf_Com_WheelSpeeds(uint8* buffer, uint32* bufferLength, const WheelSpeeds_T* dataElement)
 {
+    static const ComXf_SignalMappingType ComXf_Map_WheelSpeeds[] = {
+        COMXF_MAPPING(WheelSpeeds_T, Front,   COMXF_UINT16, 24u, 16u, COMXF_LITTLE_ENDIAN),
+        COMXF_MAPPING(WheelSpeeds_T, Rear,    COMXF_UINT16, 40u, 16u, COMXF_LITTLE_ENDIAN),
+        COMXF_MAPPING(WheelSpeeds_T, Quality, COMXF_UINT8,  56u, 8u,  COMXF_LITTLE_ENDIAN)
+    };
+    static const ComXf_TransformerConfigType ComXf_Cfg_WheelSpeeds = {
+        ComXf_Map_WheelSpeeds, 3u, COM_SIGNALGROUP_ARRAY_LENGTH_WheelSpeeds, 0xFFu
+    };
+
     return ComXf_Serialize(&ComXf_Cfg_WheelSpeeds, buffer, bufferLength, dataElement);
 }
 
 uint8 ComXf_Inv_Com_TorqueRequest(const uint8* buffer, uint32 bufferLength, TorqueRequest_T* dataElement)
 {
+    static const ComXf_SignalMappingType ComXf_Map_TorqueRequest[] = {
+        COMXF_MAPPING(TorqueRequest_T, Torque, COMXF_SINT16,  24u, 16u, COMXF_LITTLE_ENDIAN),
+        COMXF_MAPPING(TorqueRequest_T, Mode,   COMXF_UINT8,   40u, 8u,  COMXF_LITTLE_ENDIAN),
+        COMXF_MAPPING(TorqueRequest_T, Enable, COMXF_BOOLEAN, 48u, 1u,  COMXF_LITTLE_ENDIAN)
+    };
+    static const ComXf_TransformerConfigType ComXf_Cfg_TorqueRequest = {
+        ComXf_Map_TorqueRequest, 3u, COM_SIGNALGROUP_ARRAY_LENGTH_TorqueRequest, 0xFFu
+    };
+
     return ComXf_Deserialize(&ComXf_Cfg_TorqueRequest, buffer, bufferLength, dataElement);
 }
 

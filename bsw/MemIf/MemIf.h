@@ -50,8 +50,8 @@ typedef struct {
     void                (*SetMode)(MemIf_ModeType Mode);
 } MemIf_DeviceType;
 
-/** Link-time device table with MEMIF_NUMBER_OF_DEVICES entries (MemIf_Lcfg.c). */
-extern const MemIf_DeviceType MemIf_DeviceTable[];
+/* The link-time device table MemIf_DeviceTable[MEMIF_NUMBER_OF_DEVICES] is
+ * declared in MemIf_Cfg.h, which knows its size, and defined in MemIf_Lcfg.c. */
 
 void MemIf_SetMode(MemIf_ModeType Mode);
 Std_ReturnType MemIf_Read(uint16 DeviceIndex, uint16 BlockNumber, uint16 BlockOffset,

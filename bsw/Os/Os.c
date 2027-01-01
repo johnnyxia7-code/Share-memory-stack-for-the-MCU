@@ -53,7 +53,8 @@ static void Os_MakeReady(TaskType task)
 {
     if (Os_TaskRam[task].state != RUNNING) {
         if (Os_TaskRam[task].state != READY) {
-            Os_TaskRam[task].sequence = Os_Sequence++;
+            Os_TaskRam[task].sequence = Os_Sequence;
+            Os_Sequence++;
         }
         Os_TaskRam[task].state = READY;
     }
@@ -165,7 +166,8 @@ static boolean Os_DispatchAbove(sint16 floor)
         /* The task called WaitEvent: it stays alive and continues with the next matching event. */
         if ((Os_TaskRam[task].events & Os_TaskRam[task].waitMask) != 0u) {
             Os_TaskRam[task].state    = READY;
-            Os_TaskRam[task].sequence = Os_Sequence++;
+            Os_TaskRam[task].sequence = Os_Sequence;
+            Os_Sequence++;
         } else {
             Os_TaskRam[task].state = WAITING;
         }
@@ -180,7 +182,8 @@ static boolean Os_DispatchAbove(sint16 floor)
         }
         if (Os_TaskRam[task].activations > 0u) {
             Os_TaskRam[task].state    = READY;
-            Os_TaskRam[task].sequence = Os_Sequence++;
+            Os_TaskRam[task].sequence = Os_Sequence;
+            Os_Sequence++;
         } else {
             Os_TaskRam[task].state = SUSPENDED;
         }

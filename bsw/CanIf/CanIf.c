@@ -652,22 +652,19 @@ void CanIf_RxIndication(const Can_HwType* Mailbox, const PduInfoType* PduInfoPtr
 
     id       = Mailbox->CanId & CAN_ID_EXTENDED_MASK;
     extended = (boolean)((Mailbox->CanId & CAN_ID_EXTENDED_FLAG) != 0u);
-    for (pdu = 0u; pdu < CanIf_ConfigPtr->RxPduCount; pdu++) {
+    for (pdu = 0u; (pdu < CanIf_ConfigPtr->RxPduCount) && (cfg == NULL_PTR); pdu++) {
         const CanIf_RxPduConfigType* candidate = &CanIf_ConfigPtr->RxPdus[pdu];
         const Can_IdType             code      = candidate->CanId & CAN_ID_EXTENDED_MASK;
 
         if ((candidate->Hrh != Mailbox->Hoh) ||
             (extended != (boolean)((candidate->CanId & CAN_ID_EXTENDED_FLAG) != 0u))) {
-            continue;
-        }
-        if (candidate->FilterType == CANIF_RX_FILTER_RANGE) {
+            /* other hardware object or identifier type: try the next entry */
+        } else if (candidate->FilterType == CANIF_RX_FILTER_RANGE) {
             if ((id >= code) && (id <= (candidate->CanIdUpper & CAN_ID_EXTENDED_MASK))) {
                 cfg = candidate;
-                break;
             }
         } else if ((id & candidate->CanIdMask) == (code & candidate->CanIdMask)) {
             cfg = candidate;
-            break;
         } else {
             /* no match: try the next entry */
         }

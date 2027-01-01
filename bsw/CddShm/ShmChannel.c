@@ -123,8 +123,8 @@ ShmChannel_ResultType ShmChannel_Attach(ShmChannel_Type* channel, void* region, 
     }
     channel->tx     = (side == 0u) ? ring0 : ring1;
     channel->rx     = (side == 0u) ? ring1 : ring0;
-    channel->txData = (uint8*)channel->tx + sizeof(ShmChannel_RingHeaderType);
-    channel->rxData = (uint8*)channel->rx + sizeof(ShmChannel_RingHeaderType);
+    channel->txData = &((uint8*)channel->tx)[sizeof(ShmChannel_RingHeaderType)];
+    channel->rxData = &((uint8*)channel->rx)[sizeof(ShmChannel_RingHeaderType)];
     /* Kept in private memory: the copy in the ring header can be overwritten by the peer. */
     channel->capacity = capacity;
     return SHMCHANNEL_OK;

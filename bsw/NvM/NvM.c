@@ -102,8 +102,6 @@ static uint8                 NvM_Buffer[NVM_MAX_BLOCK_LENGTH + NVM_MAX_CRC_LENGT
 static uint8                 NvM_ConfigIdRam[NVM_CONFIG_ID_LENGTH]; /* RAM block of block 1 */
 static boolean               NvM_ConfigIdMismatch;
 
-static NvM_QueueEntryType    NvM_StandardEntries[NVM_SIZE_STANDARD_JOB_QUEUE];
-static NvM_QueueEntryType    NvM_ImmediateEntries[NVM_SIZE_IMMEDIATE_JOB_QUEUE];
 static NvM_QueueType         NvM_StandardQueue;
 static NvM_QueueType         NvM_ImmediateQueue;
 
@@ -956,6 +954,8 @@ static boolean NvM_IsConfigValid(const NvM_ConfigType* ConfigPtr)
 
 void NvM_Init(const NvM_ConfigType* ConfigPtr)
 {
+    static NvM_QueueEntryType    NvM_ImmediateEntries[NVM_SIZE_IMMEDIATE_JOB_QUEUE];
+    static NvM_QueueEntryType    NvM_StandardEntries[NVM_SIZE_STANDARD_JOB_QUEUE];
     NvM_BlockIdType blockId;
 
     NvM_Initialized = FALSE;

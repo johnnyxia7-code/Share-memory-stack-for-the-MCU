@@ -30,6 +30,12 @@ void Os_Port_RestoreInterrupts(uint32 state)
     __asm volatile ("msr primask, %0" : : "r" (state) : "memory");
 }
 
+/* Sleeps until the next interrupt (also one that is pending while PRIMASK is set). */
+static void Os_Port_WaitForInterrupt(void)
+{
+    __asm volatile ("wfi");
+}
+
 void Os_Port_StartScheduler(void)
 {
 #if !defined(OS_PORT_CORTEXM_BENCH)
@@ -42,7 +48,7 @@ void Os_Port_StartScheduler(void)
             uint32 state = Os_Port_DisableInterrupts();
 
             if (Os_IsIdle() == TRUE) {
-                __asm volatile ("wfi");
+                Os_Port_WaitForInterrupt();
             }
             Os_Port_RestoreInterrupts(state);
         }
@@ -56,7 +62,7 @@ void Os_Port_Shutdown(StatusType Error)
 #if !defined(OS_PORT_CORTEXM_BENCH)
     (void)Os_Port_DisableInterrupts();
     for (;;) {
-        __asm volatile ("wfi");             /* wait for the reset requested by the EcuM */
+        Os_Port_WaitForInterrupt();         /* wait for the reset requested by the EcuM */
     }
 #endif
 }

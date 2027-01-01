@@ -174,9 +174,10 @@ static uint32 Fee_RecordSpan(uint32 DataLength)
     return Fee_RecHdrSpan + Fee_Align(DataLength) + Fee_CommitSpan;
 }
 
-/* CRC-16 CCITT-FALSE, continued from Crc. */
-static uint16 Fee_Crc16(uint16 Crc, const uint8* Data, uint32 Length)
+/* CRC-16 CCITT-FALSE, continued from Start. */
+static uint16 Fee_Crc16(uint16 Start, const uint8* Data, uint32 Length)
 {
+    uint16 Crc = Start;
     uint32 i;
     uint8  bit;
 
