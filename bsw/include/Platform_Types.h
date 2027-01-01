@@ -39,7 +39,16 @@
 #endif
 #endif
 
+/* With C99 the Boolean type of the language is used: conditions, logical
+ * operators and the results of comparisons then have one type, which is also
+ * what MISRA C calls "essentially Boolean".  C90 compilers get the classic
+ * 8 bit representation.  Both have a size of one byte on the supported
+ * platforms; only the values TRUE and FALSE may be stored.                   */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
+typedef _Bool             boolean;
+#else
 typedef unsigned char     boolean;
+#endif
 
 typedef int8_t            sint8;
 typedef uint8_t           uint8;
@@ -60,11 +69,22 @@ typedef uint_least32_t    uint32_least;
 typedef float             float32;
 typedef double            float64;
 
+/* With the C99 Boolean type the two values are Boolean expressions themselves;
+ * the 8 bit representation needs the cast of the constants 1 and 0.          */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
+#ifndef TRUE
+#define TRUE              ((boolean)(1 == 1))
+#endif
+#ifndef FALSE
+#define FALSE             ((boolean)(1 == 0))
+#endif
+#else
 #ifndef TRUE
 #define TRUE              ((boolean)1u)
 #endif
 #ifndef FALSE
 #define FALSE             ((boolean)0u)
+#endif
 #endif
 
 #endif /* PLATFORM_TYPES_H */

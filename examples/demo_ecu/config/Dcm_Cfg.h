@@ -10,7 +10,7 @@
 #define DCM_MAX_NUMBER_OF_SECURITY_LEVELS       1u
 
 #define DCM_MAIN_FUNCTION_PERIOD_MS             10u
-#define DCM_MS_TO_TICKS(ms)                     ((uint16)((ms) / DCM_MAIN_FUNCTION_PERIOD_MS))
+#define DCM_MS_TO_TICKS(ms)                     ((uint16)(ms) / (uint16)(DCM_MAIN_FUNCTION_PERIOD_MS))
 
 /* PDU handles (see PduR_PBcfg.c) */
 #define DcmConf_DcmDslProtocolRx_Physical       0u

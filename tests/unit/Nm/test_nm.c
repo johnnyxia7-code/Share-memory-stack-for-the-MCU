@@ -238,7 +238,10 @@ static void test_missing_bus_nm_services(void)
     UT_CHECK_EQ(Nm_RepeatMessageRequest(NET_B), E_NOT_OK);
     UT_CHECK_EQ(Nm_GetNodeIdentifier(NET_B, buffer), E_NOT_OK);
     UT_CHECK_EQ(Nm_GetLocalNodeIdentifier(NET_B, buffer), E_NOT_OK);
-    UT_CHECK_EQ(Nm_CheckRemoteSleepIndication(NET_B, buffer), E_NOT_OK);
+    {
+        boolean remoteSleep = FALSE;
+        UT_CHECK_EQ(Nm_CheckRemoteSleepIndication(NET_B, &remoteSleep), E_NOT_OK);
+    }
     UT_CHECK_EQ(busnm_calls, 2);
     UT_CHECK_EQ(Det_GetCount(DET_KIND_DEVELOPMENT), 0);
 }

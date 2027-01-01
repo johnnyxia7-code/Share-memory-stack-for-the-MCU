@@ -118,7 +118,7 @@ static TaskType Os_SelectTask(sint16 floor)
             if ((best == INVALID_TASK) ||
                 (Os_Config.tasks[i].priority > Os_Config.tasks[best].priority) ||
                 ((Os_Config.tasks[i].priority == Os_Config.tasks[best].priority) &&
-                 ((sint32)(Os_TaskRam[i].sequence - Os_TaskRam[best].sequence) < 0))) {
+                 (((Os_TaskRam[i].sequence - Os_TaskRam[best].sequence) & 0x80000000u) != 0u))) {
                 best = i;
             }
         }

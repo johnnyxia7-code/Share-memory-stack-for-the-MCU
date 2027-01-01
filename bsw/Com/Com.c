@@ -108,7 +108,7 @@ static uint64 Com_LoadValue(Com_SignalTypeType type, const void* ptr)
         return 0u;
     }
     switch (type) {
-        case COM_BOOLEAN: raw = (*(const boolean*)ptr != FALSE) ? 1u : 0u;      break;
+        case COM_BOOLEAN: raw = (*(const boolean*)ptr != FALSE) ? (uint64)1u : (uint64)0u;      break;
         case COM_UINT8:   raw = *(const uint8*)ptr;                             break;
         case COM_SINT8:   raw = (uint64)(sint64)(*(const sint8*)ptr);           break;
         case COM_UINT16:  raw = *(const uint16*)ptr;                            break;

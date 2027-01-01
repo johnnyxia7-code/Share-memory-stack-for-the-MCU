@@ -356,12 +356,12 @@ Std_ReturnType Rte_Read_SwcController_TorqueRequest_Data(TorqueRequest_T* data, 
     Rte_NoteTransformer(safety, STD_TRANSFORMER_SAFETY, &status, transformerError);
 
     /* Deserialize only a message that passed its own E2E check (status nibble OK). */
-    if ((newData == TRUE) && (XFRM_IS_HARD_ERROR(safety) == 0) && ((safety & 0x0Fu) == 0u)) {
+    if ((newData == TRUE) && (XFRM_IS_HARD_ERROR(safety) == FALSE) && ((safety & 0x0Fu) == 0u)) {
         TorqueRequest_T value;
         uint8           serializer = ComXf_Inv_Com_TorqueRequest(buffer, length, &value);
 
         Rte_NoteTransformer(serializer, STD_TRANSFORMER_SERIALIZER, &status, transformerError);
-        if (XFRM_IS_HARD_ERROR(serializer) == 0) {
+        if (XFRM_IS_HARD_ERROR(serializer) == FALSE) {
             SuspendOSInterrupts();
             Rte_Buffer_TorqueRequest = value;
             ResumeOSInterrupts();
@@ -410,12 +410,12 @@ Std_ReturnType Rte_Read_SwcController_DriverCommand_Command(DriverCommand_T* dat
     }
     Rte_NoteTransformer(safety, STD_TRANSFORMER_SAFETY, &status, transformerError);
 
-    if ((newData == TRUE) && (XFRM_IS_HARD_ERROR(safety) == 0) && ((safety & 0x0Fu) == 0u)) {
+    if ((newData == TRUE) && (XFRM_IS_HARD_ERROR(safety) == FALSE) && ((safety & 0x0Fu) == 0u)) {
         DriverCommand_T value;
         uint8           serializer = SomeIpXf_Inv_LdCom_DriverCommand(plain, length, &value);
 
         Rte_NoteTransformer(serializer, STD_TRANSFORMER_SERIALIZER, &status, transformerError);
-        if (XFRM_IS_HARD_ERROR(serializer) == 0) {
+        if (XFRM_IS_HARD_ERROR(serializer) == FALSE) {
             Rte_Buffer_DriverCommand        = value;
             Rte_Flag_DriverCommand_Received = TRUE;
         }
@@ -477,12 +477,12 @@ Std_ReturnType Rte_Write_SwcController_Gear_Value(uint8 data)
     return Rte_FromCom(Com_SendSignal(ComConf_ComSignal_Gear, &data));
 }
 
-Std_ReturnType Rte_Call_SwcController_TorqueRequestE2EMonitor_SetEventStatus(Dem_EventStatusType status)
+Std_ReturnType Rte_Call_SwcController_E2EMonitor_SetEventStatus(Dem_EventStatusType status)
 {
     return Dem_SetEventStatus(DemConf_DemEventParameter_TorqueRequestE2E, status);
 }
 
-Std_ReturnType Rte_Call_SwcController_TorqueRequestTimeoutMonitor_SetEventStatus(Dem_EventStatusType status)
+Std_ReturnType Rte_Call_SwcController_TimeoutMonitor_SetEventStatus(Dem_EventStatusType status)
 {
     return Dem_SetEventStatus(DemConf_DemEventParameter_TorqueRequestTimeout, status);
 }

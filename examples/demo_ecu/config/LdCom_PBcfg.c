@@ -3,7 +3,7 @@
 #include "PduR_Cfg.h"
 #include "Rte_Cbk.h"
 
-static const LdCom_IpduType LdCom_Ipdus[] = {
+static const LdCom_IpduType LdCom_Ipdus[4u] = {
     [LdComConf_LdComIPdu_VehicleStatus] = {
         .direction = LDCOM_SEND, .apiType = LDCOM_IF,
         .pduRHandleId = PduRConf_PduRSrcPdu_LdCom_VehicleStatus,

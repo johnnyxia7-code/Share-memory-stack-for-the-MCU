@@ -8,7 +8,7 @@
 #define CANNM_MAX_PDU_LENGTH                8u
 
 #define CANNM_MAIN_FUNCTION_PERIOD_MS       10u
-#define CANNM_MS_TO_TICKS(ms)               ((uint16)((ms) / CANNM_MAIN_FUNCTION_PERIOD_MS))
+#define CANNM_MS_TO_TICKS(ms)               ((uint16)(ms) / (uint16)(CANNM_MAIN_FUNCTION_PERIOD_MS))
 
 #define CANNM_NODE_ID                       0x21u
 

@@ -69,8 +69,8 @@ static void ShmChannel_EncodeHeader(uint8* header, uint16 id, uint16 length)
     header[2] = (uint8)(length >> 8);
     header[3] = (uint8)length;
 #else
-    (void)memcpy(&header[0], &id, sizeof(id));
-    (void)memcpy(&header[2], &length, sizeof(length));
+    (void)memcpy(&header[0], (const uint8*)&id, sizeof(id));
+    (void)memcpy(&header[2], (const uint8*)&length, sizeof(length));
 #endif
 }
 
@@ -80,8 +80,8 @@ static void ShmChannel_DecodeHeader(const uint8* header, uint16* id, uint16* len
     *id     = (uint16)(((uint16)header[0] << 8) | header[1]);
     *length = (uint16)(((uint16)header[2] << 8) | header[3]);
 #else
-    (void)memcpy(id, &header[0], sizeof(*id));
-    (void)memcpy(length, &header[2], sizeof(*length));
+    (void)memcpy((uint8*)id, &header[0], sizeof(*id));
+    (void)memcpy((uint8*)length, &header[2], sizeof(*length));
 #endif
 }
 

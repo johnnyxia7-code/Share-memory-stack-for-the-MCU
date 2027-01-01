@@ -11,7 +11,7 @@
 
 /* Com_MainFunctionRx / Com_MainFunctionTx period */
 #define COM_MAIN_FUNCTION_PERIOD_MS         10u
-#define COM_MS_TO_TICKS(ms)                 ((uint16)((ms) / COM_MAIN_FUNCTION_PERIOD_MS))
+#define COM_MS_TO_TICKS(ms)                 ((uint16)(ms) / (uint16)(COM_MAIN_FUNCTION_PERIOD_MS))
 
 /* I-PDUs */
 #define ComConf_ComIPdu_VehicleDynamics     0u      /* Tx, CAN 0x100 */

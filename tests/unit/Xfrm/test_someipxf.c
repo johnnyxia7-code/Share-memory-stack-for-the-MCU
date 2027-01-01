@@ -226,6 +226,43 @@ static void test_sender_receiver_errors(void)
     UT_CHECK_EQ(Det_GetCount(DET_KIND_DEVELOPMENT), 2);
 }
 
+/* Data types are walked with a stack of fixed size: eight levels of structures
+ * or arrays around a basic type are accepted, a ninth level is rejected.      */
+static const SomeIpXf_TypeType Nest[9] = {
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[1], 1u, 0u),
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[2], 1u, 0u),
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[3], 1u, 0u),
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[4], 1u, 0u),
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[5], 1u, 0u),
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[6], 1u, 0u),
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[7], 1u, 0u),
+    SOMEIPXF_ARRAY_TYPE(uint8, &Nest[8], 1u, 1u),       /* with a length field */
+    SOMEIPXF_ARRAY_TYPE(uint8, &SomeIpXf_Type_uint8, 1u, 0u)
+};
+static const SomeIpXf_SRConfigType CfgNest8 = { &Nest[1], SOMEIPXF_BIG_ENDIAN, 3u, SOMEIPXF_MESSAGE_TYPE_NOTIFICATION, NULL_PTR, 16u };
+static const SomeIpXf_SRConfigType CfgNest9 = { &Nest[0], SOMEIPXF_BIG_ENDIAN, 3u, SOMEIPXF_MESSAGE_TYPE_NOTIFICATION, NULL_PTR, 16u };
+
+static void test_nesting_limit(void)
+{
+    static const uint8 expected[10] = { 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x02, 0x00, 0x01, 0x5A };
+    uint8  buffer[16];
+    uint32 length = 0u;
+    uint8  value  = 0x5Au;
+    uint8  out    = 0u;
+
+    setup();
+    UT_CHECK_EQ(SomeIpXf_SR_Serialize(&CfgNest8, buffer, &length, &value), E_OK);
+    UT_CHECK_EQ(length, 10);
+    UT_CHECK_MEM(buffer, expected, 10u);
+    UT_CHECK_EQ(SomeIpXf_SR_Deserialize(&CfgNest8, buffer, length, &out), E_OK);
+    UT_CHECK_EQ(out, 0x5A);
+
+    out = 0u;
+    UT_CHECK_EQ(SomeIpXf_SR_Serialize(&CfgNest9, buffer, &length, &value), E_SER_GENERIC_ERROR);
+    UT_CHECK_EQ(SomeIpXf_SR_Deserialize(&CfgNest9, expected, 10u, &out), E_SER_MALFORMED_MESSAGE);
+    UT_CHECK_EQ(out, 0);
+}
+
 static void test_external_trigger(void)
 {
     uint8  buffer[8];
@@ -318,6 +355,7 @@ int main(void)
     UT_RUN(test_sender_receiver_little_endian);
     UT_RUN(test_length_fields_and_alignment);
     UT_RUN(test_sender_receiver_errors);
+    UT_RUN(test_nesting_limit);
     UT_RUN(test_external_trigger);
     UT_RUN(test_client_server);
     return UT_RESULT();

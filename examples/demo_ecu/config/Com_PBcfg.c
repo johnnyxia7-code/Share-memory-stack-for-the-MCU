@@ -22,7 +22,7 @@ static uint8 Com_Buffer_BodyStatus[4];
 static const sint8 Com_Invalid_AmbientTemp = -128;
 static const uint8 Com_Init_IgnitionState  = 0u;
 
-static const Com_SignalType Com_Signals[] = {
+static const Com_SignalType Com_Signals[21u] = {
     [ComConf_ComSignal_VehicleSpeed] = {
         .ipduId = ComConf_ComIPdu_VehicleDynamics, .signalGroupId = NOGRP, .bitPosition = 0u, .bitSize = 16u,
         .type = COM_UINT16, .endianness = COM_LITTLE_ENDIAN, .transferProperty = COM_PENDING,
@@ -82,7 +82,7 @@ static const Com_SignalIdType Com_GroupSignals_TorqueRequest[] = {
     ComConf_ComGroupSignal_TorqueRequest_Enable
 };
 
-static const Com_SignalGroupType Com_SignalGroups[] = {
+static const Com_SignalGroupType Com_SignalGroups[2u] = {
     [ComConf_ComSignalGroup_WheelSpeeds] = {
         .ipduId = ComConf_ComIPdu_WheelSpeeds, .groupSignals = Com_GroupSignals_WheelSpeeds,
         .numGroupSignals = 3u, .transferProperty = COM_PENDING, .updateBitPosition = NOUB,
@@ -106,7 +106,7 @@ static const Com_SignalGroupIdType Com_Groups_TorqueRequest[] = { ComConf_ComSig
 static const Com_IpduGroupIdType   Com_InTxGroup[] = { ComConf_ComIPduGroup_Tx };
 static const Com_IpduGroupIdType   Com_InRxGroup[] = { ComConf_ComIPduGroup_Rx };
 
-static const Com_IpduType Com_Ipdus[] = {
+static const Com_IpduType Com_Ipdus[4u] = {
     [ComConf_ComIPdu_VehicleDynamics] = {
         .direction = COM_SEND, .length = 8u, .buffer = Com_Buffer_VehicleDynamics,
         .pduRHandleId = PduRConf_PduRSrcPdu_Com_VehicleDynamics,

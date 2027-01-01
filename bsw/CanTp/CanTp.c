@@ -326,14 +326,14 @@ static void CanTp_RxSingleFrame(PduIdType rxId, uint8* data, PduLengthType canDl
     if (canDl <= CANTP_CLASSIC_DL) {
         sfDl   = (PduLengthType)(data[ae] & 0x0Fu);
         offset = (PduLengthType)ae + 1u;
-        if ((sfDl == 0u) || (sfDl > (PduLengthType)(7u - ae))) {
+        if ((sfDl == 0u) || (sfDl > ((PduLengthType)7u - (PduLengthType)ae))) {
             return;
         }
     } else {
         /* CAN FD single frame with escape sequence: the length must not fit a shorter frame. */
         const uint8 below = CanTp_FdStepBelow((uint8)canDl);
-        const PduLengthType lowest = (below == CANTP_CLASSIC_DL) ? (PduLengthType)(8u - ae)
-                                                                 : (PduLengthType)(below - 1u - ae);
+        const PduLengthType lowest = (below == CANTP_CLASSIC_DL) ? ((PduLengthType)8u - (PduLengthType)ae)
+                                                                 : ((below - (PduLengthType)1u) - (PduLengthType)ae);
 
         if (((data[ae] & 0x0Fu) != 0u) || (canDl < ((PduLengthType)ae + 2u))) {
             return;
@@ -404,7 +404,7 @@ static void CanTp_RxFirstFrame(PduIdType rxId, uint8* data, PduLengthType canDl)
         }
     }
     /* A message that fits into a single frame must not be segmented. */
-    ffDlMin = (canDl == CANTP_CLASSIC_DL) ? (uint32)(8u - ae) : (uint32)(canDl - 1u - ae);
+    ffDlMin = (canDl == CANTP_CLASSIC_DL) ? ((uint32)8u - (uint32)ae) : (((uint32)canDl - 1u) - (uint32)ae);
     if (ffDl < ffDlMin) {
         return;
     }
@@ -873,7 +873,7 @@ static void CanTp_TxSendFrame(PduIdType txId)
         pos++;
     }
     if (kind == CANTP_PCI_SF) {
-        if (total <= (PduLengthType)(7u - pos)) {
+        if (total <= ((PduLengthType)7u - (PduLengthType)pos)) {
             frame[pos] = (uint8)total;
             pos++;
         } else {

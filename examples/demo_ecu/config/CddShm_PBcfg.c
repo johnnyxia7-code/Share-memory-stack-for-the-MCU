@@ -6,7 +6,7 @@ uint64 CddShm_SharedRegion[CDDSHM_REGION_SIZE / 8u];
 
 static uint8 CddShm_RxBuffer[128];
 
-static const CddShm_TxPduType CddShm_TxPdus[] = {
+static const CddShm_TxPduType CddShm_TxPdus[3u] = {
     [CddShmConf_CddShmTxPdu_VehicleStatus]    = { CDDSHM_WIRE_ID_VEHICLE_STATUS, PduRConf_PduRDestPdu_CddShm_VehicleStatus, TRUE },
     [CddShmConf_CddShmTxPdu_SetLimitResponse] = { CDDSHM_WIRE_ID_SET_LIMIT_RESPONSE, PduRConf_PduRDestPdu_CddShm_SetLimitResponse, TRUE },
     [CddShmConf_CddShmTxPdu_BodyStatusGw]     = { CDDSHM_WIRE_ID_BODY_STATUS, PduRConf_PduRDestPdu_CddShm_BodyStatusGw, TRUE }

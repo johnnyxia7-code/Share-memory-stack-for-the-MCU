@@ -25,6 +25,14 @@
 #define OsEvent_DriverCommand           ((EventMaskType)0x01u)
 #define OsEvent_SetLimitRequest         ((EventMaskType)0x02u)
 
+/* Task functions: defined with TASK() in the integration code and in the RTE. */
+extern TASK(OsTask_Init);
+extern TASK(OsTask_BswFast);
+extern TASK(OsTask_AppEvent);
+extern TASK(OsTask_Bsw);
+extern TASK(OsTask_App);
+extern TASK(OsTask_Mem);
+
 extern const Os_ConfigType Os_Config;
 
 #endif /* OS_CFG_H */

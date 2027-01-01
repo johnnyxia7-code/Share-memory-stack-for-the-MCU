@@ -116,9 +116,7 @@ TASK(OsTask_Mem)
     (void)TerminateTask();
 }
 
-/* The application tasks are part of the RTE (Rte.c). */
-extern TASK(OsTask_App);
-extern TASK(OsTask_AppEvent);
+/* The application tasks OsTask_App and OsTask_AppEvent are part of the RTE (Rte.c). */
 
 static void DemoEcu_ShutdownHook(StatusType Error)
 {
@@ -126,7 +124,7 @@ static void DemoEcu_ShutdownHook(StatusType Error)
     EcuM_Shutdown();
 }
 
-static const Os_TaskConfigType Os_Tasks[] = {
+static const Os_TaskConfigType Os_Tasks[OS_MAX_TASKS] = {
     [OsTask_Init]     = { OS_TASK_ENTRY(OsTask_Init),     10u, 1u, TRUE  },
     [OsTask_BswFast]  = { OS_TASK_ENTRY(OsTask_BswFast),   8u, 1u, FALSE },
     [OsTask_AppEvent] = { OS_TASK_ENTRY(OsTask_AppEvent),  7u, 1u, FALSE },
@@ -135,7 +133,7 @@ static const Os_TaskConfigType Os_Tasks[] = {
     [OsTask_Mem]      = { OS_TASK_ENTRY(OsTask_Mem),       4u, 1u, FALSE }
 };
 
-static const Os_AlarmConfigType Os_Alarms[] = {
+static const Os_AlarmConfigType Os_Alarms[OS_MAX_ALARMS] = {
     [OsAlarm_BswFast] = { OS_ALARM_ACTIVATE_TASK, OsTask_BswFast, 0u, NULL_PTR, FALSE, 0u, 0u },
     [OsAlarm_Bsw]     = { OS_ALARM_ACTIVATE_TASK, OsTask_Bsw,     0u, NULL_PTR, FALSE, 0u, 0u },
     [OsAlarm_App]     = { OS_ALARM_ACTIVATE_TASK, OsTask_App,     0u, NULL_PTR, FALSE, 0u, 0u },

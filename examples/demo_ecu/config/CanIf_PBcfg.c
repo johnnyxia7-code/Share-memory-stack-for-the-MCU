@@ -13,7 +13,7 @@ static const CanIf_ControllerConfigType CanIf_Controllers[] = { { CanConf_CanCon
 #define HTH CanConf_CanHardwareObject_Tx
 #define HRH CanConf_CanHardwareObject_Rx
 
-static const CanIf_TxPduConfigType CanIf_TxPdus[] = {
+static const CanIf_TxPduConfigType CanIf_TxPdus[5u] = {
     [CanIfConf_CanIfTxPduCfg_VehicleDynamics] = {
         CANIF_CANID_VEHICLE_DYNAMICS, HTH, 0u, 8u, FALSE, FALSE, 0u,
         PduRConf_PduRDestPdu_CanIf_VehicleDynamics, PduR_CanIfTxConfirmation, NULL_PTR },

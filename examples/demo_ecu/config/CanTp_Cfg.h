@@ -8,7 +8,7 @@
 #define CANTP_MAX_TX_NSDUS                              1u
 
 #define CANTP_MAIN_FUNCTION_PERIOD_MS                   1u
-#define CANTP_CFG_MS(ms)                           ((uint16)((ms) / CANTP_MAIN_FUNCTION_PERIOD_MS))
+#define CANTP_CFG_MS(ms)                           ((uint16)(ms) / (uint16)(CANTP_MAIN_FUNCTION_PERIOD_MS))
 
 /* N-SDUs */
 #define CanTpConf_CanTpRxNSdu_DiagPhys                  0u

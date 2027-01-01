@@ -727,22 +727,40 @@ static void Dem_HandleDisplacedDtc(uint16 dtcIdx)
 
 static boolean Dem_TriggerFired(Dem_TriggerType trigger, uint8 transitions)
 {
+    uint8 mask;
+
     switch (trigger) {
-    case DEM_TRIGGER_ON_PENDING:   return (boolean)((transitions & DEM_TRIG_PDTC) != 0u);
-    case DEM_TRIGGER_ON_CONFIRMED: return (boolean)((transitions & DEM_TRIG_CDTC) != 0u);
+    case DEM_TRIGGER_ON_PENDING:
+        mask = DEM_TRIG_PDTC;
+        break;
+    case DEM_TRIGGER_ON_CONFIRMED:
+        mask = DEM_TRIG_CDTC;
+        break;
     case DEM_TRIGGER_ON_TEST_FAILED:
-    default:                       return (boolean)((transitions & DEM_TRIG_TF) != 0u);
+    default:
+        mask = DEM_TRIG_TF;
+        break;
     }
+    return (boolean)((transitions & mask) != 0u);
 }
 
 static boolean Dem_TriggerSatisfied(Dem_TriggerType trigger, Dem_UdsStatusByteType status)
 {
+    Dem_UdsStatusByteType mask;
+
     switch (trigger) {
-    case DEM_TRIGGER_ON_PENDING:   return (boolean)((status & DEM_UDS_STATUS_PDTC) != 0u);
-    case DEM_TRIGGER_ON_CONFIRMED: return (boolean)((status & DEM_UDS_STATUS_CDTC) != 0u);
+    case DEM_TRIGGER_ON_PENDING:
+        mask = DEM_UDS_STATUS_PDTC;
+        break;
+    case DEM_TRIGGER_ON_CONFIRMED:
+        mask = DEM_UDS_STATUS_CDTC;
+        break;
     case DEM_TRIGGER_ON_TEST_FAILED:
-    default:                       return (boolean)((status & DEM_UDS_STATUS_TF) != 0u);
+    default:
+        mask = DEM_UDS_STATUS_TF;
+        break;
     }
+    return (boolean)((status & mask) != 0u);
 }
 
 /** A record is (re)captured when its trigger fired and it is new or updatable. */
@@ -776,8 +794,8 @@ static boolean Dem_UpdateEventMemory(uint16 evIdx, uint16 dtcIdx, uint8 transiti
     uint8   ffCapture = 0u;
     uint8   edCapture = 0u;
     uint8   i;
-    uint8   ffBuffer[DEM_MAX_FF_RECORD_SIZE] = { 0u };
-    uint8   edBuffer[DEM_MAX_ED_RECORDS_PER_ENTRY][DEM_MAX_ED_RECORD_SIZE] = { { 0u } };
+    uint8   ffBuffer[DEM_MAX_FF_RECORD_SIZE] = { 0 };
+    uint8   edBuffer[DEM_MAX_ED_RECORDS_PER_ENTRY][DEM_MAX_ED_RECORD_SIZE] = { { 0 } };
 
     storageOk = (boolean)(((Dem_StorageConditions & ev->StorageConditionMask) == ev->StorageConditionMask) &&
                           (!Dem_RecordUpdateDisabled(dtcIdx, NULL_PTR)));
@@ -986,11 +1004,20 @@ static uint8 Dem_Debounce(uint16 evIdx, Dem_EventStatusType status)
 
     if (ev->DebounceAlgorithm == DEM_DEBOUNCE_MONITOR_INTERNAL) {
         switch (status) {
-        case DEM_EVENT_STATUS_PASSED:                return DEM_QUAL_PASSED;
-        case DEM_EVENT_STATUS_FAILED:                return DEM_QUAL_FAILED;
-        case DEM_EVENT_STATUS_FDC_THRESHOLD_REACHED: return DEM_QUAL_NONE;
-        default:                                     return DEM_QUAL_REJECTED;
+        case DEM_EVENT_STATUS_PASSED:
+            result = DEM_QUAL_PASSED;
+            break;
+        case DEM_EVENT_STATUS_FAILED:
+            result = DEM_QUAL_FAILED;
+            break;
+        case DEM_EVENT_STATUS_FDC_THRESHOLD_REACHED:
+            result = DEM_QUAL_NONE;
+            break;
+        default:
+            result = DEM_QUAL_REJECTED;
+            break;
         }
+        return result;
     }
 
     counter = Dem_EventRam[evIdx].DebounceCounter;

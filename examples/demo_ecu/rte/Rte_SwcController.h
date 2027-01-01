@@ -30,8 +30,8 @@ Std_ReturnType Rte_Write_SwcController_EngineRunning_Value(boolean data);
 Std_ReturnType Rte_Write_SwcController_Gear_Value(uint8 data);
 
 /* ---- client ports (BSW services) ---- */
-Std_ReturnType Rte_Call_SwcController_TorqueRequestE2EMonitor_SetEventStatus(Dem_EventStatusType status);
-Std_ReturnType Rte_Call_SwcController_TorqueRequestTimeoutMonitor_SetEventStatus(Dem_EventStatusType status);
+Std_ReturnType Rte_Call_SwcController_E2EMonitor_SetEventStatus(Dem_EventStatusType status);
+Std_ReturnType Rte_Call_SwcController_TimeoutMonitor_SetEventStatus(Dem_EventStatusType status);
 Std_ReturnType Rte_Call_SwcController_TorqueControlPermission_GetFunctionPermission(boolean* permission);
 Std_ReturnType Rte_Call_SwcController_ComMUser_RequestComMode(ComM_ModeType mode);
 Std_ReturnType Rte_Call_SwcController_CalibrationNv_SetRamBlockStatus(boolean changed);
@@ -49,8 +49,8 @@ uint8* Rte_Pim_SwcController_Calibration(void);         /* NvM RAM block, 4 byte
 #define Rte_Write_VehicleStatus_Status          Rte_Write_SwcController_VehicleStatus_Status
 #define Rte_Write_EngineRunning_Value           Rte_Write_SwcController_EngineRunning_Value
 #define Rte_Write_Gear_Value                    Rte_Write_SwcController_Gear_Value
-#define Rte_Call_TorqueRequestE2EMonitor_SetEventStatus     Rte_Call_SwcController_TorqueRequestE2EMonitor_SetEventStatus
-#define Rte_Call_TorqueRequestTimeoutMonitor_SetEventStatus Rte_Call_SwcController_TorqueRequestTimeoutMonitor_SetEventStatus
+#define Rte_Call_E2EMonitor_SetEventStatus     Rte_Call_SwcController_E2EMonitor_SetEventStatus
+#define Rte_Call_TimeoutMonitor_SetEventStatus Rte_Call_SwcController_TimeoutMonitor_SetEventStatus
 #define Rte_Call_TorqueControlPermission_GetFunctionPermission Rte_Call_SwcController_TorqueControlPermission_GetFunctionPermission
 #define Rte_Call_ComMUser_RequestComMode        Rte_Call_SwcController_ComMUser_RequestComMode
 #define Rte_Call_CalibrationNv_SetRamBlockStatus Rte_Call_SwcController_CalibrationNv_SetRamBlockStatus

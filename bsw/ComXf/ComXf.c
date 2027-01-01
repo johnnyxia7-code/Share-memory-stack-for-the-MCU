@@ -23,17 +23,17 @@ static uint64 ComXf_Load(ComXf_DataTypeType type, const uint8* obj)
     uint64 raw = 0u;
 
     switch (type) {
-        case COMXF_BOOLEAN: raw = (obj[0] != 0u) ? 1u : 0u;                                   break;
+        case COMXF_BOOLEAN: raw = (obj[0] != 0u) ? (uint64)1u : (uint64)0u;                                   break;
         case COMXF_UINT8:   raw = obj[0];                                                    break;
         case COMXF_SINT8:   raw = (uint64)(sint64)(sint8)obj[0];                             break;
-        case COMXF_UINT16:  { uint16 v; (void)memcpy(&v, obj, sizeof(v)); raw = v; }          break;
-        case COMXF_SINT16:  { sint16 v; (void)memcpy(&v, obj, sizeof(v)); raw = (uint64)(sint64)v; } break;
+        case COMXF_UINT16:  { uint16 v; (void)memcpy((uint8*)&v, obj, sizeof(v)); raw = v; }          break;
+        case COMXF_SINT16:  { sint16 v; (void)memcpy((uint8*)&v, obj, sizeof(v)); raw = (uint64)(sint64)v; } break;
         case COMXF_UINT32:
-        case COMXF_FLOAT32: { uint32 v; (void)memcpy(&v, obj, sizeof(v)); raw = v; }          break;
-        case COMXF_SINT32:  { sint32 v; (void)memcpy(&v, obj, sizeof(v)); raw = (uint64)(sint64)v; } break;
+        case COMXF_FLOAT32: { uint32 v; (void)memcpy((uint8*)&v, obj, sizeof(v)); raw = v; }          break;
+        case COMXF_SINT32:  { sint32 v; (void)memcpy((uint8*)&v, obj, sizeof(v)); raw = (uint64)(sint64)v; } break;
         case COMXF_UINT64:
         case COMXF_SINT64:
-        case COMXF_FLOAT64: (void)memcpy(&raw, obj, sizeof(raw));                             break;
+        case COMXF_FLOAT64: (void)memcpy((uint8*)&raw, obj, sizeof(raw));                             break;
         default:                                                                              break;
     }
     return raw;
@@ -46,14 +46,14 @@ static void ComXf_Store(ComXf_DataTypeType type, uint16 bitSize, uint64 raw, uin
         case COMXF_BOOLEAN: obj[0] = (uint8)((raw != 0u) ? 1u : 0u);                          break;
         case COMXF_UINT8:   obj[0] = (uint8)raw;                                              break;
         case COMXF_SINT8:   obj[0] = (uint8)Bsw_SignExtend(raw, bitSize);                     break;
-        case COMXF_UINT16:  { uint16 v = (uint16)raw; (void)memcpy(obj, &v, sizeof(v)); }     break;
-        case COMXF_SINT16:  { sint16 v = (sint16)Bsw_SignExtend(raw, bitSize); (void)memcpy(obj, &v, sizeof(v)); } break;
+        case COMXF_UINT16:  { uint16 v = (uint16)raw; (void)memcpy(obj, (const uint8*)&v, sizeof(v)); }     break;
+        case COMXF_SINT16:  { sint16 v = (sint16)Bsw_SignExtend(raw, bitSize); (void)memcpy(obj, (const uint8*)&v, sizeof(v)); } break;
         case COMXF_UINT32:
-        case COMXF_FLOAT32: { uint32 v = (uint32)raw; (void)memcpy(obj, &v, sizeof(v)); }     break;
-        case COMXF_SINT32:  { sint32 v = (sint32)Bsw_SignExtend(raw, bitSize); (void)memcpy(obj, &v, sizeof(v)); } break;
+        case COMXF_FLOAT32: { uint32 v = (uint32)raw; (void)memcpy(obj, (const uint8*)&v, sizeof(v)); }     break;
+        case COMXF_SINT32:  { sint32 v = (sint32)Bsw_SignExtend(raw, bitSize); (void)memcpy(obj, (const uint8*)&v, sizeof(v)); } break;
         case COMXF_UINT64:
-        case COMXF_FLOAT64: (void)memcpy(obj, &raw, sizeof(raw));                             break;
-        case COMXF_SINT64:  { sint64 v = Bsw_SignExtend(raw, bitSize); (void)memcpy(obj, &v, sizeof(v)); } break;
+        case COMXF_FLOAT64: (void)memcpy(obj, (const uint8*)&raw, sizeof(raw));                             break;
+        case COMXF_SINT64:  { sint64 v = Bsw_SignExtend(raw, bitSize); (void)memcpy(obj, (const uint8*)&v, sizeof(v)); } break;
         default:                                                                              break;
     }
 }

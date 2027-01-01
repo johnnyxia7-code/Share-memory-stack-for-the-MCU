@@ -84,7 +84,8 @@ typedef struct {
 typedef struct {
     NvM_BlockIdType BlockId;
     NvM_JobKindType Kind;
-    void*           DataPtr;        /* RAM block given with the request or NULL_PTR */
+    void*           DataPtr;        /* destination given with a read request or NULL_PTR */
+    const void*     SrcPtr;         /* source given with a write request or NULL_PTR     */
 } NvM_QueueEntryType;
 
 typedef struct {
@@ -111,6 +112,7 @@ static NvM_StepType          NvM_Step;
 static NvM_JobKindType       NvM_CurKind;
 static NvM_BlockIdType       NvM_CurBlock;
 static void*                 NvM_CurPtr;
+static const void*           NvM_CurSrc;
 static boolean               NvM_CurMulti;
 static uint8                 NvM_CurCopy;
 static uint8                 NvM_CurLastCopy;
@@ -237,7 +239,8 @@ static void NvM_ReportProductionError(NvM_BlockIdType BlockId, NvM_ProductionErr
 /* Queues                                                                     */
 /* ------------------------------------------------------------------------- */
 
-static boolean NvM_QueuePush(NvM_QueueType* Queue, NvM_BlockIdType BlockId, NvM_JobKindType Kind, void* DataPtr)
+static boolean NvM_QueuePush(NvM_QueueType* Queue, NvM_BlockIdType BlockId, NvM_JobKindType Kind, void* DataPtr,
+                             const void* SrcPtr)
 {
     NvM_QueueEntryType* entry;
 
@@ -248,6 +251,7 @@ static boolean NvM_QueuePush(NvM_QueueType* Queue, NvM_BlockIdType BlockId, NvM_
     entry->BlockId = BlockId;
     entry->Kind    = Kind;
     entry->DataPtr = DataPtr;
+    entry->SrcPtr  = SrcPtr;
     Queue->Count++;
     return TRUE;
 }
@@ -310,7 +314,7 @@ static Std_ReturnType NvM_CopyToRam(const void* Source)
 static Std_ReturnType NvM_CopyFromRam(void)
 {
     const NvM_BlockDescriptorType* desc = NvM_Desc(NvM_CurBlock);
-    const void* ram = (NvM_CurPtr != NULL_PTR) ? NvM_CurPtr : NvM_PermanentRam(NvM_CurBlock);
+    const void* ram = (NvM_CurSrc != NULL_PTR) ? NvM_CurSrc : NvM_PermanentRam(NvM_CurBlock);
 
     if (ram != NULL_PTR) {
         (void)memcpy(NvM_Buffer, ram, desc->NvBlockLength);
@@ -348,7 +352,7 @@ static Std_ReturnType NvM_LoadDefaults(NvM_InitBlockRequestType InitRequest)
 /* RAM block state bookkeeping applies to requests that use the block's own RAM block. */
 static void NvM_SetRamState(boolean Valid, boolean Changed)
 {
-    if (NvM_CurPtr == NULL_PTR) {
+    if ((NvM_CurPtr == NULL_PTR) && (NvM_CurSrc == NULL_PTR)) {
         NvM_SetFlag(NvM_CurBlock, NVM_FLAG_VALID, Valid);
         NvM_SetFlag(NvM_CurBlock, NVM_FLAG_CHANGED, Changed);
     }
@@ -541,7 +545,8 @@ static void NvM_OnOperationDone(MemIf_JobResultType JobResult)
 }
 
 /* Takes a job out of a queue or out of a multi-block request and prepares it. */
-static void NvM_StartBlockJob(NvM_JobKindType Kind, NvM_BlockIdType BlockId, void* DataPtr, boolean Multi)
+static void NvM_StartBlockJob(NvM_JobKindType Kind, NvM_BlockIdType BlockId, void* DataPtr, const void* SrcPtr,
+                              boolean Multi)
 {
     const NvM_BlockDescriptorType* desc = NvM_Desc(BlockId);
     uint8 index = NvM_Admin[BlockId].DataIndex;
@@ -549,6 +554,7 @@ static void NvM_StartBlockJob(NvM_JobKindType Kind, NvM_BlockIdType BlockId, voi
     NvM_CurKind       = Kind;
     NvM_CurBlock      = BlockId;
     NvM_CurPtr        = DataPtr;
+    NvM_CurSrc        = SrcPtr;
     NvM_CurMulti      = Multi;
     NvM_CurRetries    = 0u;
     NvM_CurCopiesOk   = 0u;
@@ -793,6 +799,7 @@ static boolean NvM_ReadAllNext(void)
             NvM_CurKind  = NVM_JOB_READ;
             NvM_CurBlock = blockId;
             NvM_CurPtr   = NULL_PTR;
+            NvM_CurSrc   = NULL_PTR;
             NvM_CurMulti = TRUE;
             if ((NvM_HasDefaults(blockId) == TRUE) && (NvM_LoadDefaults(NVM_INIT_READ_ALL_BLOCK) == E_OK)) {
                 NvM_SetRamState(TRUE, TRUE);
@@ -803,7 +810,7 @@ static boolean NvM_ReadAllNext(void)
             }
             continue;
         }
-        NvM_StartBlockJob(NVM_JOB_READ, blockId, NULL_PTR, TRUE);
+        NvM_StartBlockJob(NVM_JOB_READ, blockId, NULL_PTR, NULL_PTR, TRUE);
         return TRUE;
     }
     if ((NvM_ConfigPtr->NumBlocks == 1u) && (NvM_MultiCursor == 1u)) {
@@ -848,7 +855,7 @@ static boolean NvM_WriteAllNext(void)
             NvM_SetResult(blockId, NVM_REQ_BLOCK_SKIPPED);
             continue;
         }
-        NvM_StartBlockJob(NVM_JOB_WRITE, blockId, NULL_PTR, TRUE);
+        NvM_StartBlockJob(NVM_JOB_WRITE, blockId, NULL_PTR, NULL_PTR, TRUE);
         return TRUE;
     }
     if (NvM_MultiCancel == TRUE) {
@@ -879,7 +886,7 @@ static boolean NvM_CheckBlockRequest(uint8 ServiceId, NvM_BlockIdType BlockId)
 
 /* Queues a single-block job; the block must not have another request pending. */
 static Std_ReturnType NvM_QueueRequest(uint8 ServiceId, NvM_BlockIdType BlockId, NvM_JobKindType Kind,
-                                       void* DataPtr, boolean Immediate, boolean InvalidateRam)
+                                       void* DataPtr, const void* SrcPtr, boolean Immediate, boolean InvalidateRam)
 {
     Std_ReturnType result = E_NOT_OK;
     boolean pending;
@@ -888,7 +895,8 @@ static Std_ReturnType NvM_QueueRequest(uint8 ServiceId, NvM_BlockIdType BlockId,
     SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
     pending = (boolean)(NvM_Admin[BlockId].Result == NVM_REQ_PENDING);
     if (pending == FALSE) {
-        queued = NvM_QueuePush((Immediate == TRUE) ? &NvM_ImmediateQueue : &NvM_StandardQueue, BlockId, Kind, DataPtr);
+        queued = NvM_QueuePush((Immediate == TRUE) ? &NvM_ImmediateQueue : &NvM_StandardQueue, BlockId, Kind, DataPtr,
+                               SrcPtr);
         if (queued == TRUE) {
             NvM_Admin[BlockId].Result = NVM_REQ_PENDING;
             if ((InvalidateRam == TRUE) && (DataPtr == NULL_PTR)) {
@@ -931,7 +939,7 @@ static boolean NvM_IsConfigValid(const NvM_ConfigType* ConfigPtr)
         }
         if ((desc->ManagementType == NVM_BLOCK_DATASET) &&
             ((desc->NvBlockNum == 0u) ||
-             (((uint16)desc->NvBlockNum + desc->RomBlockNum) > (uint16)(1u << NVM_DATASET_SELECTION_BITS)) ||
+             (((uint16)desc->NvBlockNum + desc->RomBlockNum) > ((uint16)1u << NVM_DATASET_SELECTION_BITS)) ||
              ((desc->RomBlockNum > 0u) && (desc->RomBlockDataAddress == NULL_PTR)))) {
             return FALSE;
         }
@@ -986,6 +994,7 @@ void NvM_Init(const NvM_ConfigType* ConfigPtr)
     NvM_CurKind      = NVM_JOB_NONE;
     NvM_CurBlock     = NVM_CONFIG_ID_BLOCK;
     NvM_CurPtr       = NULL_PTR;
+    NvM_CurSrc       = NULL_PTR;
     NvM_CurMulti     = FALSE;
     NvM_MultiKind    = NVM_MULTI_NONE;
     NvM_MultiStarted = FALSE;
@@ -1116,7 +1125,7 @@ static Std_ReturnType NvM_RequestRead(uint8 ServiceId, NvM_BlockIdType BlockId, 
         NVM_DET_REPORT(ServiceId, NVM_E_PARAM_ADDRESS);
         return E_NOT_OK;
     }
-    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_READ, DstPtr, FALSE, TRUE);
+    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_READ, DstPtr, NULL_PTR, FALSE, TRUE);
 }
 
 /* Refuses to modify the NV data of a protected block. */
@@ -1155,8 +1164,7 @@ static Std_ReturnType NvM_RequestWrite(uint8 ServiceId, NvM_BlockIdType BlockId,
     if ((desc->ManagementType == NVM_BLOCK_DATASET) && (NvM_Admin[BlockId].DataIndex >= desc->NvBlockNum)) {
         return E_NOT_OK;                    /* ROM data sets cannot be written */
     }
-    /* The job only reads through the pointer; the queue entry is shared with read jobs. */
-    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_WRITE, (void*)(uintptr_t)SrcPtr,
+    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_WRITE, NULL_PTR, SrcPtr,
                             (boolean)(desc->JobPriority == 0u), FALSE);
 }
 
@@ -1180,7 +1188,7 @@ static Std_ReturnType NvM_RequestRestore(uint8 ServiceId, NvM_BlockIdType BlockI
         (NvM_Admin[BlockId].DataIndex < desc->NvBlockNum)) {
         return E_NOT_OK;                    /* the data index must select a ROM block */
     }
-    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_RESTORE, DestPtr, FALSE, TRUE);
+    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_RESTORE, DestPtr, NULL_PTR, FALSE, TRUE);
 }
 
 Std_ReturnType NvM_ReadBlock(NvM_BlockIdType BlockId, void* NvM_DstPtr)
@@ -1225,7 +1233,7 @@ Std_ReturnType NvM_EraseNvBlock(NvM_BlockIdType BlockId)
     if (NvM_CheckWritable(NVM_SID_ERASE_NV_BLOCK, BlockId) == FALSE) {
         return E_NOT_OK;
     }
-    return NvM_QueueRequest(NVM_SID_ERASE_NV_BLOCK, BlockId, NVM_JOB_ERASE, NULL_PTR, FALSE, FALSE);
+    return NvM_QueueRequest(NVM_SID_ERASE_NV_BLOCK, BlockId, NVM_JOB_ERASE, NULL_PTR, NULL_PTR, FALSE, FALSE);
 }
 
 Std_ReturnType NvM_InvalidateNvBlock(NvM_BlockIdType BlockId)
@@ -1236,7 +1244,7 @@ Std_ReturnType NvM_InvalidateNvBlock(NvM_BlockIdType BlockId)
     if (NvM_CheckWritable(NVM_SID_INVALIDATE_NV_BLOCK, BlockId) == FALSE) {
         return E_NOT_OK;
     }
-    return NvM_QueueRequest(NVM_SID_INVALIDATE_NV_BLOCK, BlockId, NVM_JOB_INVALIDATE, NULL_PTR, FALSE, FALSE);
+    return NvM_QueueRequest(NVM_SID_INVALIDATE_NV_BLOCK, BlockId, NVM_JOB_INVALIDATE, NULL_PTR, NULL_PTR, FALSE, FALSE);
 }
 
 Std_ReturnType NvM_CancelJobs(NvM_BlockIdType BlockId)
@@ -1321,11 +1329,11 @@ void NvM_MainFunction(void)
         if (NvM_Step != NVM_STEP_IDLE) {
             progress = NvM_ProcessBlockJob();
         } else if (NvM_QueuePop(&NvM_ImmediateQueue, &entry) == TRUE) {
-            NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, FALSE);
+            NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, entry.SrcPtr, FALSE);
         } else if ((NvM_MultiKind != NVM_MULTI_NONE) && (NvM_MultiStarted == TRUE)) {
             progress = (NvM_MultiKind == NVM_MULTI_READ_ALL) ? NvM_ReadAllNext() : NvM_WriteAllNext();
         } else if (NvM_QueuePop(&NvM_StandardQueue, &entry) == TRUE) {
-            NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, FALSE);
+            NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, entry.SrcPtr, FALSE);
         } else if (NvM_MultiKind != NVM_MULTI_NONE) {
             NvM_StartMulti();
         } else {

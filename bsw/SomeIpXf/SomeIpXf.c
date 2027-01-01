@@ -2,9 +2,9 @@
  * @file    SomeIpXf.c
  * @brief   SOME/IP Transformer: table driven serializer and deserializer.
  *
- * The type descriptors are walked recursively; the depth is bounded by the
- * nesting of the described data types and additionally limited to
- * SOMEIPXF_MAX_NESTING, so the stack usage is known at configuration time.
+ * The type descriptors are walked depth-first with an explicit stack of
+ * SOMEIPXF_MAX_NESTING + 1 frames instead of recursion, so the memory needed
+ * is fixed; data types that are nested deeper are rejected.
  */
 #include <string.h>
 
@@ -185,9 +185,9 @@ static uint64 SomeIpXf_LoadBasic(SomeIpXf_TypeKindType kind, const uint8* obj)
 
     switch (SomeIpXf_BasicSize(kind)) {
         case 1u: raw = (kind == SOMEIPXF_BOOLEAN) ? (uint64)((obj[0] != 0u) ? 1u : 0u) : (uint64)obj[0]; break;
-        case 2u: { uint16 v; (void)memcpy(&v, obj, sizeof(v)); raw = v; } break;
-        case 4u: { uint32 v; (void)memcpy(&v, obj, sizeof(v)); raw = v; } break;
-        case 8u: (void)memcpy(&raw, obj, sizeof(raw)); break;
+        case 2u: { uint16 v; (void)memcpy((uint8*)&v, obj, sizeof(v)); raw = v; } break;
+        case 4u: { uint32 v; (void)memcpy((uint8*)&v, obj, sizeof(v)); raw = v; } break;
+        case 8u: (void)memcpy((uint8*)&raw, obj, sizeof(raw)); break;
         default: break;
     }
     return raw;
@@ -197,9 +197,9 @@ static void SomeIpXf_StoreBasic(SomeIpXf_TypeKindType kind, uint8* obj, uint64 r
 {
     switch (SomeIpXf_BasicSize(kind)) {
         case 1u: obj[0] = (kind == SOMEIPXF_BOOLEAN) ? (uint8)((raw != 0u) ? 1u : 0u) : (uint8)raw; break;
-        case 2u: { uint16 v = (uint16)raw; (void)memcpy(obj, &v, sizeof(v)); } break;
-        case 4u: { uint32 v = (uint32)raw; (void)memcpy(obj, &v, sizeof(v)); } break;
-        case 8u: (void)memcpy(obj, &raw, sizeof(raw)); break;
+        case 2u: { uint16 v = (uint16)raw; (void)memcpy(obj, (const uint8*)&v, sizeof(v)); } break;
+        case 4u: { uint32 v = (uint32)raw; (void)memcpy(obj, (const uint8*)&v, sizeof(v)); } break;
+        case 8u: (void)memcpy(obj, (const uint8*)&raw, sizeof(raw)); break;
         default: break;
     }
 }
@@ -211,8 +211,8 @@ static uint32 SomeIpXf_LoadSize(const SomeIpXf_TypeType* type, const uint8* obj)
 
     switch (type->sizeBytes) {
         case 1u: count = obj[type->sizeOffset]; break;
-        case 2u: { uint16 v; (void)memcpy(&v, &obj[type->sizeOffset], sizeof(v)); count = v; } break;
-        case 4u: (void)memcpy(&count, &obj[type->sizeOffset], sizeof(count)); break;
+        case 2u: { uint16 v; (void)memcpy((uint8*)&v, &obj[type->sizeOffset], sizeof(v)); count = v; } break;
+        case 4u: (void)memcpy((uint8*)&count, &obj[type->sizeOffset], sizeof(count)); break;
         default: break;
     }
     return count;
@@ -222,8 +222,8 @@ static void SomeIpXf_StoreSize(const SomeIpXf_TypeType* type, uint8* obj, uint32
 {
     switch (type->sizeBytes) {
         case 1u: obj[type->sizeOffset] = (uint8)count; break;
-        case 2u: { uint16 v = (uint16)count; (void)memcpy(&obj[type->sizeOffset], &v, sizeof(v)); } break;
-        case 4u: (void)memcpy(&obj[type->sizeOffset], &count, sizeof(count)); break;
+        case 2u: { uint16 v = (uint16)count; (void)memcpy(&obj[type->sizeOffset], (const uint8*)&v, sizeof(v)); } break;
+        case 4u: (void)memcpy(&obj[type->sizeOffset], (const uint8*)&count, sizeof(count)); break;
         default: break;
     }
 }
@@ -234,78 +234,135 @@ static boolean SomeIpXf_LengthFieldValid(uint8 numBytes)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Traversal of a data type                                                   */
+/* ------------------------------------------------------------------------- */
+
+/* Structures and arrays are walked depth-first in declaration order without
+ * recursion: every open structure or array has one entry on a stack of
+ * SOMEIPXF_MAX_NESTING + 1 frames, so the memory needed is fixed.            */
+typedef struct {
+    const SomeIpXf_TypeType* type;
+    const uint8* obj;           /* serialization: object that is read          */
+    uint8*       target;        /* deserialization: object that is written     */
+    uint32       index;         /* next member / element                       */
+    uint32       count;         /* members / elements to process (capacity of a variable size array when reading) */
+    uint32       mark;          /* writer: position of the length field; reader: end of the delimited area */
+    uint32       start;         /* writer: first byte behind the length field; reader: limit to restore     */
+    uint8        lengthField;   /* size of the length field in bytes, 0 = none */
+} SomeIpXf_FrameType;
+
+static boolean SomeIpXf_IsContainer(SomeIpXf_TypeKindType kind)
+{
+    return (boolean)((kind == SOMEIPXF_STRUCT) || (kind == SOMEIPXF_ARRAY) || (kind == SOMEIPXF_DYNAMIC_ARRAY));
+}
+
+/* Type of member / element `index` of a structure or array and its offset in the C object. */
+static const SomeIpXf_TypeType* SomeIpXf_Child(const SomeIpXf_TypeType* type, uint32 index, uint32* offset)
+{
+    const SomeIpXf_TypeType* child;
+
+    if (type->kind == SOMEIPXF_STRUCT) {
+        child   = type->members[index].type;
+        *offset = type->members[index].offset;
+    } else if (type->kind == SOMEIPXF_ARRAY) {
+        child   = type->element;
+        *offset = index * type->element->size;
+    } else {
+        child   = type->element;
+        *offset = type->dataOffset + (index * type->element->size);
+    }
+    return child;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Serialization                                                              */
 /* ------------------------------------------------------------------------- */
 
-static void SomeIpXf_Serialize(SomeIpXf_WriterType* w, const SomeIpXf_TypeType* type, const uint8* obj,
-                               uint8 depth)
+/* Starts a structure or array: writes the place holder of its length field. */
+static void SomeIpXf_WriteOpen(SomeIpXf_WriterType* w, SomeIpXf_FrameType* frame)
 {
-    uint32 lengthPos = 0u;
-    uint32 start;
-    uint32 i;
-    uint8  lengthField;
+    const SomeIpXf_TypeType* type = frame->type;
 
-    if (w->ok == FALSE) {
-        return;
-    }
-    if ((type == NULL_PTR) || (depth > SOMEIPXF_MAX_NESTING) ||
-        (SomeIpXf_LengthFieldValid(type->lengthFieldSize) == FALSE)) {
-        w->ok = FALSE;
-        return;
-    }
+    frame->index       = 0u;
+    frame->count       = 0u;
+    frame->mark        = 0u;
+    frame->lengthField = type->lengthFieldSize;
+    if (type->kind == SOMEIPXF_DYNAMIC_ARRAY) {
+        const uint32 count = SomeIpXf_LoadSize(type, frame->obj);
 
-    switch (type->kind) {
-        case SOMEIPXF_STRUCT:
-        case SOMEIPXF_ARRAY:
-            lengthField = type->lengthFieldSize;
-            if (lengthField > 0u) {
-                SomeIpXf_WriterAlign(w);
-                lengthPos = w->pos;
-                SomeIpXf_WriterPut(w, 0u, lengthField);
-            }
-            start = w->pos;
-            if (type->kind == SOMEIPXF_STRUCT) {
-                for (i = 0u; i < type->numMembers; i++) {       /* depth-first, in declaration order */
-                    SomeIpXf_Serialize(w, type->members[i].type, &obj[type->members[i].offset],
-                                       (uint8)(depth + 1u));
-                }
-            } else if (type->element != NULL_PTR) {
-                for (i = 0u; i < type->numElements; i++) {
-                    SomeIpXf_Serialize(w, type->element, &obj[i * type->element->size], (uint8)(depth + 1u));
-                }
-            } else {
-                w->ok = FALSE;
-            }
-            if (lengthField > 0u) {
-                SomeIpXf_WriterPatchLength(w, lengthPos, w->pos - start, lengthField);
-            }
-            break;
-
-        case SOMEIPXF_DYNAMIC_ARRAY: {
-            uint32 count = SomeIpXf_LoadSize(type, obj);
-
-            lengthField = (type->lengthFieldSize == 0u) ? 4u : type->lengthFieldSize;
-            if ((type->element == NULL_PTR) || (count > type->numElements)) {
-                w->ok = FALSE;
-                break;
-            }
-            SomeIpXf_WriterAlign(w);
-            lengthPos = w->pos;
-            SomeIpXf_WriterPut(w, 0u, lengthField);
-            start = w->pos;
-            for (i = 0u; i < count; i++) {
-                SomeIpXf_Serialize(w, type->element, &obj[type->dataOffset + (i * type->element->size)],
-                                   (uint8)(depth + 1u));
-            }
-            SomeIpXf_WriterPatchLength(w, lengthPos, w->pos - start, lengthField);
-            /* Padding is only emitted if further data follows (SWS_SomeIpXf_00259). */
-            w->pendingAlign = type->alignment;
-            break;
+        if (frame->lengthField == 0u) {
+            frame->lengthField = 4u;
         }
+        if ((type->element == NULL_PTR) || (count > type->numElements)) {
+            w->ok = FALSE;
+        } else {
+            frame->count = count;
+        }
+    } else if (type->kind == SOMEIPXF_STRUCT) {
+        frame->count = type->numMembers;
+    } else if (type->element != NULL_PTR) {
+        frame->count = type->numElements;
+    } else {
+        w->ok = FALSE;
+    }
+    if ((w->ok == TRUE) && (frame->lengthField > 0u)) {
+        SomeIpXf_WriterAlign(w);
+        frame->mark = w->pos;
+        SomeIpXf_WriterPut(w, 0u, frame->lengthField);
+    }
+    frame->start = w->pos;
+}
 
-        default:
-            SomeIpXf_WriterPut(w, SomeIpXf_LoadBasic(type->kind, obj), SomeIpXf_BasicSize(type->kind));
-            break;
+/* Finishes a structure or array: fills in its length field. */
+static void SomeIpXf_WriteClose(SomeIpXf_WriterType* w, const SomeIpXf_FrameType* frame)
+{
+    if (frame->lengthField > 0u) {
+        SomeIpXf_WriterPatchLength(w, frame->mark, w->pos - frame->start, frame->lengthField);
+    }
+    if (frame->type->kind == SOMEIPXF_DYNAMIC_ARRAY) {
+        /* Padding is only emitted if further data follows (SWS_SomeIpXf_00259). */
+        w->pendingAlign = frame->type->alignment;
+    }
+}
+
+static void SomeIpXf_Serialize(SomeIpXf_WriterType* w, const SomeIpXf_TypeType* rootType, const uint8* rootObj)
+{
+    SomeIpXf_FrameType       stack[SOMEIPXF_MAX_NESTING + 1u];
+    const SomeIpXf_TypeType* type    = rootType;    /* element that is processed next */
+    const uint8*             obj     = rootObj;
+    boolean                  pending = TRUE;
+    uint8                    depth   = 0u;          /* open structures and arrays = nesting level of `type` */
+
+    while ((w->ok == TRUE) && ((pending == TRUE) || (depth > 0u))) {
+        if (pending == TRUE) {
+            pending = FALSE;
+            if ((type == NULL_PTR) || (depth > SOMEIPXF_MAX_NESTING) ||
+                (SomeIpXf_LengthFieldValid(type->lengthFieldSize) == FALSE)) {
+                w->ok = FALSE;
+            } else if (SomeIpXf_IsContainer(type->kind) == TRUE) {
+                stack[depth].type   = type;
+                stack[depth].obj    = obj;
+                stack[depth].target = NULL_PTR;
+                SomeIpXf_WriteOpen(w, &stack[depth]);
+                depth++;
+            } else {
+                SomeIpXf_WriterPut(w, SomeIpXf_LoadBasic(type->kind, obj), SomeIpXf_BasicSize(type->kind));
+            }
+        } else {
+            SomeIpXf_FrameType* frame = &stack[depth - 1u];
+
+            if (frame->index < frame->count) {
+                uint32 offset = 0u;
+
+                type = SomeIpXf_Child(frame->type, frame->index, &offset);
+                obj  = &frame->obj[offset];
+                frame->index++;
+                pending = TRUE;
+            } else {
+                SomeIpXf_WriteClose(w, frame);
+                depth--;
+            }
+        }
     }
 }
 
@@ -313,91 +370,112 @@ static void SomeIpXf_Serialize(SomeIpXf_WriterType* w, const SomeIpXf_TypeType* 
 /* Deserialization                                                            */
 /* ------------------------------------------------------------------------- */
 
-static void SomeIpXf_Deserialize(SomeIpXf_ReaderType* r, const SomeIpXf_TypeType* type, uint8* obj, uint8 depth)
+/* Starts a structure or array: reads its length field and limits the reader to that area. */
+static void SomeIpXf_ReadOpen(SomeIpXf_ReaderType* r, SomeIpXf_FrameType* frame)
 {
-    uint32 savedLimit = r->limit;
-    uint32 end        = r->limit;
-    uint32 i;
-    uint8  lengthField;
+    const SomeIpXf_TypeType* type = frame->type;
 
-    if (r->ok == FALSE) {
-        return;
-    }
-    if ((type == NULL_PTR) || (depth > SOMEIPXF_MAX_NESTING) ||
-        (SomeIpXf_LengthFieldValid(type->lengthFieldSize) == FALSE)) {
-        r->ok = FALSE;
-        return;
-    }
-
-    switch (type->kind) {
-        case SOMEIPXF_STRUCT:
-        case SOMEIPXF_ARRAY:
-            lengthField = type->lengthFieldSize;
-            if (lengthField > 0u) {
-                uint32 length = (uint32)SomeIpXf_ReaderGet(r, lengthField);
-
-                if ((r->ok == FALSE) || ((r->limit - r->pos) < length)) {
-                    r->ok = FALSE;
-                    break;
-                }
-                end      = r->pos + length;
-                r->limit = end;
-            }
-            if (type->kind == SOMEIPXF_STRUCT) {
-                for (i = 0u; i < type->numMembers; i++) {
-                    SomeIpXf_Deserialize(r, type->members[i].type, &obj[type->members[i].offset],
-                                         (uint8)(depth + 1u));
-                }
-            } else if (type->element != NULL_PTR) {
-                for (i = 0u; i < type->numElements; i++) {
-                    SomeIpXf_Deserialize(r, type->element, &obj[i * type->element->size], (uint8)(depth + 1u));
-                }
-            } else {
-                r->ok = FALSE;
-            }
-            if ((lengthField > 0u) && (r->ok == TRUE)) {
-                r->pos = end;               /* skip members this version does not know (SWS_SomeIpXf_00219) */
-            }
-            r->limit = savedLimit;
-            break;
-
-        case SOMEIPXF_DYNAMIC_ARRAY: {
-            uint32 length;
-            uint32 count = 0u;
-
-            lengthField = (type->lengthFieldSize == 0u) ? 4u : type->lengthFieldSize;
-            if (type->element == NULL_PTR) {
-                r->ok = FALSE;
-                break;
-            }
-            length = (uint32)SomeIpXf_ReaderGet(r, lengthField);
-            if ((r->ok == FALSE) || ((r->limit - r->pos) < length)) {
-                r->ok = FALSE;
-                break;
-            }
-            end      = r->pos + length;
-            r->limit = end;
-            while ((r->ok == TRUE) && (r->pos < end) && (count < type->numElements)) {
-                SomeIpXf_Deserialize(r, type->element, &obj[type->dataOffset + (count * type->element->size)],
-                                     (uint8)(depth + 1u));
-                count++;
-            }
-            if (r->ok == TRUE) {
-                r->pos = end;               /* elements beyond the capacity are skipped (SWS_SomeIpXf_00223) */
-                SomeIpXf_StoreSize(type, obj, count);
-            }
-            r->limit        = savedLimit;
-            r->pendingAlign = type->alignment;
-            break;
+    frame->index       = 0u;
+    frame->count       = 0u;
+    frame->start       = r->limit;
+    frame->mark        = r->limit;
+    frame->lengthField = type->lengthFieldSize;
+    if (type->kind == SOMEIPXF_DYNAMIC_ARRAY) {
+        if (frame->lengthField == 0u) {
+            frame->lengthField = 4u;
         }
+        if (type->element == NULL_PTR) {
+            r->ok = FALSE;
+        }
+    }
+    if ((r->ok == TRUE) && (frame->lengthField > 0u)) {
+        const uint32 length = (uint32)SomeIpXf_ReaderGet(r, frame->lengthField);
 
-        default: {
-            uint64 raw = SomeIpXf_ReaderGet(r, SomeIpXf_BasicSize(type->kind));
+        if ((r->ok == FALSE) || ((r->limit - r->pos) < length)) {
+            r->ok = FALSE;
+        } else {
+            frame->mark = r->pos + length;
+            r->limit    = frame->mark;
+        }
+    }
+    if (r->ok == TRUE) {
+        if (type->kind == SOMEIPXF_STRUCT) {
+            frame->count = type->numMembers;
+        } else if (type->element != NULL_PTR) {
+            frame->count = type->numElements;       /* variable size array: its capacity */
+        } else {
+            r->ok = FALSE;
+        }
+    }
+}
 
-            if (r->ok == TRUE) {
-                SomeIpXf_StoreBasic(type->kind, obj, raw);
+/* TRUE while a structure or array has a further member / element to read. */
+static boolean SomeIpXf_ReadMore(const SomeIpXf_ReaderType* r, const SomeIpXf_FrameType* frame)
+{
+    boolean more = (boolean)(frame->index < frame->count);
+
+    if ((more == TRUE) && (frame->type->kind == SOMEIPXF_DYNAMIC_ARRAY)) {
+        more = (boolean)(r->pos < frame->mark);     /* as many elements as the length field covers */
+    }
+    return more;
+}
+
+/* Finishes a structure or array: skips what this version does not know and restores the limit. */
+static void SomeIpXf_ReadClose(SomeIpXf_ReaderType* r, const SomeIpXf_FrameType* frame)
+{
+    if (frame->type->kind == SOMEIPXF_DYNAMIC_ARRAY) {
+        r->pos = frame->mark;                       /* elements beyond the capacity are skipped (SWS_SomeIpXf_00223) */
+        SomeIpXf_StoreSize(frame->type, frame->target, frame->index);
+        r->pendingAlign = frame->type->alignment;
+    } else if (frame->lengthField > 0u) {
+        r->pos = frame->mark;                       /* skip members this version does not know (SWS_SomeIpXf_00219) */
+    } else {
+        /* no length field: the data ends with the last member */
+    }
+    r->limit = frame->start;
+}
+
+static void SomeIpXf_Deserialize(SomeIpXf_ReaderType* r, const SomeIpXf_TypeType* rootType, uint8* rootObj)
+{
+    SomeIpXf_FrameType       stack[SOMEIPXF_MAX_NESTING + 1u];
+    const SomeIpXf_TypeType* type    = rootType;    /* element that is processed next */
+    uint8*                   obj     = rootObj;
+    boolean                  pending = TRUE;
+    uint8                    depth   = 0u;          /* open structures and arrays = nesting level of `type` */
+
+    while ((r->ok == TRUE) && ((pending == TRUE) || (depth > 0u))) {
+        if (pending == TRUE) {
+            pending = FALSE;
+            if ((type == NULL_PTR) || (depth > SOMEIPXF_MAX_NESTING) ||
+                (SomeIpXf_LengthFieldValid(type->lengthFieldSize) == FALSE)) {
+                r->ok = FALSE;
+            } else if (SomeIpXf_IsContainer(type->kind) == TRUE) {
+                stack[depth].type   = type;
+                stack[depth].obj    = obj;
+                stack[depth].target = obj;
+                SomeIpXf_ReadOpen(r, &stack[depth]);
+                depth++;
+            } else {
+                const uint64 raw = SomeIpXf_ReaderGet(r, SomeIpXf_BasicSize(type->kind));
+
+                if (r->ok == TRUE) {
+                    SomeIpXf_StoreBasic(type->kind, obj, raw);
+                }
             }
-            break;
+        } else {
+            SomeIpXf_FrameType* frame = &stack[depth - 1u];
+
+            if (SomeIpXf_ReadMore(r, frame) == TRUE) {
+                uint32 offset = 0u;
+
+                type = SomeIpXf_Child(frame->type, frame->index, &offset);
+                obj  = &frame->target[offset];
+                frame->index++;
+                pending = TRUE;
+            } else {
+                SomeIpXf_ReadClose(r, frame);
+                depth--;
+            }
         }
     }
 }
@@ -476,7 +554,7 @@ static uint8 SomeIpXf_SerializeArgs(uint8* buffer, uint32 bufferSize, uint32* bu
         if ((types == NULL_PTR) || (args == NULL_PTR) || (args[i] == NULL_PTR)) {
             w.ok = FALSE;
         } else {
-            SomeIpXf_Serialize(&w, types[i], (const uint8*)args[i], 0u);
+            SomeIpXf_Serialize(&w, types[i], (const uint8*)args[i]);
         }
     }
     if (w.ok == FALSE) {
@@ -503,7 +581,7 @@ static uint8 SomeIpXf_DeserializeArgs(const uint8* buffer, uint32 bufferLength, 
         if ((types == NULL_PTR) || (args == NULL_PTR) || (args[i] == NULL_PTR)) {
             return E_SER_GENERIC_ERROR;
         }
-        SomeIpXf_Deserialize(&r, types[i], (uint8*)args[i], 0u);
+        SomeIpXf_Deserialize(&r, types[i], (uint8*)args[i]);
     }
     /* Data behind the known arguments is ignored (SWS_SomeIpXf_00016, 00169). */
     return (r.ok == TRUE) ? (uint8)E_OK : (uint8)E_SER_MALFORMED_MESSAGE;

@@ -77,3 +77,11 @@ autosar_add_unit_test(NAME test_cantp
 Neighbour modules that are not listed under `MODULES` are replaced by stub
 functions written in the test source. The test directory is first on the
 include path and supplies the `<Module>_Cfg.h` files.
+
+## Types
+
+* `boolean` is the C99 type `_Bool` (an 8 bit unsigned type only for C90
+  compilers). Only `TRUE` and `FALSE` may be stored in it; data that arrives
+  as a byte is converted with a comparison, never copied into a `boolean`.
+* Static code analysis and the accepted deviations from MISRA C:2012 are
+  recorded in [misra.md](misra.md).

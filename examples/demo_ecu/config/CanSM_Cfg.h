@@ -9,7 +9,7 @@
 #define CANSM_MAX_CONTROLLERS_PER_NETWORK   1u
 
 #define CANSM_MAIN_FUNCTION_PERIOD_MS       10u
-#define CANSM_MS_TO_TICKS(ms)               ((uint16)((ms) / CANSM_MAIN_FUNCTION_PERIOD_MS))
+#define CANSM_MS_TO_TICKS(ms)               ((uint16)(ms) / (uint16)(CANSM_MAIN_FUNCTION_PERIOD_MS))
 
 extern const CanSM_ConfigType CanSM_Config;
 

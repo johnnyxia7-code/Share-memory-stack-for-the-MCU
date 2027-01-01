@@ -307,7 +307,7 @@ static void Fls_ProcessWrite(void)
     }
 #endif
     Fls_JobAddress   += chunk;
-    Fls_JobSource    += chunk;
+    Fls_JobSource     = &Fls_JobSource[chunk];
     Fls_JobRemaining -= chunk;
     if (Fls_JobRemaining == 0u) {
         Fls_FinishJob(MEMIF_JOB_OK);
@@ -329,7 +329,7 @@ static void Fls_ProcessReadLike(void)
             Fls_FinishJob(MEMIF_JOB_FAILED);
             return;
         }
-        Fls_JobTarget += chunk;
+        Fls_JobTarget = &Fls_JobTarget[chunk];
     } else if (Fls_Job == FLS_JOB_COMPARE) {
         boolean isEqual = FALSE;
 
@@ -342,7 +342,7 @@ static void Fls_ProcessReadLike(void)
             Fls_FinishJob(MEMIF_BLOCK_INCONSISTENT);
             return;
         }
-        Fls_JobSource += chunk;
+        Fls_JobSource = &Fls_JobSource[chunk];
     } else {
         boolean isBlank = FALSE;
 

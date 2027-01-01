@@ -22,7 +22,7 @@ LOCAL_INLINE uint64 Bsw_MaskOf(uint16 bitSize)
 
 LOCAL_INLINE sint64 Bsw_SignExtend(uint64 raw, uint16 bitSize)
 {
-    if ((bitSize > 0u) && (bitSize < 64u) && (((raw >> (bitSize - 1u)) & 1u) != 0u)) {
+    if ((bitSize > 0u) && (bitSize < 64u) && (((raw >> (uint16)(bitSize - 1u)) & (uint64)1u) != 0u)) {
         raw |= ~Bsw_MaskOf(bitSize);
     }
     return (sint64)raw;
@@ -30,7 +30,7 @@ LOCAL_INLINE sint64 Bsw_SignExtend(uint64 raw, uint16 bitSize)
 
 LOCAL_INLINE boolean Bsw_GetBit(const uint8* buf, uint32 pos)
 {
-    return (boolean)((buf[pos >> 3] >> (pos & 7u)) & 1u);
+    return (boolean)(((buf[pos >> 3] >> (pos & 7u)) & 1u) != 0u);
 }
 
 LOCAL_INLINE void Bsw_SetBit(uint8* buf, uint32 pos, boolean value)
@@ -52,7 +52,8 @@ LOCAL_INLINE uint64 Bsw_ReadBits(const uint8* buf, uint32 bitPos, uint16 bitSize
         uint8  bit  = (uint8)(bitPos & 7u);         /* current most significant bit */
 
         while (remaining > 0u) {
-            uint8 n     = (uint8)(((uint16)(bit + 1u) < remaining) ? (bit + 1u) : remaining);
+            uint16 avail = (uint16)bit + 1u;         /* bits left in this byte */
+            uint8  n     = (uint8)((avail < remaining) ? avail : remaining);
             uint8 chunk = (uint8)((buf[byte] >> (bit + 1u - n)) & (uint8)((1u << n) - 1u));
 
             raw       = (raw << n) | chunk;
@@ -66,7 +67,8 @@ LOCAL_INLINE uint64 Bsw_ReadBits(const uint8* buf, uint32 bitPos, uint16 bitSize
 
         while (remaining > 0u) {
             uint8 off   = (uint8)(pos & 7u);
-            uint8 n     = (uint8)(((uint16)(8u - off) < remaining) ? (8u - off) : remaining);
+            uint16 avail = (uint16)8u - (uint16)off;
+            uint8  n     = (uint8)((avail < remaining) ? avail : remaining);
             uint8 chunk = (uint8)((buf[pos >> 3] >> off) & (uint8)((1u << n) - 1u));
 
             raw      |= ((uint64)chunk) << shift;
@@ -87,10 +89,12 @@ LOCAL_INLINE void Bsw_WriteBits(uint8* buf, uint32 bitPos, uint16 bitSize, boole
         uint8  bit  = (uint8)(bitPos & 7u);
 
         while (remaining > 0u) {
-            uint8 n      = (uint8)(((uint16)(bit + 1u) < remaining) ? (bit + 1u) : remaining);
+            uint16 avail  = (uint16)bit + 1u;
+            uint8  n      = (uint8)((avail < remaining) ? avail : remaining);
             uint8 lsbOff = (uint8)(bit + 1u - n);
             uint8 mask   = (uint8)(((1u << n) - 1u) << lsbOff);
-            uint8 chunk  = (uint8)((raw >> (remaining - n)) & ((1u << n) - 1u));
+            uint8 low    = (uint8)((1u << n) - 1u);
+            uint8 chunk  = (uint8)((raw >> (uint16)(remaining - n)) & (uint64)low);
 
             buf[byte] = (uint8)((buf[byte] & (uint8)~mask) | (uint8)(chunk << lsbOff));
             remaining = (uint16)(remaining - n);
@@ -103,7 +107,8 @@ LOCAL_INLINE void Bsw_WriteBits(uint8* buf, uint32 bitPos, uint16 bitSize, boole
 
         while (remaining > 0u) {
             uint8 off   = (uint8)(pos & 7u);
-            uint8 n     = (uint8)(((uint16)(8u - off) < remaining) ? (8u - off) : remaining);
+            uint16 avail = (uint16)8u - (uint16)off;
+            uint8  n     = (uint8)((avail < remaining) ? avail : remaining);
             uint8 mask  = (uint8)(((1u << n) - 1u) << off);
             uint8 chunk = (uint8)((raw >> shift) & ((1u << n) - 1u));
 

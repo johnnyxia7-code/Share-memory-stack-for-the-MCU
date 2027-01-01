@@ -132,9 +132,15 @@ static void E2E_SM_EnterInvalid(E2E_SMCheckStateType* State, const E2E_SMConfigT
  * WindowSizeInit checks.  WindowTopIndex == 0 means the window is full.       */
 static boolean E2E_SM_InitTooFewOk(const E2E_SMCheckStateType* State, const E2E_SMConfigType* Config)
 {
-    const sint16 checks = (State->WindowTopIndex == 0u)
-                              ? (sint16)Config->WindowSizeInit
-                              : (sint16)(((State->WindowTopIndex - 1u) % Config->WindowSizeInit) + 1u);
+    uint8  done = Config->WindowSizeInit;           /* checks performed so far in state INIT */
+    sint16 checks;
+
+    if (State->WindowTopIndex != 0u) {
+        const uint8 last = (uint8)(State->WindowTopIndex - 1u);
+
+        done = (uint8)((uint8)(last % Config->WindowSizeInit) + 1u);
+    }
+    checks = (sint16)done;
 
     return (boolean)((checks - (sint16)State->OkCount) >
                      ((sint16)Config->WindowSizeInit - (sint16)Config->MinOkStateInit));

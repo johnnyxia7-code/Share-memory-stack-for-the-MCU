@@ -3,7 +3,7 @@
 #include "CanIf_Cfg.h"
 #include "PduR_Cfg.h"
 
-static const CanTp_RxNSduConfigType CanTp_RxNSdus[] = {
+static const CanTp_RxNSduConfigType CanTp_RxNSdus[2u] = {
     [CanTpConf_CanTpRxNSdu_DiagPhys] = {
         CanTpConf_CanTpRxNPdu_DiagPhys, CanIfConf_CanIfTxPduCfg_DiagFlowControl,
         CanTpConf_CanTpTxConfirmation_DiagFlowControl, PduRConf_PduRSrcPdu_CanTp_DiagPhys,
@@ -19,7 +19,7 @@ static const CanTp_RxNSduConfigType CanTp_RxNSdus[] = {
         CANTP_CFG_MS(100u), CANTP_CFG_MS(50u), CANTP_CFG_MS(150u) }
 };
 
-static const CanTp_TxNSduConfigType CanTp_TxNSdus[] = {
+static const CanTp_TxNSduConfigType CanTp_TxNSdus[1u] = {
     [CanTpConf_CanTpTxNSdu_DiagResponse] = {
         CanIfConf_CanIfTxPduCfg_DiagResponse, CanTpConf_CanTpTxConfirmation_DiagResponse,
         CanTpConf_CanTpRxNPdu_DiagPhys, PduRConf_PduRDestPdu_CanTp_DiagResponse,

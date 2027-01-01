@@ -35,6 +35,7 @@ static boolean FiM_InhibitionActive(const FiM_InhibitionCfgType* inhibition)
     Dem_MonitorStatusType status = 0u;
     boolean failed;
     boolean notTested;
+    boolean active;
 
     if (Dem_GetMonitorStatus(inhibition->EventId, &status) != E_OK) {
         return FALSE;       /* event not available: not considered */
@@ -43,12 +44,23 @@ static boolean FiM_InhibitionActive(const FiM_InhibitionCfgType* inhibition)
     notTested = (boolean)((status & DEM_MONITOR_STATUS_TNCTOC) != 0u);
 
     switch (inhibition->Mask) {
-    case FIM_LAST_FAILED:       return failed;
-    case FIM_NOT_TESTED:        return notTested;
-    case FIM_TESTED:            return (boolean)(!notTested);
-    case FIM_TESTED_AND_FAILED: return (boolean)(failed && (!notTested));
-    default:                    return FALSE;
+    case FIM_LAST_FAILED:
+        active = failed;
+        break;
+    case FIM_NOT_TESTED:
+        active = notTested;
+        break;
+    case FIM_TESTED:
+        active = (boolean)(notTested == FALSE);
+        break;
+    case FIM_TESTED_AND_FAILED:
+        active = (boolean)((failed == TRUE) && (notTested == FALSE));
+        break;
+    default:
+        active = FALSE;
+        break;
     }
+    return active;
 }
 
 static void FiM_CalculateFid(FiM_FunctionIdType fid)

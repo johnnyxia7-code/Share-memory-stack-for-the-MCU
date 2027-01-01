@@ -174,17 +174,18 @@ until the signal has recovered.
 | `examples/demo_ecu` | Configuration of all modules, RTE, software components, simulation harness |
 | `tests/unit` | Unit tests per module, each with its own small configuration |
 | `tests/integration` | Tests of the complete demo ECU |
-| `docs/` | [Architecture](docs/architecture.md), [porting and integration](docs/porting.md), [conventions](docs/conventions.md) |
+| `docs/` | [Architecture](docs/architecture.md), [porting and integration](docs/porting.md), [conventions](docs/conventions.md), [MISRA status](docs/misra.md) |
 
 ## Verification status
 
 | Check | Result |
 |-------|--------|
-| Host tests, GCC 13, `-Wall -Wextra -Wpedantic -Wshadow -Werror` | 38 test programs, 452 test cases, about 35,900 checks, all pass |
+| Host tests, GCC 13, `-Wall -Wextra -Wpedantic -Wshadow -Werror` | 38 test programs, 453 test cases, about 35,900 checks, all pass |
 | The same tests with AddressSanitizer and UBSan | all pass |
 | The same tests with Clang 18, release build | all pass |
 | Cross build for Cortex-M4 with `arm-none-eabi-gcc` 13, `-Werror` | builds without warnings |
 | Demo as firmware on QEMU `mps2-an386` (Cortex-M4, SysTick driven) | all 18 steps pass, output identical to the host run |
+| MISRA C:2012 check with cppcheck 2.13 (covers part of the rules) | no open finding for mandatory or required rules apart from the documented deviations, see [docs/misra.md](docs/misra.md) |
 
 Not verified: operation on real hardware, real CAN controllers and flash
 devices, timing under interrupt load, and conformance against the AUTOSAR

@@ -23,6 +23,11 @@
 #include "ComM_Dcm.h"
 #include "Det.h"
 
+/* A security mask has one bit for "locked" and one bit per security level. */
+#if (DCM_MAX_NUMBER_OF_SECURITY_LEVELS > 31u)
+#error "DCM_MAX_NUMBER_OF_SECURITY_LEVELS must not exceed 31"
+#endif
+
 #if (DCM_DEV_ERROR_DETECT == STD_ON)
 #define DCM_DET(api, err)   (void)Det_ReportError(DCM_MODULE_ID, 0u, (api), (err))
 #else
@@ -593,7 +598,7 @@ void Dcm_Init(const Dcm_ConfigType* ConfigPtr)
         (ConfigPtr->Connections == NULL_PTR) ||
         (ConfigPtr->NumSessions == 0u) || (ConfigPtr->NumSessions > 32u) || (ConfigPtr->Sessions == NULL_PTR) ||
         (ConfigPtr->Sessions[0].Level != DCM_DEFAULT_SESSION) ||
-        (ConfigPtr->NumSecurityLevels > DCM_MAX_NUMBER_OF_SECURITY_LEVELS) || (ConfigPtr->NumSecurityLevels > 31u) ||
+        (ConfigPtr->NumSecurityLevels > DCM_MAX_NUMBER_OF_SECURITY_LEVELS) ||
         ((ConfigPtr->NumSecurityLevels > 0u) && (ConfigPtr->SecurityLevels == NULL_PTR)) ||
         ((ConfigPtr->NumServices > 0u) && (ConfigPtr->Services == NULL_PTR)) ||
         ((ConfigPtr->NumDids > 0u) && (ConfigPtr->Dids == NULL_PTR)) ||

@@ -74,23 +74,23 @@ void SwcController_Step(void)
     SwcController_RequestState = xfError.errorCode;
 
     if ((xfError.transformerClass == STD_TRANSFORMER_SAFETY) && ((xfError.errorCode & 0x0Fu) == 0x03u)) {
-        (void)Rte_Call_TorqueRequestE2EMonitor_SetEventStatus(DEM_EVENT_STATUS_PREFAILED);   /* check failed */
+        (void)Rte_Call_E2EMonitor_SetEventStatus(DEM_EVENT_STATUS_PREFAILED);   /* check failed */
     } else if (xfError.errorCode == E_OK) {
-        (void)Rte_Call_TorqueRequestE2EMonitor_SetEventStatus(DEM_EVENT_STATUS_PREPASSED);
+        (void)Rte_Call_E2EMonitor_SetEventStatus(DEM_EVENT_STATUS_PREPASSED);
     } else {
         /* no new data in this cycle: no test result */
     }
     if (Rte_HasOverlayedError(status)) {
-        (void)Rte_Call_TorqueRequestTimeoutMonitor_SetEventStatus(DEM_EVENT_STATUS_FAILED);
+        (void)Rte_Call_TimeoutMonitor_SetEventStatus(DEM_EVENT_STATUS_FAILED);
     } else if (xfError.errorCode == E_OK) {
-        (void)Rte_Call_TorqueRequestTimeoutMonitor_SetEventStatus(DEM_EVENT_STATUS_PASSED);
+        (void)Rte_Call_TimeoutMonitor_SetEventStatus(DEM_EVENT_STATUS_PASSED);
     } else {
         /* nothing received in this cycle, deadline not yet violated */
     }
 
     /* Usable: communication is in state VALID of the E2E state machine and not aged. */
-    usable = (boolean)((Rte_IsInfrastructureError(status) == 0) || (status == RTE_E_SOFT_TRANSFORMER_ERROR));
-    usable = (boolean)(usable && ((xfError.errorCode & 0xF0u) == 0x00u) && (Rte_HasOverlayedError(status) == 0));
+    usable = (boolean)((Rte_IsInfrastructureError(status) == FALSE) || (status == RTE_E_SOFT_TRANSFORMER_ERROR));
+    usable = (boolean)(usable && ((xfError.errorCode & 0xF0u) == 0x00u) && (Rte_HasOverlayedError(status) == FALSE));
 
     (void)Rte_Call_TorqueControlPermission_GetFunctionPermission(&permitted);
     (void)Rte_Read_IgnitionState_Value(&ignition);
