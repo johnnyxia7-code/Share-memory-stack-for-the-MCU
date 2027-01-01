@@ -70,194 +70,232 @@ void Nm_Init(const Nm_ConfigType* ConfigPtr)
 
 Std_ReturnType Nm_PassiveStartUp(NetworkHandleType NetworkHandle)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_PASSIVE_START_UP);
 
     if ((channel == NULL_PTR) || (channel->BusNm->PassiveStartUp == NULL_PTR)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->PassiveStartUp(NetworkHandle);
     }
-    return channel->BusNm->PassiveStartUp(NetworkHandle);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_NetworkRequest(NetworkHandleType NetworkHandle)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_NETWORK_REQUEST);
 
     if ((channel == NULL_PTR) || (channel->BusNm->NetworkRequest == NULL_PTR)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->NetworkRequest(NetworkHandle);
     }
-    return channel->BusNm->NetworkRequest(NetworkHandle);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_NetworkRelease(NetworkHandleType NetworkHandle)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_NETWORK_RELEASE);
 
     if ((channel == NULL_PTR) || (channel->BusNm->NetworkRelease == NULL_PTR)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->NetworkRelease(NetworkHandle);
     }
-    return channel->BusNm->NetworkRelease(NetworkHandle);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_DisableCommunication(NetworkHandleType NetworkHandle)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_DISABLE_COMMUNICATION);
 
     if ((channel == NULL_PTR) || (channel->BusNm->DisableCommunication == NULL_PTR)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->DisableCommunication(NetworkHandle);
     }
-    return channel->BusNm->DisableCommunication(NetworkHandle);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_EnableCommunication(NetworkHandleType NetworkHandle)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_ENABLE_COMMUNICATION);
 
     if ((channel == NULL_PTR) || (channel->BusNm->EnableCommunication == NULL_PTR)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->EnableCommunication(NetworkHandle);
     }
-    return channel->BusNm->EnableCommunication(NetworkHandle);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_SetUserData(NetworkHandleType NetworkHandle, const uint8* nmUserDataPtr)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_SET_USER_DATA);
 
     if (channel == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    if (nmUserDataPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmUserDataPtr == NULL_PTR) {
         NM_DET_REPORT(NM_SID_SET_USER_DATA, NM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (channel->BusNm->SetUserData == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->SetUserData(NetworkHandle, nmUserDataPtr);
     }
-    if (channel->BusNm->SetUserData == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return channel->BusNm->SetUserData(NetworkHandle, nmUserDataPtr);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_GetUserData(NetworkHandleType NetworkHandle, uint8* nmUserDataPtr)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_GET_USER_DATA);
 
     if (channel == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    if (nmUserDataPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmUserDataPtr == NULL_PTR) {
         NM_DET_REPORT(NM_SID_GET_USER_DATA, NM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (channel->BusNm->GetUserData == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->GetUserData(NetworkHandle, nmUserDataPtr);
     }
-    if (channel->BusNm->GetUserData == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return channel->BusNm->GetUserData(NetworkHandle, nmUserDataPtr);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_GetPduData(NetworkHandleType NetworkHandle, uint8* nmPduData)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_GET_PDU_DATA);
 
     if (channel == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    if (nmPduData == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmPduData == NULL_PTR) {
         NM_DET_REPORT(NM_SID_GET_PDU_DATA, NM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (channel->BusNm->GetPduData == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->GetPduData(NetworkHandle, nmPduData);
     }
-    if (channel->BusNm->GetPduData == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return channel->BusNm->GetPduData(NetworkHandle, nmPduData);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_RepeatMessageRequest(NetworkHandleType NetworkHandle)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_REPEAT_MESSAGE_REQUEST);
 
     if ((channel == NULL_PTR) || (channel->BusNm->RepeatMessageRequest == NULL_PTR)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->RepeatMessageRequest(NetworkHandle);
     }
-    return channel->BusNm->RepeatMessageRequest(NetworkHandle);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_GetNodeIdentifier(NetworkHandleType NetworkHandle, uint8* nmNodeIdPtr)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_GET_NODE_IDENTIFIER);
 
     if (channel == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    if (nmNodeIdPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmNodeIdPtr == NULL_PTR) {
         NM_DET_REPORT(NM_SID_GET_NODE_IDENTIFIER, NM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (channel->BusNm->GetNodeIdentifier == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->GetNodeIdentifier(NetworkHandle, nmNodeIdPtr);
     }
-    if (channel->BusNm->GetNodeIdentifier == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return channel->BusNm->GetNodeIdentifier(NetworkHandle, nmNodeIdPtr);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_GetLocalNodeIdentifier(NetworkHandleType NetworkHandle, uint8* nmNodeIdPtr)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(NetworkHandle, NM_SID_GET_LOCAL_NODE_IDENTIFIER);
 
     if (channel == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    if (nmNodeIdPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmNodeIdPtr == NULL_PTR) {
         NM_DET_REPORT(NM_SID_GET_LOCAL_NODE_IDENTIFIER, NM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (channel->BusNm->GetLocalNodeIdentifier == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->GetLocalNodeIdentifier(NetworkHandle, nmNodeIdPtr);
     }
-    if (channel->BusNm->GetLocalNodeIdentifier == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return channel->BusNm->GetLocalNodeIdentifier(NetworkHandle, nmNodeIdPtr);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_CheckRemoteSleepIndication(NetworkHandleType nmNetworkHandle, boolean* nmRemoteSleepIndPtr)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(nmNetworkHandle, NM_SID_CHECK_REMOTE_SLEEP_INDICATION);
 
     if (channel == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    if (nmRemoteSleepIndPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmRemoteSleepIndPtr == NULL_PTR) {
         NM_DET_REPORT(NM_SID_CHECK_REMOTE_SLEEP_INDICATION, NM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (channel->BusNm->CheckRemoteSleepIndication == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->CheckRemoteSleepIndication(nmNetworkHandle, nmRemoteSleepIndPtr);
     }
-    if (channel->BusNm->CheckRemoteSleepIndication == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return channel->BusNm->CheckRemoteSleepIndication(nmNetworkHandle, nmRemoteSleepIndPtr);
+
+    return retVal;
 }
 
 Std_ReturnType Nm_GetState(NetworkHandleType nmNetworkHandle, Nm_StateType* nmStatePtr, Nm_ModeType* nmModePtr)
 {
+    Std_ReturnType retVal;
     const Nm_ChannelConfigType* channel = Nm_GetChannel(nmNetworkHandle, NM_SID_GET_STATE);
 
     if (channel == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    if ((nmStatePtr == NULL_PTR) || (nmModePtr == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((nmStatePtr == NULL_PTR) || (nmModePtr == NULL_PTR)) {
         NM_DET_REPORT(NM_SID_GET_STATE, NM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (channel->BusNm->GetState == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = channel->BusNm->GetState(nmNetworkHandle, nmStatePtr, nmModePtr);
     }
-    if (channel->BusNm->GetState == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return channel->BusNm->GetState(nmNetworkHandle, nmStatePtr, nmModePtr);
+
+    return retVal;
 }
 
 void Nm_GetVersionInfo(Std_VersionInfoType* nmVerInfoPtr)
 {
     if (nmVerInfoPtr == NULL_PTR) {
         NM_DET_REPORT(NM_SID_GET_VERSION_INFO, NM_E_PARAM_POINTER);
-        return;
+    } else {
+        nmVerInfoPtr->vendorID         = NM_VENDOR_ID;
+        nmVerInfoPtr->moduleID         = NM_MODULE_ID;
+        nmVerInfoPtr->sw_major_version = NM_SW_MAJOR_VERSION;
+        nmVerInfoPtr->sw_minor_version = NM_SW_MINOR_VERSION;
+        nmVerInfoPtr->sw_patch_version = NM_SW_PATCH_VERSION;
     }
-    nmVerInfoPtr->vendorID         = NM_VENDOR_ID;
-    nmVerInfoPtr->moduleID         = NM_MODULE_ID;
-    nmVerInfoPtr->sw_major_version = NM_SW_MAJOR_VERSION;
-    nmVerInfoPtr->sw_minor_version = NM_SW_MINOR_VERSION;
-    nmVerInfoPtr->sw_patch_version = NM_SW_PATCH_VERSION;
 }
 
 void Nm_MainFunction(void)

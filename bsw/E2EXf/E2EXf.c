@@ -28,10 +28,14 @@ static boolean E2EXf_IsLegacyProfile(E2EXf_ProfileType profile)
 /* Data length in bytes that profiles without a length parameter are configured for. */
 static uint32 E2EXf_LegacyDataLength(const E2EXf_TransformerConfigType* config)
 {
+    uint32 retVal;
     if (config->profile == E2EXF_PROFILE_01) {
-        return (uint32)((const E2E_P01ConfigType*)config->profileConfig)->DataLength / 8u;
+        retVal = (uint32)((const E2E_P01ConfigType*)config->profileConfig)->DataLength / 8u;
+    } else {
+        retVal = (uint32)((const E2E_P02ConfigType*)config->profileConfig)->DataLength / 8u;
     }
-    return (uint32)((const E2E_P02ConfigType*)config->profileConfig)->DataLength / 8u;
+
+    return retVal;
 }
 
 static Std_ReturnType E2EXf_ProfileInit(const E2EXf_TransformerConfigType* config)
@@ -209,34 +213,35 @@ static void E2EXf_FillUnusedNibble(const E2EXf_TransformerConfigType* config, ui
     boolean apply = FALSE;
 
     if (config->headerLength != 16u) {
-        return;
-    }
-    switch (config->profile) {
-        case E2EXF_PROFILE_01: {
-            const E2E_P01ConfigType* cfg = (const E2E_P01ConfigType*)config->profileConfig;
-            apply = (boolean)(cfg->DataIDMode != E2E_P01_DATAID_NIBBLE);
-            byte  = ((uint32)cfg->CRCOffset / 8u) + 1u;
-            break;
+        /* nothing to do */
+    } else {
+        switch (config->profile) {
+            case E2EXF_PROFILE_01: {
+                const E2E_P01ConfigType* cfg = (const E2E_P01ConfigType*)config->profileConfig;
+                apply = (boolean)(cfg->DataIDMode != E2E_P01_DATAID_NIBBLE);
+                byte  = ((uint32)cfg->CRCOffset / 8u) + 1u;
+                break;
+            }
+            case E2EXF_PROFILE_11: {
+                const E2E_P11ConfigType* cfg = (const E2E_P11ConfigType*)config->profileConfig;
+                apply = (boolean)(cfg->DataIDMode != E2E_P11_DATAID_NIBBLE);
+                byte  = ((uint32)cfg->CRCOffset / 8u) + 1u;
+                break;
+            }
+            case E2EXF_PROFILE_02:
+                apply = TRUE;
+                byte  = ((uint32)((const E2E_P02ConfigType*)config->profileConfig)->Offset / 8u) + 1u;
+                break;
+            case E2EXF_PROFILE_22:
+                apply = TRUE;
+                byte  = ((uint32)((const E2E_P22ConfigType*)config->profileConfig)->Offset / 8u) + 1u;
+                break;
+            default:
+                break;
         }
-        case E2EXF_PROFILE_11: {
-            const E2E_P11ConfigType* cfg = (const E2E_P11ConfigType*)config->profileConfig;
-            apply = (boolean)(cfg->DataIDMode != E2E_P11_DATAID_NIBBLE);
-            byte  = ((uint32)cfg->CRCOffset / 8u) + 1u;
-            break;
+        if ((apply == TRUE) && (byte < length)) {
+            data[byte] = (uint8)(data[byte] | 0xF0u);
         }
-        case E2EXF_PROFILE_02:
-            apply = TRUE;
-            byte  = ((uint32)((const E2E_P02ConfigType*)config->profileConfig)->Offset / 8u) + 1u;
-            break;
-        case E2EXF_PROFILE_22:
-            apply = TRUE;
-            byte  = ((uint32)((const E2E_P22ConfigType*)config->profileConfig)->Offset / 8u) + 1u;
-            break;
-        default:
-            break;
-    }
-    if ((apply == TRUE) && (byte < length)) {
-        data[byte] = (uint8)(data[byte] | 0xF0u);
     }
 }
 
@@ -275,63 +280,66 @@ void E2EXf_GetVersionInfo(Std_VersionInfoType* versionInfo)
 {
     if (versionInfo == NULL_PTR) {
         E2EXF_DET_REPORT(E2EXF_SID_GET_VERSION_INFO, E2EXF_E_PARAM_POINTER);
-        return;
+    } else {
+        versionInfo->vendorID         = E2EXF_VENDOR_ID;
+        versionInfo->moduleID         = E2EXF_MODULE_ID;
+        versionInfo->sw_major_version = E2EXF_SW_MAJOR_VERSION;
+        versionInfo->sw_minor_version = E2EXF_SW_MINOR_VERSION;
+        versionInfo->sw_patch_version = E2EXF_SW_PATCH_VERSION;
     }
-    versionInfo->vendorID         = E2EXF_VENDOR_ID;
-    versionInfo->moduleID         = E2EXF_MODULE_ID;
-    versionInfo->sw_major_version = E2EXF_SW_MAJOR_VERSION;
-    versionInfo->sw_minor_version = E2EXF_SW_MINOR_VERSION;
-    versionInfo->sw_patch_version = E2EXF_SW_PATCH_VERSION;
 }
 
 uint8 E2EXf_Protect(const E2EXf_TransformerConfigType* config, uint8* buffer, uint32* bufferLength,
                     const uint8* inputBuffer, uint32 inputBufferLength)
 {
+    uint8 retVal;
     uint32 headerBytes;
     uint32 upperBytes;
 
     if ((E2EXf_Initialized == FALSE) || (config == NULL_PTR)) {
         E2EXF_DET_REPORT(E2EXF_SID_TRANSFORMER, E2EXF_E_UNINIT);
-        return E_SAFETY_HARD_RUNTIMEERROR;              /* SWS_E2EXf_00133 */
-    }
-    headerBytes = (uint32)config->headerLength / 8u;
-    upperBytes  = (uint32)config->upperHeaderBitsToShift / 8u;
-
-    /* SWS_E2EXf_00102 / SWS_E2EXf_00106 */
-    if ((buffer == NULL_PTR) || (bufferLength == NULL_PTR) || (inputBufferLength < upperBytes) ||
-        ((config->inPlace == FALSE) && (inputBuffer == NULL_PTR)) || (config->protectState == NULL_PTR)) {
-        E2EXF_DET_REPORT(E2EXF_SID_TRANSFORMER, E2EXF_E_PARAM_POINTER);
-        return E_SAFETY_HARD_RUNTIMEERROR;
-    }
-
-    if (config->inPlace == TRUE) {
-        /* The data sits behind the reserved header space: pull the upper header to the front. */
-        if ((upperBytes > 0u) && (headerBytes > 0u)) {
-            (void)memmove(buffer, &buffer[headerBytes], (size_t)upperBytes);       /* SWS_E2EXf_00108 */
-        }
+        retVal = E_SAFETY_HARD_RUNTIMEERROR;              /* SWS_E2EXf_00133 */
     } else {
-        if (upperBytes > 0u) {
-            (void)memcpy(buffer, inputBuffer, (size_t)upperBytes);                 /* SWS_E2EXf_00109 */
+        headerBytes = (uint32)config->headerLength / 8u;
+        upperBytes  = (uint32)config->upperHeaderBitsToShift / 8u;
+
+        /* SWS_E2EXf_00102 / SWS_E2EXf_00106 */
+        if ((buffer == NULL_PTR) || (bufferLength == NULL_PTR) || (inputBufferLength < upperBytes) ||
+            ((config->inPlace == FALSE) && (inputBuffer == NULL_PTR)) || (config->protectState == NULL_PTR)) {
+            E2EXF_DET_REPORT(E2EXF_SID_TRANSFORMER, E2EXF_E_PARAM_POINTER);
+            retVal = E_SAFETY_HARD_RUNTIMEERROR;
+        } else {
+            if (config->inPlace == TRUE) {
+                /* The data sits behind the reserved header space: pull the upper header to the front. */
+                if ((upperBytes > 0u) && (headerBytes > 0u)) {
+                    (void)memmove(buffer, &buffer[headerBytes], (size_t)upperBytes);       /* SWS_E2EXf_00108 */
+                }
+            } else {
+                if (upperBytes > 0u) {
+                    (void)memcpy(buffer, inputBuffer, (size_t)upperBytes);                 /* SWS_E2EXf_00109 */
+                }
+                (void)memcpy(&buffer[upperBytes + headerBytes], &inputBuffer[upperBytes],
+                             (size_t)(inputBufferLength - upperBytes));                    /* SWS_E2EXf_00115 */
+            }
+            *bufferLength = inputBufferLength + headerBytes;                               /* SWS_E2EXf_00111 */
+
+            if (config->disableEndToEndCheck == TRUE) {
+                retVal = E_OK;                                                               /* SWS_E2EXf_00154 */
+            } else if ((E2EXf_IsLegacyProfile(config->profile) == TRUE) &&
+                (*bufferLength != E2EXf_LegacyDataLength(config))) {
+                retVal = E_SAFETY_HARD_RUNTIMEERROR;                                         /* SWS_E2EXf_00139 */
+            } else if ((config->profile != E2EXF_PROFILE_07) && (*bufferLength > 0xFFFFu)) {
+                retVal = E_SAFETY_HARD_RUNTIMEERROR;
+            } else {
+                E2EXf_FillUnusedNibble(config, buffer, *bufferLength);
+
+                retVal = (E2EXf_ProfileProtect(config, buffer, *bufferLength) == E2E_E_OK)
+                           ? (uint8)E_OK : (uint8)E_SAFETY_HARD_RUNTIMEERROR;                  /* SWS_E2EXf_00018 */
+            }
         }
-        (void)memcpy(&buffer[upperBytes + headerBytes], &inputBuffer[upperBytes],
-                     (size_t)(inputBufferLength - upperBytes));                    /* SWS_E2EXf_00115 */
     }
-    *bufferLength = inputBufferLength + headerBytes;                               /* SWS_E2EXf_00111 */
 
-    if (config->disableEndToEndCheck == TRUE) {
-        return E_OK;                                                               /* SWS_E2EXf_00154 */
-    }
-    if ((E2EXf_IsLegacyProfile(config->profile) == TRUE) &&
-        (*bufferLength != E2EXf_LegacyDataLength(config))) {
-        return E_SAFETY_HARD_RUNTIMEERROR;                                         /* SWS_E2EXf_00139 */
-    }
-    if ((config->profile != E2EXF_PROFILE_07) && (*bufferLength > 0xFFFFu)) {
-        return E_SAFETY_HARD_RUNTIMEERROR;
-    }
-    E2EXf_FillUnusedNibble(config, buffer, *bufferLength);
-
-    return (E2EXf_ProfileProtect(config, buffer, *bufferLength) == E2E_E_OK)
-               ? (uint8)E_OK : (uint8)E_SAFETY_HARD_RUNTIMEERROR;                  /* SWS_E2EXf_00018 */
+    return retVal;
 }
 
 uint8 E2EXf_Check(const E2EXf_TransformerConfigType* config, uint8* buffer, uint32* bufferLength,

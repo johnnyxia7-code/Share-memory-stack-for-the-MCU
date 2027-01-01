@@ -136,39 +136,43 @@ void SwcController_OnDriverCommand(void)
 
     /* Commands are only executed when their own message passed the E2E check. */
     if (Rte_IsInfrastructureError(status) && (status != RTE_E_SOFT_TRANSFORMER_ERROR)) {
-        return;
-    }
-    if ((xfError.errorCode & 0x0Fu) != 0u) {
-        return;
-    }
-    switch (command.Command) {
-        case DRIVER_COMMAND_SET_GEAR:
-            SwcController_Gear = (uint8)(command.Parameter & 0x07u);
-            break;
-        case DRIVER_COMMAND_REQUEST_COM:
-            (void)Rte_Call_ComMUser_RequestComMode(COMM_FULL_COMMUNICATION);
-            break;
-        case DRIVER_COMMAND_RELEASE_COM:
-            (void)Rte_Call_ComMUser_RequestComMode(COMM_NO_COMMUNICATION);
-            break;
-        default:
-            break;
+        /* nothing to do */
+    } else if ((xfError.errorCode & 0x0Fu) != 0u) {
+        /* nothing to do */
+    } else {
+        switch (command.Command) {
+            case DRIVER_COMMAND_SET_GEAR:
+                SwcController_Gear = (uint8)(command.Parameter & 0x07u);
+                break;
+            case DRIVER_COMMAND_REQUEST_COM:
+                (void)Rte_Call_ComMUser_RequestComMode(COMM_FULL_COMMUNICATION);
+                break;
+            case DRIVER_COMMAND_RELEASE_COM:
+                (void)Rte_Call_ComMUser_RequestComMode(COMM_NO_COMMUNICATION);
+                break;
+            default:
+                break;
+        }
     }
 }
 
 Std_ReturnType SwcController_SetTorqueLimit(uint16 limit, uint16* applied)
 {
+    Std_ReturnType retVal;
     uint8* calibration = Rte_Pim_Calibration();
 
     if (limit > SWCCONTROLLER_MAX_TORQUE_LIMIT) {
-        return RTE_E_CalibrationService_E_OUT_OF_RANGE;
+        retVal = RTE_E_CalibrationService_E_OUT_OF_RANGE;
+    } else {
+        SwcController_TorqueLimit = limit;
+        calibration[0] = (uint8)(limit >> 8);
+        calibration[1] = (uint8)limit;
+        (void)Rte_Call_CalibrationNv_SetRamBlockStatus(TRUE);       /* stored with the next NvM_WriteAll */
+        *applied = limit;
+        retVal = RTE_E_OK;
     }
-    SwcController_TorqueLimit = limit;
-    calibration[0] = (uint8)(limit >> 8);
-    calibration[1] = (uint8)limit;
-    (void)Rte_Call_CalibrationNv_SetRamBlockStatus(TRUE);       /* stored with the next NvM_WriteAll */
-    *applied = limit;
-    return RTE_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType SwcController_GetTorqueLimit(uint16* limit)

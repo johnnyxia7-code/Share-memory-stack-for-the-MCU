@@ -77,18 +77,22 @@ static uint8 CanNm_FindChannel(NetworkHandleType nmChannelHandle)
 /* Checks initialisation and channel handle; returns the channel index or CANNM_INVALID_CHANNEL. */
 static uint8 CanNm_CheckChannel(NetworkHandleType nmChannelHandle, uint8 ApiId)
 {
+    uint8 retVal;
     uint8 index;
 
     (void)ApiId;
     if (CanNm_Initialized == FALSE) {
         CANNM_DET_REPORT(ApiId, CANNM_E_UNINIT);
-        return CANNM_INVALID_CHANNEL;
+        retVal = CANNM_INVALID_CHANNEL;
+    } else {
+        index = CanNm_FindChannel(nmChannelHandle);
+        if (index == CANNM_INVALID_CHANNEL) {
+            CANNM_DET_REPORT(ApiId, CANNM_E_INVALID_CHANNEL);
+        }
+        retVal = index;
     }
-    index = CanNm_FindChannel(nmChannelHandle);
-    if (index == CANNM_INVALID_CHANNEL) {
-        CANNM_DET_REPORT(ApiId, CANNM_E_INVALID_CHANNEL);
-    }
-    return index;
+
+    return retVal;
 }
 
 /* Number of leading PDU bytes occupied by the system bytes (NID, CBV). */
@@ -319,10 +323,8 @@ static void CanNm_ProcessTransmission(uint8 Index)
 
     if ((CanNm_ConfigPtr->PassiveModeEnabled == TRUE) || (ch->TxEnabled == FALSE) ||
         (CanNm_InNetworkMode(ch) == FALSE)) {
-        return;
-    }
-
-    if ((ch->MsgCycleRunning == TRUE) && (ch->MsgCycleTimer == 0u)) {
+        /* nothing to do */
+    } else if ((ch->MsgCycleRunning == TRUE) && (ch->MsgCycleTimer == 0u)) {
         Std_ReturnType result = CanNm_TransmitPdu(Index);                   /* SWS_CanNm_00512 */
 
         if (ch->ImmediateTxRemaining > 0u) {
@@ -542,33 +544,31 @@ void CanNm_Init(const CanNm_ConfigType* cannmConfigPtr)
     CanNm_Initialized = FALSE;
     if (cannmConfigPtr == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_INIT, CANNM_E_PARAM_POINTER);
-        return;
-    }
-    if (CanNm_ConfigIsValid(cannmConfigPtr) == FALSE) {
+    } else if (CanNm_ConfigIsValid(cannmConfigPtr) == FALSE) {
         CANNM_DET_REPORT(CANNM_SID_INIT, CANNM_E_INIT_FAILED);
-        return;
-    }
-    CanNm_ConfigPtr = cannmConfigPtr;
+    } else {
+        CanNm_ConfigPtr = cannmConfigPtr;
 
-    for (i = 0u; i < cannmConfigPtr->NumChannels; i++) {
-        const CanNm_ChannelConfigType* cfg = &cannmConfigPtr->Channels[i];
-        CanNm_ChannelRuntimeType*      ch  = &CanNm_Channels[i];
+        for (i = 0u; i < cannmConfigPtr->NumChannels; i++) {
+            const CanNm_ChannelConfigType* cfg = &cannmConfigPtr->Channels[i];
+            CanNm_ChannelRuntimeType*      ch  = &CanNm_Channels[i];
 
-        (void)memset(ch, 0, sizeof(*ch));
-        ch->State     = NM_STATE_BUS_SLEEP;                                 /* SWS_CanNm_00141, 00144 */
-        ch->TxEnabled = TRUE;
-        /* network 'released' (SWS_CanNm_00143), cyclic transmission stopped
-         * (SWS_CanNm_00033), CBV 0x00 (SWS_CanNm_00085), user data 0xFF
-         * (SWS_CanNm_00025).                                                */
-        (void)memset(ch->TxPdu, 0xFF, sizeof(ch->TxPdu));
-        if (cfg->NidPosition != CANNM_PDU_OFF) {
-            ch->TxPdu[(uint8)cfg->NidPosition] = cfg->NodeId;               /* SWS_CanNm_00013 */
+            (void)memset(ch, 0, sizeof(*ch));
+            ch->State     = NM_STATE_BUS_SLEEP;                                 /* SWS_CanNm_00141, 00144 */
+            ch->TxEnabled = TRUE;
+            /* network 'released' (SWS_CanNm_00143), cyclic transmission stopped
+             * (SWS_CanNm_00033), CBV 0x00 (SWS_CanNm_00085), user data 0xFF
+             * (SWS_CanNm_00025).                                                */
+            (void)memset(ch->TxPdu, 0xFF, sizeof(ch->TxPdu));
+            if (cfg->NidPosition != CANNM_PDU_OFF) {
+                ch->TxPdu[(uint8)cfg->NidPosition] = cfg->NodeId;               /* SWS_CanNm_00013 */
+            }
+            if (cfg->CbvPosition != CANNM_PDU_OFF) {
+                ch->TxPdu[(uint8)cfg->CbvPosition] = 0x00u;
+            }
         }
-        if (cfg->CbvPosition != CANNM_PDU_OFF) {
-            ch->TxPdu[(uint8)cfg->CbvPosition] = 0x00u;
-        }
+        CanNm_Initialized = TRUE;
     }
-    CanNm_Initialized = TRUE;
 }
 
 void CanNm_DeInit(void)
@@ -593,305 +593,361 @@ void CanNm_DeInit(void)
 /* ------------------------------------------------------------------------- */
 Std_ReturnType CanNm_PassiveStartUp(NetworkHandleType nmChannelHandle)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_PASSIVE_START_UP);
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (CanNm_InNetworkMode(&CanNm_Channels[index]) == TRUE) {
+        retVal = E_NOT_OK;                                                    /* SWS_CanNm_00147 */
+    } else {
+        CanNm_EnterRepeatMessage(index, FALSE);                                 /* SWS_CanNm_00128 */
+        retVal = E_OK;
     }
-    if (CanNm_InNetworkMode(&CanNm_Channels[index]) == TRUE) {
-        return E_NOT_OK;                                                    /* SWS_CanNm_00147 */
-    }
-    CanNm_EnterRepeatMessage(index, FALSE);                                 /* SWS_CanNm_00128 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_NetworkRequest(NetworkHandleType nmChannelHandle)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_NETWORK_REQUEST);
     CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
-        return E_NOT_OK;
-    }
-    ch = &CanNm_Channels[index];
-    ch->NetworkRequested = TRUE;                                            /* SWS_CanNm_00104 */
-
-    if ((ch->State == NM_STATE_BUS_SLEEP) || (ch->State == NM_STATE_PREPARE_BUS_SLEEP)) {
-        CanNm_EnterRepeatMessage(index, TRUE);                              /* SWS_CanNm_00129, 00123 */
-    } else if (ch->State == NM_STATE_READY_SLEEP) {
-        CanNm_EnterNormalOperation(index);                                  /* SWS_CanNm_00110 */
+        retVal = E_NOT_OK;
     } else {
-        /* Repeat Message / Normal Operation: the request is evaluated there */
+        ch = &CanNm_Channels[index];
+        ch->NetworkRequested = TRUE;                                            /* SWS_CanNm_00104 */
+
+        if ((ch->State == NM_STATE_BUS_SLEEP) || (ch->State == NM_STATE_PREPARE_BUS_SLEEP)) {
+            CanNm_EnterRepeatMessage(index, TRUE);                              /* SWS_CanNm_00129, 00123 */
+        } else if (ch->State == NM_STATE_READY_SLEEP) {
+            CanNm_EnterNormalOperation(index);                                  /* SWS_CanNm_00110 */
+        } else {
+            /* Repeat Message / Normal Operation: the request is evaluated there */
+        }
+        retVal = E_OK;
     }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_NetworkRelease(NetworkHandleType nmChannelHandle)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_NETWORK_RELEASE);
     CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ch = &CanNm_Channels[index];
+        ch->NetworkRequested = FALSE;                                           /* SWS_CanNm_00105 */
+        if (ch->State == NM_STATE_NORMAL_OPERATION) {
+            CanNm_EnterReadySleep(index);                                       /* SWS_CanNm_00118 */
+        }
+        retVal = E_OK;
     }
-    ch = &CanNm_Channels[index];
-    ch->NetworkRequested = FALSE;                                           /* SWS_CanNm_00105 */
-    if (ch->State == NM_STATE_NORMAL_OPERATION) {
-        CanNm_EnterReadySleep(index);                                       /* SWS_CanNm_00118 */
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_DisableCommunication(NetworkHandleType nmChannelHandle)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_DISABLE_COMMUNICATION);
     CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->ComControlEnabled == FALSE) ||
         (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ch = &CanNm_Channels[index];
+        if (CanNm_InNetworkMode(ch) == FALSE) {
+            retVal = E_NOT_OK;                                                    /* SWS_CanNm_00172 */
+        } else {
+            ch->TxEnabled          = FALSE;                                         /* SWS_CanNm_00170, 00173 */
+            ch->TimeoutRunning     = FALSE;                                         /* SWS_CanNm_00174 */
+            ch->RemoteSleepRunning = FALSE;                                         /* SWS_CanNm_00175 */
+            retVal = E_OK;
+        }
     }
-    ch = &CanNm_Channels[index];
-    if (CanNm_InNetworkMode(ch) == FALSE) {
-        return E_NOT_OK;                                                    /* SWS_CanNm_00172 */
-    }
-    ch->TxEnabled          = FALSE;                                         /* SWS_CanNm_00170, 00173 */
-    ch->TimeoutRunning     = FALSE;                                         /* SWS_CanNm_00174 */
-    ch->RemoteSleepRunning = FALSE;                                         /* SWS_CanNm_00175 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_EnableCommunication(NetworkHandleType nmChannelHandle)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_ENABLE_COMMUNICATION);
     CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->ComControlEnabled == FALSE) ||
         (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ch = &CanNm_Channels[index];
+        if ((CanNm_InNetworkMode(ch) == FALSE) || (ch->TxEnabled == TRUE)) {
+            retVal = E_NOT_OK;                                                    /* SWS_CanNm_00295, 00177 */
+        } else {
+            ch->TxEnabled = TRUE;                                                   /* SWS_CanNm_00176 */
+            if (ch->MsgCycleRunning == TRUE) {
+                ch->MsgCycleTimer = 0u;                                             /* SWS_CanNm_00178 */
+            }
+            CanNm_RestartTimeout(index);                                            /* SWS_CanNm_00179 */
+            if ((CanNm_ConfigPtr->RemoteSleepIndEnabled == TRUE) && (ch->State == NM_STATE_NORMAL_OPERATION)) {
+                ch->RemoteSleepTimer   = CanNm_ConfigPtr->Channels[index].RemoteSleepIndTime;   /* SWS_CanNm_00180 */
+                ch->RemoteSleepRunning = TRUE;
+            }
+            retVal = E_OK;
+        }
     }
-    ch = &CanNm_Channels[index];
-    if ((CanNm_InNetworkMode(ch) == FALSE) || (ch->TxEnabled == TRUE)) {
-        return E_NOT_OK;                                                    /* SWS_CanNm_00295, 00177 */
-    }
-    ch->TxEnabled = TRUE;                                                   /* SWS_CanNm_00176 */
-    if (ch->MsgCycleRunning == TRUE) {
-        ch->MsgCycleTimer = 0u;                                             /* SWS_CanNm_00178 */
-    }
-    CanNm_RestartTimeout(index);                                            /* SWS_CanNm_00179 */
-    if ((CanNm_ConfigPtr->RemoteSleepIndEnabled == TRUE) && (ch->State == NM_STATE_NORMAL_OPERATION)) {
-        ch->RemoteSleepTimer   = CanNm_ConfigPtr->Channels[index].RemoteSleepIndTime;   /* SWS_CanNm_00180 */
-        ch->RemoteSleepRunning = TRUE;
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_SetUserData(NetworkHandleType nmChannelHandle, const uint8* nmUserDataPtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_SET_USER_DATA);
     const CanNm_ChannelConfigType* cfg;
     uint8 offset;
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
-    }
-    if (nmUserDataPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmUserDataPtr == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_SET_USER_DATA, CANNM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    if ((CanNm_ConfigPtr->UserDataEnabled == FALSE) || (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
-        return E_NOT_OK;
-    }
-    cfg    = &CanNm_ConfigPtr->Channels[index];
-    offset = CanNm_UserDataOffset(cfg);
+        retVal = E_NOT_OK;
+    } else if ((CanNm_ConfigPtr->UserDataEnabled == FALSE) || (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
+        retVal = E_NOT_OK;
+    } else {
+        cfg    = &CanNm_ConfigPtr->Channels[index];
+        offset = CanNm_UserDataOffset(cfg);
 
-    SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
-    (void)memcpy(&CanNm_Channels[index].TxPdu[offset], nmUserDataPtr, (size_t)cfg->PduLength - offset);   /* SWS_CanNm_00159 */
-    SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
-    return E_OK;
+        SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
+        (void)memcpy(&CanNm_Channels[index].TxPdu[offset], nmUserDataPtr, (size_t)cfg->PduLength - offset);   /* SWS_CanNm_00159 */
+        SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
+        retVal = E_OK;
+    }
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_GetUserData(NetworkHandleType nmChannelHandle, uint8* nmUserDataPtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_GET_USER_DATA);
     const CanNm_ChannelConfigType* cfg;
     uint8 offset;
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
-    }
-    if (nmUserDataPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmUserDataPtr == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_GET_USER_DATA, CANNM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    if (CanNm_ConfigPtr->UserDataEnabled == FALSE) {
-        return E_NOT_OK;
-    }
-    cfg    = &CanNm_ConfigPtr->Channels[index];
-    offset = CanNm_UserDataOffset(cfg);
+        retVal = E_NOT_OK;
+    } else if (CanNm_ConfigPtr->UserDataEnabled == FALSE) {
+        retVal = E_NOT_OK;
+    } else {
+        cfg    = &CanNm_ConfigPtr->Channels[index];
+        offset = CanNm_UserDataOffset(cfg);
 
-    SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
-    (void)memcpy(nmUserDataPtr, &CanNm_Channels[index].RxPdu[offset], (size_t)cfg->PduLength - offset);   /* SWS_CanNm_00160 */
-    SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
-    return E_OK;
+        SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
+        (void)memcpy(nmUserDataPtr, &CanNm_Channels[index].RxPdu[offset], (size_t)cfg->PduLength - offset);   /* SWS_CanNm_00160 */
+        SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
+        retVal = E_OK;
+    }
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_GetNodeIdentifier(NetworkHandleType nmChannelHandle, uint8* nmNodeIdPtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_GET_NODE_IDENTIFIER);
     const CanNm_ChannelConfigType* cfg;
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
-    }
-    if (nmNodeIdPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmNodeIdPtr == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_GET_NODE_IDENTIFIER, CANNM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        cfg = &CanNm_ConfigPtr->Channels[index];
+        if (cfg->NidPosition == CANNM_PDU_OFF) {
+            retVal = E_NOT_OK;
+        } else {
+            *nmNodeIdPtr = CanNm_Channels[index].RxPdu[(uint8)cfg->NidPosition];    /* SWS_CanNm_00132 */
+            retVal = E_OK;
+        }
     }
-    cfg = &CanNm_ConfigPtr->Channels[index];
-    if (cfg->NidPosition == CANNM_PDU_OFF) {
-        return E_NOT_OK;
-    }
-    *nmNodeIdPtr = CanNm_Channels[index].RxPdu[(uint8)cfg->NidPosition];    /* SWS_CanNm_00132 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_GetLocalNodeIdentifier(NetworkHandleType nmChannelHandle, uint8* nmNodeIdPtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_GET_LOCAL_NODE_IDENTIFIER);
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
-    }
-    if (nmNodeIdPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmNodeIdPtr == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_GET_LOCAL_NODE_IDENTIFIER, CANNM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *nmNodeIdPtr = CanNm_ConfigPtr->Channels[index].NodeId;                 /* SWS_CanNm_00133 */
+        retVal = E_OK;
     }
-    *nmNodeIdPtr = CanNm_ConfigPtr->Channels[index].NodeId;                 /* SWS_CanNm_00133 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_RepeatMessageRequest(NetworkHandleType nmChannelHandle)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_REPEAT_MESSAGE_REQUEST);
     CanNm_ChannelRuntimeType* ch;
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ch = &CanNm_Channels[index];
+        if ((CanNm_ConfigPtr->Channels[index].NodeDetectionEnabled == FALSE) ||
+            ((ch->State != NM_STATE_NORMAL_OPERATION) && (ch->State != NM_STATE_READY_SLEEP))) {
+            retVal = E_NOT_OK;                                                    /* SWS_CanNm_00137 */
+        } else {
+            CanNm_SetCbvBit(index, CANNM_CBV_REPEAT_MESSAGE_REQUEST, TRUE);         /* SWS_CanNm_00121, 00113 */
+            CanNm_EnterRepeatMessage(index, FALSE);                                 /* SWS_CanNm_00120, 00112 */
+            retVal = E_OK;
+        }
     }
-    ch = &CanNm_Channels[index];
-    if ((CanNm_ConfigPtr->Channels[index].NodeDetectionEnabled == FALSE) ||
-        ((ch->State != NM_STATE_NORMAL_OPERATION) && (ch->State != NM_STATE_READY_SLEEP))) {
-        return E_NOT_OK;                                                    /* SWS_CanNm_00137 */
-    }
-    CanNm_SetCbvBit(index, CANNM_CBV_REPEAT_MESSAGE_REQUEST, TRUE);         /* SWS_CanNm_00121, 00113 */
-    CanNm_EnterRepeatMessage(index, FALSE);                                 /* SWS_CanNm_00120, 00112 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_GetPduData(NetworkHandleType nmChannelHandle, uint8* nmPduDataPtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_GET_PDU_DATA);
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
-    }
-    if (nmPduDataPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmPduDataPtr == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_GET_PDU_DATA, CANNM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
+        (void)memcpy(nmPduDataPtr, CanNm_Channels[index].RxPdu, CanNm_ConfigPtr->Channels[index].PduLength);   /* SWS_CanNm_00138 */
+        SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
+        retVal = E_OK;
     }
-    SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
-    (void)memcpy(nmPduDataPtr, CanNm_Channels[index].RxPdu, CanNm_ConfigPtr->Channels[index].PduLength);   /* SWS_CanNm_00138 */
-    SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_GetState(NetworkHandleType nmChannelHandle, Nm_StateType* nmStatePtr, Nm_ModeType* nmModePtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_GET_STATE);
     const CanNm_ChannelRuntimeType* ch;
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
-    }
-    if ((nmStatePtr == NULL_PTR) || (nmModePtr == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((nmStatePtr == NULL_PTR) || (nmModePtr == NULL_PTR)) {
         CANNM_DET_REPORT(CANNM_SID_GET_STATE, CANNM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    ch          = &CanNm_Channels[index];
-    *nmStatePtr = ch->State;                                                /* SWS_CanNm_00091 */
-    if (ch->State == NM_STATE_BUS_SLEEP) {
-        *nmModePtr = NM_MODE_BUS_SLEEP;
-    } else if (ch->State == NM_STATE_PREPARE_BUS_SLEEP) {
-        *nmModePtr = NM_MODE_PREPARE_BUS_SLEEP;
+        retVal = E_NOT_OK;
     } else {
-        *nmModePtr = NM_MODE_NETWORK;
+        ch          = &CanNm_Channels[index];
+        *nmStatePtr = ch->State;                                                /* SWS_CanNm_00091 */
+        if (ch->State == NM_STATE_BUS_SLEEP) {
+            *nmModePtr = NM_MODE_BUS_SLEEP;
+        } else if (ch->State == NM_STATE_PREPARE_BUS_SLEEP) {
+            *nmModePtr = NM_MODE_PREPARE_BUS_SLEEP;
+        } else {
+            *nmModePtr = NM_MODE_NETWORK;
+        }
+        retVal = E_OK;
     }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_RequestBusSynchronization(NetworkHandleType nmChannelHandle)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_REQUEST_BUS_SYNCHRONIZATION);
     CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->BusSynchronizationEnabled == FALSE) ||
         (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ch = &CanNm_Channels[index];
+        if ((CanNm_InNetworkMode(ch) == FALSE) || (ch->TxEnabled == FALSE)) {
+            retVal = E_NOT_OK;                                                    /* SWS_CanNm_00187, 00181 */
+        } else {
+            ch->TxRequestPending = TRUE;                                            /* SWS_CanNm_00130 */
+            retVal = E_OK;
+        }
     }
-    ch = &CanNm_Channels[index];
-    if ((CanNm_InNetworkMode(ch) == FALSE) || (ch->TxEnabled == FALSE)) {
-        return E_NOT_OK;                                                    /* SWS_CanNm_00187, 00181 */
-    }
-    ch->TxRequestPending = TRUE;                                            /* SWS_CanNm_00130 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_CheckRemoteSleepIndication(NetworkHandleType nmChannelHandle, boolean* nmRemoteSleepIndPtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_CHECK_REMOTE_SLEEP_INDICATION);
     const CanNm_ChannelRuntimeType* ch;
 
     if (index == CANNM_INVALID_CHANNEL) {
-        return E_NOT_OK;
-    }
-    if (nmRemoteSleepIndPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (nmRemoteSleepIndPtr == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_CHECK_REMOTE_SLEEP_INDICATION, CANNM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ch = &CanNm_Channels[index];
+        if ((CanNm_ConfigPtr->RemoteSleepIndEnabled == FALSE) ||
+            ((ch->State != NM_STATE_NORMAL_OPERATION) && (ch->State != NM_STATE_READY_SLEEP))) {
+            retVal = E_NOT_OK;                                                    /* SWS_CanNm_00154 */
+        } else {
+            *nmRemoteSleepIndPtr = ch->RemoteSleepDetected;                         /* SWS_CanNm_00153 */
+            retVal = E_OK;
+        }
     }
-    ch = &CanNm_Channels[index];
-    if ((CanNm_ConfigPtr->RemoteSleepIndEnabled == FALSE) ||
-        ((ch->State != NM_STATE_NORMAL_OPERATION) && (ch->State != NM_STATE_READY_SLEEP))) {
-        return E_NOT_OK;                                                    /* SWS_CanNm_00154 */
-    }
-    *nmRemoteSleepIndPtr = ch->RemoteSleepDetected;                         /* SWS_CanNm_00153 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanNm_SetSleepReadyBit(NetworkHandleType nmChannelHandle, boolean nmSleepReadyBit)
 {
+    Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_SET_SLEEP_READY_BIT);
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->CoordinatorSyncSupport == FALSE) ||
         (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        CanNm_SetCbvBit(index, CANNM_CBV_NM_COORDINATOR_SLEEP_READY, (boolean)(nmSleepReadyBit != FALSE));
+        CanNm_Channels[index].TxRequestPending = TRUE;                          /* SWS_CanNm_00342 */
+        retVal = E_OK;
     }
-    CanNm_SetCbvBit(index, CANNM_CBV_NM_COORDINATOR_SLEEP_READY, (boolean)(nmSleepReadyBit != FALSE));
-    CanNm_Channels[index].TxRequestPending = TRUE;                          /* SWS_CanNm_00342 */
-    return E_OK;
+
+    return retVal;
 }
 
 void CanNm_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         CANNM_DET_REPORT(CANNM_SID_GET_VERSION_INFO, CANNM_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = CANNM_VENDOR_ID;
+        versioninfo->moduleID         = CANNM_MODULE_ID;
+        versioninfo->sw_major_version = CANNM_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = CANNM_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = CANNM_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = CANNM_VENDOR_ID;
-    versioninfo->moduleID         = CANNM_MODULE_ID;
-    versioninfo->sw_major_version = CANNM_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = CANNM_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = CANNM_SW_PATCH_VERSION;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -967,10 +1023,11 @@ void CanNm_MainFunction(void)
     uint8 i;
 
     if (CanNm_Initialized == FALSE) {
-        return;
-    }
-    for (i = 0u; i < CanNm_ConfigPtr->NumChannels; i++) {
-        CanNm_MainFunctionChannel(i);
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < CanNm_ConfigPtr->NumChannels; i++) {
+            CanNm_MainFunctionChannel(i);
+        }
     }
 }
 

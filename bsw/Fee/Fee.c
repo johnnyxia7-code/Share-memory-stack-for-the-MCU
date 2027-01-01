@@ -267,15 +267,19 @@ static void Fee_BuildInfo(uint8* Buffer, uint32 Sequence)
 /* Returns TRUE and the sequence number if the buffer holds the header of an active sector. */
 static boolean Fee_ParseSectorHeader(const uint8* Buffer, uint32* Sequence)
 {
+    boolean retVal;
     if ((memcmp(Buffer, Fee_InfoMagic, sizeof(Fee_InfoMagic)) != 0) ||
         (Buffer[4] != FEE_LAYOUT_VERSION) ||
         (Fee_Get16(&Buffer[6]) != (uint16)Fee_PageSize) ||
         (Fee_Get16(&Buffer[12]) != Fee_Crc16(FEE_CRC_INIT, Buffer, 12u)) ||
         (memcmp(&Buffer[Fee_InfoSpan], Fee_ActiveMarker, sizeof(Fee_ActiveMarker)) != 0)) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        *Sequence = Fee_Get32(&Buffer[8]);
+        retVal = TRUE;
     }
-    *Sequence = Fee_Get32(&Buffer[8]);
-    return TRUE;
+
+    return retVal;
 }
 
 static void Fee_BuildRecordHeader(uint8* Buffer, uint8 Type, uint16 BlockNumber, uint16 Length, uint16 DataCrc)
@@ -294,16 +298,20 @@ static void Fee_BuildRecordHeader(uint8* Buffer, uint8 Type, uint16 BlockNumber,
 static boolean Fee_ParseRecordHeader(const uint8* Buffer, uint8* Type, uint16* BlockNumber, uint16* Length,
                                      uint16* DataCrc)
 {
+    boolean retVal;
     if ((Buffer[0] != FEE_REC_START) ||
         ((Buffer[1] != FEE_REC_TYPE_DATA) && (Buffer[1] != FEE_REC_TYPE_INVALID)) ||
         (Fee_Get16(&Buffer[10]) != Fee_Crc16(FEE_CRC_INIT, Buffer, 10u))) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        *Type        = Buffer[1];
+        *BlockNumber = Fee_Get16(&Buffer[2]);
+        *Length      = (Buffer[1] == FEE_REC_TYPE_DATA) ? Fee_Get16(&Buffer[4]) : 0u;
+        *DataCrc     = Fee_Get16(&Buffer[6]);
+        retVal = TRUE;
     }
-    *Type        = Buffer[1];
-    *BlockNumber = Fee_Get16(&Buffer[2]);
-    *Length      = (Buffer[1] == FEE_REC_TYPE_DATA) ? Fee_Get16(&Buffer[4]) : 0u;
-    *DataCrc     = Fee_Get16(&Buffer[6]);
-    return TRUE;
+
+    return retVal;
 }
 
 static void Fee_BuildMarker(uint8* Buffer, const uint8* Marker, uint32 Span)
@@ -515,16 +523,14 @@ static void Fee_BeginWrite(void)
     if ((Fee_ActiveSector != FEE_NO_SECTOR) && (Fee_NeedSwap == FALSE) &&
         (Fee_WriteOffset <= Fee_SectorSize) && (need <= (Fee_SectorSize - Fee_WriteOffset))) {
         Fee_StepState = FEE_STEP_WRITE_HDR;
-        return;
-    }
-    if (Fee_JobSwapped == TRUE) {
+    } else if (Fee_JobSwapped == TRUE) {
         Fee_FinishJob(MEMIF_JOB_FAILED);    /* does not fit even into a fresh sector */
-        return;
+    } else {
+        Fee_SwapTarget = (Fee_ActiveSector == FEE_NO_SECTOR)
+                             ? 0u
+                             : (uint8)((Fee_ActiveSector + 1u) % Fee_ConfigPtr->NumSectors);
+        Fee_StepState  = FEE_STEP_SWAP_ERASE;
     }
-    Fee_SwapTarget = (Fee_ActiveSector == FEE_NO_SECTOR)
-                         ? 0u
-                         : (uint8)((Fee_ActiveSector + 1u) % Fee_ConfigPtr->NumSectors);
-    Fee_StepState  = FEE_STEP_SWAP_ERASE;
 }
 
 static void Fee_StartJob(void)
@@ -534,37 +540,37 @@ static void Fee_StartJob(void)
 
     if (Fee_InitFailed == TRUE) {
         Fee_FinishJob(MEMIF_JOB_FAILED);
-        return;
-    }
-    switch (Fee_Job.Kind) {
-    case FEE_JOB_READ:
-        if (state->State == FEE_BLOCK_NONE) {
-            Fee_FinishJob(MEMIF_BLOCK_INCONSISTENT);
-        } else if (state->State == FEE_BLOCK_INVALIDATED) {
-            Fee_FinishJob(MEMIF_BLOCK_INVALID);
-        } else if ((Fee_Job.Offset == 0u) && (Fee_Job.Length == block->BlockSize)) {
-            Fee_StepState = FEE_STEP_READ_DATA;     /* checksum is verified on the caller's buffer */
-        } else {
-            Fee_VerifyDone = 0u;
-            Fee_VerifyCrc  = FEE_CRC_INIT;
-            Fee_StepState  = FEE_STEP_READ_VERIFY;
-        }
-        break;
-    case FEE_JOB_WRITE:
-        Fee_Job.DataCrc = Fee_Crc16(FEE_CRC_INIT, Fee_Job.WritePtr, block->BlockSize);
-        Fee_BeginWrite();
-        break;
-    case FEE_JOB_INVALIDATE:
-        if (state->State == FEE_BLOCK_INVALIDATED) {
-            Fee_FinishJob(MEMIF_JOB_OK);            /* nothing to do */
-        } else {
-            Fee_Job.DataCrc = 0u;
+    } else {
+        switch (Fee_Job.Kind) {
+        case FEE_JOB_READ:
+            if (state->State == FEE_BLOCK_NONE) {
+                Fee_FinishJob(MEMIF_BLOCK_INCONSISTENT);
+            } else if (state->State == FEE_BLOCK_INVALIDATED) {
+                Fee_FinishJob(MEMIF_BLOCK_INVALID);
+            } else if ((Fee_Job.Offset == 0u) && (Fee_Job.Length == block->BlockSize)) {
+                Fee_StepState = FEE_STEP_READ_DATA;     /* checksum is verified on the caller's buffer */
+            } else {
+                Fee_VerifyDone = 0u;
+                Fee_VerifyCrc  = FEE_CRC_INIT;
+                Fee_StepState  = FEE_STEP_READ_VERIFY;
+            }
+            break;
+        case FEE_JOB_WRITE:
+            Fee_Job.DataCrc = Fee_Crc16(FEE_CRC_INIT, Fee_Job.WritePtr, block->BlockSize);
             Fee_BeginWrite();
+            break;
+        case FEE_JOB_INVALIDATE:
+            if (state->State == FEE_BLOCK_INVALIDATED) {
+                Fee_FinishJob(MEMIF_JOB_OK);            /* nothing to do */
+            } else {
+                Fee_Job.DataCrc = 0u;
+                Fee_BeginWrite();
+            }
+            break;
+        default:
+            Fee_FinishJob(MEMIF_JOB_FAILED);
+            break;
         }
-        break;
-    default:
-        Fee_FinishJob(MEMIF_JOB_FAILED);
-        break;
     }
 }
 
@@ -595,144 +601,146 @@ static void Fee_CommitSwap(void)
 /* Starts the flash job of the current step.  Returns FALSE if nothing can be done right now. */
 static boolean Fee_Step(void)
 {
+    boolean retVal;
     Fls_AddressType active = (Fee_ActiveSector != FEE_NO_SECTOR) ? Fee_SectorStart(Fee_ActiveSector) : 0u;
     Fls_AddressType target = Fee_SectorStart(Fee_SwapTarget);
     uint32 length;
 
     if (Fee_StepState == FEE_STEP_IDLE) {
         if (Fee_JobPending == FALSE) {
-            return FALSE;
+            retVal = FALSE;
+        } else {
+            Fee_StartJob();
+            retVal = TRUE;
         }
-        Fee_StartJob();
-        return TRUE;
-    }
-    if (Fee_StepState == FEE_STEP_SWAP_NEXT) {
+    } else if (Fee_StepState == FEE_STEP_SWAP_NEXT) {
         while ((Fee_SwapBlock < Fee_ConfigPtr->NumBlocks) && (Fee_Index[Fee_SwapBlock].State == FEE_BLOCK_NONE)) {
             Fee_SwapBlock++;
         }
         Fee_StepState = (Fee_SwapBlock < Fee_ConfigPtr->NumBlocks) ? FEE_STEP_SWAP_REC_HDR : FEE_STEP_SWAP_ACTIVE;
-        return TRUE;
-    }
-    if (Fls_GetStatus() != MEMIF_IDLE) {
-        return FALSE;       /* the flash driver is not available yet: try again later */
-    }
+        retVal = TRUE;
+    } else if (Fls_GetStatus() != MEMIF_IDLE) {
+        retVal = FALSE;       /* the flash driver is not available yet: try again later */
+    } else {
+        switch (Fee_StepState) {
+        case FEE_STEP_INIT_SECTOR:
+            Fee_Await(Fls_Read(Fee_SectorStart(Fee_ScanSector), Fee_Work, Fee_SectorHdrSpan));
+            break;
 
-    switch (Fee_StepState) {
-    case FEE_STEP_INIT_SECTOR:
-        Fee_Await(Fls_Read(Fee_SectorStart(Fee_ScanSector), Fee_Work, Fee_SectorHdrSpan));
-        break;
+        case FEE_STEP_SCAN_CHUNK:
+            length = Fee_SectorSize - Fee_ScanOffset;
+            if (length < (Fee_RecHdrSpan + Fee_CommitSpan)) {
+                Fee_EndScan();
+                break;
+            }
+            if (length > FEE_WORK_BUFFER_SIZE) {
+                length = FEE_WORK_BUFFER_SIZE;
+            }
+            Fee_ScanChunk = length;
+            Fee_Await(Fls_Read(active + Fee_ScanOffset, Fee_Work, length));
+            break;
 
-    case FEE_STEP_SCAN_CHUNK:
-        length = Fee_SectorSize - Fee_ScanOffset;
-        if (length < (Fee_RecHdrSpan + Fee_CommitSpan)) {
-            Fee_EndScan();
+        case FEE_STEP_SCAN_COMMIT:
+            Fee_Await(Fls_Read((active + Fee_ScanOffset + Fee_PendSpan) - Fee_CommitSpan, Fee_Work, FEE_COMMIT_BYTES));
+            break;
+
+        case FEE_STEP_READ_VERIFY:
+            length = (uint32)Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockSize - Fee_VerifyDone;
+            if (length > FEE_WORK_BUFFER_SIZE) {
+                length = FEE_WORK_BUFFER_SIZE;
+            }
+            Fee_VerifyChunk = length;
+            Fee_Await(Fls_Read(Fee_Index[Fee_Job.BlockIndex].RecordAddress + Fee_RecHdrSpan + Fee_VerifyDone,
+                               Fee_Work, length));
+            break;
+
+        case FEE_STEP_READ_DATA:
+            Fee_Await(Fls_Read(Fee_Index[Fee_Job.BlockIndex].RecordAddress + Fee_RecHdrSpan + Fee_Job.Offset,
+                               Fee_Job.ReadPtr, Fee_Job.Length));
+            break;
+
+        case FEE_STEP_WRITE_HDR:
+            if (Fee_Job.Kind == FEE_JOB_WRITE) {
+                Fee_BuildRecordHeader(Fee_Work, FEE_REC_TYPE_DATA, Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockNumber,
+                                      Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockSize, Fee_Job.DataCrc);
+            } else {
+                Fee_BuildRecordHeader(Fee_Work, FEE_REC_TYPE_INVALID,
+                                      Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockNumber, 0u, 0u);
+            }
+            Fee_Await(Fls_Write(active + Fee_WriteOffset, Fee_Work, Fee_RecHdrSpan));
+            break;
+
+        case FEE_STEP_WRITE_DATA:
+            /* Whole pages straight from the caller's buffer. */
+            length = Fee_Job.Length - (Fee_Job.Length % Fee_PageSize);
+            Fee_Await(Fls_Write(active + Fee_WriteOffset + Fee_RecHdrSpan, Fee_Job.WritePtr, length));
+            break;
+
+        case FEE_STEP_WRITE_TAIL:
+            /* The last, partly used page is padded in the work buffer. */
+            length = Fee_Job.Length - (Fee_Job.Length % Fee_PageSize);
+            (void)memset(Fee_Work, FLS_ERASED_VALUE, (size_t)Fee_PageSize);
+            (void)memcpy(Fee_Work, &Fee_Job.WritePtr[length], (size_t)(Fee_Job.Length - length));
+            Fee_Await(Fls_Write(active + Fee_WriteOffset + Fee_RecHdrSpan + length, Fee_Work, Fee_PageSize));
+            break;
+
+        case FEE_STEP_WRITE_COMMIT:
+            Fee_BuildMarker(Fee_Work, Fee_CommitMarker, Fee_CommitSpan);
+            Fee_Await(Fls_Write(active + Fee_WriteOffset + Fee_RecHdrSpan + Fee_Align(Fee_Job.Length),
+                                Fee_Work, Fee_CommitSpan));
+            break;
+
+        case FEE_STEP_SWAP_ERASE:
+            Fee_Await(Fls_Erase(target, Fee_SectorSize));
+            break;
+
+        case FEE_STEP_SWAP_INFO:
+            Fee_BuildInfo(Fee_Work, (Fee_ActiveSector == FEE_NO_SECTOR) ? 1u : (Fee_ActiveSeq + 1u));
+            Fee_Await(Fls_Write(target, Fee_Work, Fee_InfoSpan));
+            break;
+
+        case FEE_STEP_SWAP_REC_HDR:
+            Fee_BuildRecordHeader(Fee_Work,
+                                  (Fee_Index[Fee_SwapBlock].State == FEE_BLOCK_VALID) ? FEE_REC_TYPE_DATA
+                                                                                      : FEE_REC_TYPE_INVALID,
+                                  Fee_ConfigPtr->Blocks[Fee_SwapBlock].BlockNumber,
+                                  Fee_StoredLength(Fee_SwapBlock), Fee_Index[Fee_SwapBlock].DataCrc);
+            Fee_Await(Fls_Write(target + Fee_SwapOffset, Fee_Work, Fee_RecHdrSpan));
+            break;
+
+        case FEE_STEP_SWAP_REC_READ:
+            length = Fee_Align(Fee_StoredLength(Fee_SwapBlock)) - Fee_SwapDone;
+            if (length > Fee_CopyChunk) {
+                length = Fee_CopyChunk;
+            }
+            Fee_SwapChunk = length;
+            Fee_Await(Fls_Read(Fee_Index[Fee_SwapBlock].RecordAddress + Fee_RecHdrSpan + Fee_SwapDone,
+                               Fee_Work, length));
+            break;
+
+        case FEE_STEP_SWAP_REC_WRITE:
+            Fee_Await(Fls_Write(target + Fee_SwapOffset + Fee_RecHdrSpan + Fee_SwapDone, Fee_Work, Fee_SwapChunk));
+            break;
+
+        case FEE_STEP_SWAP_REC_COMMIT:
+            Fee_BuildMarker(Fee_Work, Fee_CommitMarker, Fee_CommitSpan);
+            Fee_Await(Fls_Write(target + Fee_SwapOffset + Fee_RecHdrSpan + Fee_Align(Fee_StoredLength(Fee_SwapBlock)),
+                                Fee_Work, Fee_CommitSpan));
+            break;
+
+        case FEE_STEP_SWAP_ACTIVE:
+            Fee_BuildMarker(Fee_Work, Fee_ActiveMarker, Fee_SectorHdrSpan - Fee_InfoSpan);
+            Fee_Await(Fls_Write(target + Fee_InfoSpan, Fee_Work, Fee_SectorHdrSpan - Fee_InfoSpan));
+            break;
+
+        default:
+            Fee_StepState = FEE_STEP_IDLE;
             break;
         }
-        if (length > FEE_WORK_BUFFER_SIZE) {
-            length = FEE_WORK_BUFFER_SIZE;
-        }
-        Fee_ScanChunk = length;
-        Fee_Await(Fls_Read(active + Fee_ScanOffset, Fee_Work, length));
-        break;
-
-    case FEE_STEP_SCAN_COMMIT:
-        Fee_Await(Fls_Read((active + Fee_ScanOffset + Fee_PendSpan) - Fee_CommitSpan, Fee_Work, FEE_COMMIT_BYTES));
-        break;
-
-    case FEE_STEP_READ_VERIFY:
-        length = (uint32)Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockSize - Fee_VerifyDone;
-        if (length > FEE_WORK_BUFFER_SIZE) {
-            length = FEE_WORK_BUFFER_SIZE;
-        }
-        Fee_VerifyChunk = length;
-        Fee_Await(Fls_Read(Fee_Index[Fee_Job.BlockIndex].RecordAddress + Fee_RecHdrSpan + Fee_VerifyDone,
-                           Fee_Work, length));
-        break;
-
-    case FEE_STEP_READ_DATA:
-        Fee_Await(Fls_Read(Fee_Index[Fee_Job.BlockIndex].RecordAddress + Fee_RecHdrSpan + Fee_Job.Offset,
-                           Fee_Job.ReadPtr, Fee_Job.Length));
-        break;
-
-    case FEE_STEP_WRITE_HDR:
-        if (Fee_Job.Kind == FEE_JOB_WRITE) {
-            Fee_BuildRecordHeader(Fee_Work, FEE_REC_TYPE_DATA, Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockNumber,
-                                  Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockSize, Fee_Job.DataCrc);
-        } else {
-            Fee_BuildRecordHeader(Fee_Work, FEE_REC_TYPE_INVALID,
-                                  Fee_ConfigPtr->Blocks[Fee_Job.BlockIndex].BlockNumber, 0u, 0u);
-        }
-        Fee_Await(Fls_Write(active + Fee_WriteOffset, Fee_Work, Fee_RecHdrSpan));
-        break;
-
-    case FEE_STEP_WRITE_DATA:
-        /* Whole pages straight from the caller's buffer. */
-        length = Fee_Job.Length - (Fee_Job.Length % Fee_PageSize);
-        Fee_Await(Fls_Write(active + Fee_WriteOffset + Fee_RecHdrSpan, Fee_Job.WritePtr, length));
-        break;
-
-    case FEE_STEP_WRITE_TAIL:
-        /* The last, partly used page is padded in the work buffer. */
-        length = Fee_Job.Length - (Fee_Job.Length % Fee_PageSize);
-        (void)memset(Fee_Work, FLS_ERASED_VALUE, (size_t)Fee_PageSize);
-        (void)memcpy(Fee_Work, &Fee_Job.WritePtr[length], (size_t)(Fee_Job.Length - length));
-        Fee_Await(Fls_Write(active + Fee_WriteOffset + Fee_RecHdrSpan + length, Fee_Work, Fee_PageSize));
-        break;
-
-    case FEE_STEP_WRITE_COMMIT:
-        Fee_BuildMarker(Fee_Work, Fee_CommitMarker, Fee_CommitSpan);
-        Fee_Await(Fls_Write(active + Fee_WriteOffset + Fee_RecHdrSpan + Fee_Align(Fee_Job.Length),
-                            Fee_Work, Fee_CommitSpan));
-        break;
-
-    case FEE_STEP_SWAP_ERASE:
-        Fee_Await(Fls_Erase(target, Fee_SectorSize));
-        break;
-
-    case FEE_STEP_SWAP_INFO:
-        Fee_BuildInfo(Fee_Work, (Fee_ActiveSector == FEE_NO_SECTOR) ? 1u : (Fee_ActiveSeq + 1u));
-        Fee_Await(Fls_Write(target, Fee_Work, Fee_InfoSpan));
-        break;
-
-    case FEE_STEP_SWAP_REC_HDR:
-        Fee_BuildRecordHeader(Fee_Work,
-                              (Fee_Index[Fee_SwapBlock].State == FEE_BLOCK_VALID) ? FEE_REC_TYPE_DATA
-                                                                                  : FEE_REC_TYPE_INVALID,
-                              Fee_ConfigPtr->Blocks[Fee_SwapBlock].BlockNumber,
-                              Fee_StoredLength(Fee_SwapBlock), Fee_Index[Fee_SwapBlock].DataCrc);
-        Fee_Await(Fls_Write(target + Fee_SwapOffset, Fee_Work, Fee_RecHdrSpan));
-        break;
-
-    case FEE_STEP_SWAP_REC_READ:
-        length = Fee_Align(Fee_StoredLength(Fee_SwapBlock)) - Fee_SwapDone;
-        if (length > Fee_CopyChunk) {
-            length = Fee_CopyChunk;
-        }
-        Fee_SwapChunk = length;
-        Fee_Await(Fls_Read(Fee_Index[Fee_SwapBlock].RecordAddress + Fee_RecHdrSpan + Fee_SwapDone,
-                           Fee_Work, length));
-        break;
-
-    case FEE_STEP_SWAP_REC_WRITE:
-        Fee_Await(Fls_Write(target + Fee_SwapOffset + Fee_RecHdrSpan + Fee_SwapDone, Fee_Work, Fee_SwapChunk));
-        break;
-
-    case FEE_STEP_SWAP_REC_COMMIT:
-        Fee_BuildMarker(Fee_Work, Fee_CommitMarker, Fee_CommitSpan);
-        Fee_Await(Fls_Write(target + Fee_SwapOffset + Fee_RecHdrSpan + Fee_Align(Fee_StoredLength(Fee_SwapBlock)),
-                            Fee_Work, Fee_CommitSpan));
-        break;
-
-    case FEE_STEP_SWAP_ACTIVE:
-        Fee_BuildMarker(Fee_Work, Fee_ActiveMarker, Fee_SectorHdrSpan - Fee_InfoSpan);
-        Fee_Await(Fls_Write(target + Fee_InfoSpan, Fee_Work, Fee_SectorHdrSpan - Fee_InfoSpan));
-        break;
-
-    default:
-        Fee_StepState = FEE_STEP_IDLE;
-        break;
+        retVal = TRUE;
     }
-    return TRUE;
+
+    return retVal;
 }
 
 /* A job step failed: the active sector may hold a torn record, so the next write swaps. */
@@ -973,58 +981,55 @@ void Fee_Init(const Fee_ConfigType* ConfigPtr)
     Fee_Initialized = FALSE;
     if (Fee_IsConfigValid(ConfigPtr) == FALSE) {
         FEE_DET_REPORT(FEE_SID_INIT, FEE_E_INIT_FAILED);
-        return;
-    }
-
-    Fee_ConfigPtr        = ConfigPtr;
-    Fee_PageSize         = ConfigPtr->VirtualPageSize;
-    Fee_SectorSize       = ConfigPtr->Sectors[0].Size;
-    Fee_InfoSpan         = Fee_Align(FEE_INFO_BYTES);
-    Fee_SectorHdrSpan    = Fee_InfoSpan + Fee_Align(FEE_ACTIVE_BYTES);
-    Fee_RecHdrSpan       = Fee_Align(FEE_REC_HDR_BYTES);
-    Fee_CommitSpan       = Fee_Align(FEE_COMMIT_BYTES);
-    Fee_CopyChunk        = FEE_WORK_BUFFER_SIZE - (FEE_WORK_BUFFER_SIZE % Fee_PageSize);
-    Fee_ImmediateReserve = 0u;
-    for (i = 0u; i < ConfigPtr->NumBlocks; i++) {
-        Fee_Index[i].State         = FEE_BLOCK_NONE;
-        Fee_Index[i].RecordAddress = 0u;
-        Fee_Index[i].DataCrc       = 0u;
-        if (ConfigPtr->Blocks[i].ImmediateData == TRUE) {
-            Fee_ImmediateReserve += Fee_RecordSpan(ConfigPtr->Blocks[i].BlockSize);
+    } else {
+        Fee_ConfigPtr        = ConfigPtr;
+        Fee_PageSize         = ConfigPtr->VirtualPageSize;
+        Fee_SectorSize       = ConfigPtr->Sectors[0].Size;
+        Fee_InfoSpan         = Fee_Align(FEE_INFO_BYTES);
+        Fee_SectorHdrSpan    = Fee_InfoSpan + Fee_Align(FEE_ACTIVE_BYTES);
+        Fee_RecHdrSpan       = Fee_Align(FEE_REC_HDR_BYTES);
+        Fee_CommitSpan       = Fee_Align(FEE_COMMIT_BYTES);
+        Fee_CopyChunk        = FEE_WORK_BUFFER_SIZE - (FEE_WORK_BUFFER_SIZE % Fee_PageSize);
+        Fee_ImmediateReserve = 0u;
+        for (i = 0u; i < ConfigPtr->NumBlocks; i++) {
+            Fee_Index[i].State         = FEE_BLOCK_NONE;
+            Fee_Index[i].RecordAddress = 0u;
+            Fee_Index[i].DataCrc       = 0u;
+            if (ConfigPtr->Blocks[i].ImmediateData == TRUE) {
+                Fee_ImmediateReserve += Fee_RecordSpan(ConfigPtr->Blocks[i].BlockSize);
+            }
         }
-    }
 
-    Fee_ActiveSector = FEE_NO_SECTOR;
-    Fee_ActiveSeq    = 0u;
-    Fee_WriteOffset  = 0u;
-    Fee_NeedSwap     = FALSE;
-    Fee_InitFailed   = FALSE;
-    Fee_ReadRetries  = 0u;
-    Fee_Resync       = FALSE;
-    Fee_ScanSector   = 0u;
-    Fee_ScanOffset   = 0u;
-    Fee_SwapTarget   = 0u;
-    Fee_SwapBadBlock = FEE_NO_BLOCK;
-    Fee_FlsPending   = FALSE;
-    Fee_JobPending   = FALSE;
-    Fee_JobSwapped   = FALSE;
-    Fee_Job.Kind     = FEE_JOB_NONE;
-    Fee_JobResult    = MEMIF_JOB_OK;
-    Fee_StepState    = FEE_STEP_INIT_SECTOR;
-    Fee_Initialized  = TRUE;
+        Fee_ActiveSector = FEE_NO_SECTOR;
+        Fee_ActiveSeq    = 0u;
+        Fee_WriteOffset  = 0u;
+        Fee_NeedSwap     = FALSE;
+        Fee_InitFailed   = FALSE;
+        Fee_ReadRetries  = 0u;
+        Fee_Resync       = FALSE;
+        Fee_ScanSector   = 0u;
+        Fee_ScanOffset   = 0u;
+        Fee_SwapTarget   = 0u;
+        Fee_SwapBadBlock = FEE_NO_BLOCK;
+        Fee_FlsPending   = FALSE;
+        Fee_JobPending   = FALSE;
+        Fee_JobSwapped   = FALSE;
+        Fee_Job.Kind     = FEE_JOB_NONE;
+        Fee_JobResult    = MEMIF_JOB_OK;
+        Fee_StepState    = FEE_STEP_INIT_SECTOR;
+        Fee_Initialized  = TRUE;
+    }
 }
 
 void Fee_SetMode(MemIf_ModeType Mode)
 {
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_SET_MODE, FEE_E_UNINIT);
-        return;
-    }
-    if ((Fee_JobPending == TRUE) || (Fee_FlsPending == TRUE) || (Fls_GetStatus() != MEMIF_IDLE)) {
+    } else if ((Fee_JobPending == TRUE) || (Fee_FlsPending == TRUE) || (Fls_GetStatus() != MEMIF_IDLE)) {
         FEE_RUNTIME_ERROR(FEE_SID_SET_MODE, FEE_E_BUSY);
-        return;
+    } else {
+        Fls_SetMode(Mode);
     }
-    Fls_SetMode(Mode);
 }
 
 /* Takes over a job if no other job of the upper layer is pending. */
@@ -1057,85 +1062,101 @@ static Std_ReturnType Fee_AcceptJob(uint8 ServiceId, Fee_JobKindType Kind, uint1
 
 Std_ReturnType Fee_Read(uint16 BlockNumber, uint16 BlockOffset, uint8* DataBufferPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
     uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_READ, FEE_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        index = Fee_FindBlock(BlockNumber);
+        if (index == FEE_NO_BLOCK) {
+            FEE_DET_REPORT(FEE_SID_READ, FEE_E_INVALID_BLOCK_NO);
+            retVal = E_NOT_OK;
+        } else if (BlockOffset >= Fee_ConfigPtr->Blocks[index].BlockSize) {
+            FEE_DET_REPORT(FEE_SID_READ, FEE_E_INVALID_BLOCK_OFS);
+            retVal = E_NOT_OK;
+        } else if ((Length == 0u) || (Length > (uint16)(Fee_ConfigPtr->Blocks[index].BlockSize - BlockOffset))) {
+            FEE_DET_REPORT(FEE_SID_READ, FEE_E_INVALID_BLOCK_LEN);
+            retVal = E_NOT_OK;
+        } else if (DataBufferPtr == NULL_PTR) {
+            FEE_DET_REPORT(FEE_SID_READ, FEE_E_PARAM_POINTER);
+            retVal = E_NOT_OK;
+        } else {
+            retVal = Fee_AcceptJob(FEE_SID_READ, FEE_JOB_READ, index, BlockOffset, Length, DataBufferPtr, NULL_PTR);
+        }
     }
-    index = Fee_FindBlock(BlockNumber);
-    if (index == FEE_NO_BLOCK) {
-        FEE_DET_REPORT(FEE_SID_READ, FEE_E_INVALID_BLOCK_NO);
-        return E_NOT_OK;
-    }
-    if (BlockOffset >= Fee_ConfigPtr->Blocks[index].BlockSize) {
-        FEE_DET_REPORT(FEE_SID_READ, FEE_E_INVALID_BLOCK_OFS);
-        return E_NOT_OK;
-    }
-    if ((Length == 0u) || (Length > (uint16)(Fee_ConfigPtr->Blocks[index].BlockSize - BlockOffset))) {
-        FEE_DET_REPORT(FEE_SID_READ, FEE_E_INVALID_BLOCK_LEN);
-        return E_NOT_OK;
-    }
-    if (DataBufferPtr == NULL_PTR) {
-        FEE_DET_REPORT(FEE_SID_READ, FEE_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    return Fee_AcceptJob(FEE_SID_READ, FEE_JOB_READ, index, BlockOffset, Length, DataBufferPtr, NULL_PTR);
+
+    return retVal;
 }
 
 Std_ReturnType Fee_Write(uint16 BlockNumber, const uint8* DataBufferPtr)
 {
+    Std_ReturnType retVal;
     uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_WRITE, FEE_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        index = Fee_FindBlock(BlockNumber);
+        if (index == FEE_NO_BLOCK) {
+            FEE_DET_REPORT(FEE_SID_WRITE, FEE_E_INVALID_BLOCK_NO);
+            retVal = E_NOT_OK;
+        } else if (DataBufferPtr == NULL_PTR) {
+            FEE_DET_REPORT(FEE_SID_WRITE, FEE_E_PARAM_POINTER);
+            retVal = E_NOT_OK;
+        } else {
+            retVal = Fee_AcceptJob(FEE_SID_WRITE, FEE_JOB_WRITE, index, 0u, Fee_ConfigPtr->Blocks[index].BlockSize,
+                                 NULL_PTR, DataBufferPtr);
+        }
     }
-    index = Fee_FindBlock(BlockNumber);
-    if (index == FEE_NO_BLOCK) {
-        FEE_DET_REPORT(FEE_SID_WRITE, FEE_E_INVALID_BLOCK_NO);
-        return E_NOT_OK;
-    }
-    if (DataBufferPtr == NULL_PTR) {
-        FEE_DET_REPORT(FEE_SID_WRITE, FEE_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    return Fee_AcceptJob(FEE_SID_WRITE, FEE_JOB_WRITE, index, 0u, Fee_ConfigPtr->Blocks[index].BlockSize,
-                         NULL_PTR, DataBufferPtr);
+
+    return retVal;
 }
 
 Std_ReturnType Fee_InvalidateBlock(uint16 BlockNumber)
 {
+    Std_ReturnType retVal;
     uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_INVALIDATE_BLOCK, FEE_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        index = Fee_FindBlock(BlockNumber);
+        if (index == FEE_NO_BLOCK) {
+            FEE_DET_REPORT(FEE_SID_INVALIDATE_BLOCK, FEE_E_INVALID_BLOCK_NO);
+            retVal = E_NOT_OK;
+        } else {
+            retVal = Fee_AcceptJob(FEE_SID_INVALIDATE_BLOCK, FEE_JOB_INVALIDATE, index, 0u, 0u, NULL_PTR, NULL_PTR);
+        }
     }
-    index = Fee_FindBlock(BlockNumber);
-    if (index == FEE_NO_BLOCK) {
-        FEE_DET_REPORT(FEE_SID_INVALIDATE_BLOCK, FEE_E_INVALID_BLOCK_NO);
-        return E_NOT_OK;
-    }
-    return Fee_AcceptJob(FEE_SID_INVALIDATE_BLOCK, FEE_JOB_INVALIDATE, index, 0u, 0u, NULL_PTR, NULL_PTR);
+
+    return retVal;
 }
 
 Std_ReturnType Fee_EraseImmediateBlock(uint16 BlockNumber)
 {
+    Std_ReturnType retVal;
     uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_ERASE_IMMEDIATE_BLOCK, FEE_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        index = Fee_FindBlock(BlockNumber);
+        if ((index == FEE_NO_BLOCK) || (Fee_ConfigPtr->Blocks[index].ImmediateData == FALSE)) {
+            FEE_DET_REPORT(FEE_SID_ERASE_IMMEDIATE_BLOCK, FEE_E_INVALID_BLOCK_NO);
+            retVal = E_NOT_OK;
+        } else {
+            /* In a log structured store "erasing" a block means superseding it with an
+             * invalidation record; room for the next immediate write is always reserved. */
+            retVal = Fee_AcceptJob(FEE_SID_ERASE_IMMEDIATE_BLOCK, FEE_JOB_INVALIDATE, index, 0u, 0u, NULL_PTR, NULL_PTR);
+        }
     }
-    index = Fee_FindBlock(BlockNumber);
-    if ((index == FEE_NO_BLOCK) || (Fee_ConfigPtr->Blocks[index].ImmediateData == FALSE)) {
-        FEE_DET_REPORT(FEE_SID_ERASE_IMMEDIATE_BLOCK, FEE_E_INVALID_BLOCK_NO);
-        return E_NOT_OK;
-    }
-    /* In a log structured store "erasing" a block means superseding it with an
-     * invalidation record; room for the next immediate write is always reserved. */
-    return Fee_AcceptJob(FEE_SID_ERASE_IMMEDIATE_BLOCK, FEE_JOB_INVALIDATE, index, 0u, 0u, NULL_PTR, NULL_PTR);
+
+    return retVal;
 }
 
 void Fee_Cancel(void)
@@ -1145,56 +1166,62 @@ void Fee_Cancel(void)
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_CANCEL, FEE_E_UNINIT);
-        return;
-    }
-
-    SchM_Enter_Fee_FEE_EXCLUSIVE_AREA_0();
-    if (Fee_JobPending == TRUE) {
-        if (Fee_StepState >= FEE_STEP_READ_VERIFY) {
-            /* The job is being processed (otherwise it still waits for the start-up scan). */
-            if (Fee_Job.Kind != FEE_JOB_READ) {
-                if (Fee_ActiveSector != FEE_NO_SECTOR) {
-                    Fee_NeedSwap = TRUE;        /* a partly written record may be left behind */
-                }
-            }
-            cancelFlash    = Fee_FlsPending;
-            Fee_FlsPending = FALSE;
-            Fee_StepState  = FEE_STEP_IDLE;
-        }
-        Fee_Job.Kind   = FEE_JOB_NONE;
-        Fee_JobResult  = MEMIF_JOB_CANCELED;
-        Fee_JobPending = FALSE;
-        canceled       = TRUE;
-    }
-    SchM_Exit_Fee_FEE_EXCLUSIVE_AREA_0();
-
-    if (canceled == FALSE) {
-        FEE_RUNTIME_ERROR(FEE_SID_CANCEL, FEE_E_INVALID_CANCEL);
-    } else if (cancelFlash == TRUE) {
-        Fls_Cancel();
     } else {
-        /* no flash job was running */
+        SchM_Enter_Fee_FEE_EXCLUSIVE_AREA_0();
+        if (Fee_JobPending == TRUE) {
+            if (Fee_StepState >= FEE_STEP_READ_VERIFY) {
+                /* The job is being processed (otherwise it still waits for the start-up scan). */
+                if (Fee_Job.Kind != FEE_JOB_READ) {
+                    if (Fee_ActiveSector != FEE_NO_SECTOR) {
+                        Fee_NeedSwap = TRUE;        /* a partly written record may be left behind */
+                    }
+                }
+                cancelFlash    = Fee_FlsPending;
+                Fee_FlsPending = FALSE;
+                Fee_StepState  = FEE_STEP_IDLE;
+            }
+            Fee_Job.Kind   = FEE_JOB_NONE;
+            Fee_JobResult  = MEMIF_JOB_CANCELED;
+            Fee_JobPending = FALSE;
+            canceled       = TRUE;
+        }
+        SchM_Exit_Fee_FEE_EXCLUSIVE_AREA_0();
+
+        if (canceled == FALSE) {
+            FEE_RUNTIME_ERROR(FEE_SID_CANCEL, FEE_E_INVALID_CANCEL);
+        } else if (cancelFlash == TRUE) {
+            Fls_Cancel();
+        } else {
+            /* no flash job was running */
+        }
     }
 }
 
 MemIf_StatusType Fee_GetStatus(void)
 {
+    MemIf_StatusType retVal;
     if (Fee_Initialized == FALSE) {
-        return MEMIF_UNINIT;
+        retVal = MEMIF_UNINIT;
+    } else if (Fee_JobPending == TRUE) {
+        retVal = MEMIF_BUSY;
+    } else {
+        retVal = (Fee_StepState != FEE_STEP_IDLE) ? MEMIF_BUSY_INTERNAL : MEMIF_IDLE;
     }
-    if (Fee_JobPending == TRUE) {
-        return MEMIF_BUSY;
-    }
-    return (Fee_StepState != FEE_STEP_IDLE) ? MEMIF_BUSY_INTERNAL : MEMIF_IDLE;
+
+    return retVal;
 }
 
 MemIf_JobResultType Fee_GetJobResult(void)
 {
+    MemIf_JobResultType retVal;
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_GET_JOB_RESULT, FEE_E_UNINIT);
-        return MEMIF_JOB_FAILED;
+        retVal = MEMIF_JOB_FAILED;
+    } else {
+        retVal = Fee_JobResult;
     }
-    return Fee_JobResult;
+
+    return retVal;
 }
 
 void Fee_MainFunction(void)
@@ -1226,11 +1253,11 @@ void Fee_GetVersionInfo(Std_VersionInfoType* VersionInfoPtr)
 {
     if (VersionInfoPtr == NULL_PTR) {
         FEE_DET_REPORT(FEE_SID_GET_VERSION_INFO, FEE_E_PARAM_POINTER);
-        return;
+    } else {
+        VersionInfoPtr->vendorID         = FEE_VENDOR_ID;
+        VersionInfoPtr->moduleID         = FEE_MODULE_ID;
+        VersionInfoPtr->sw_major_version = FEE_SW_MAJOR_VERSION;
+        VersionInfoPtr->sw_minor_version = FEE_SW_MINOR_VERSION;
+        VersionInfoPtr->sw_patch_version = FEE_SW_PATCH_VERSION;
     }
-    VersionInfoPtr->vendorID         = FEE_VENDOR_ID;
-    VersionInfoPtr->moduleID         = FEE_MODULE_ID;
-    VersionInfoPtr->sw_major_version = FEE_SW_MAJOR_VERSION;
-    VersionInfoPtr->sw_minor_version = FEE_SW_MINOR_VERSION;
-    VersionInfoPtr->sw_patch_version = FEE_SW_PATCH_VERSION;
 }

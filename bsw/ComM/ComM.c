@@ -636,47 +636,44 @@ void ComM_Init(const ComM_ConfigType* ConfigPtr)
     ComM_InitStatus = COMM_UNINIT;
     if (ConfigPtr == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_INIT, COMM_E_PARAM_POINTER);
-        return;
-    }
-    if (ComM_ConfigIsValid(ConfigPtr) == FALSE) {
+    } else if (ComM_ConfigIsValid(ConfigPtr) == FALSE) {
         COMM_DET_REPORT(COMM_SID_INIT, COMM_E_INIT_FAILED);
-        return;
-    }
+    } else {
+        ComM_ConfigPtr              = ConfigPtr;
+        ComM_EcuGroupClassification = ConfigPtr->EcuGroupClassification;
+        ComM_InhibitCounter         = 0u;
 
-    ComM_ConfigPtr              = ConfigPtr;
-    ComM_EcuGroupClassification = ConfigPtr->EcuGroupClassification;
-    ComM_InhibitCounter         = 0u;
+        for (i = 0u; i < ConfigPtr->NumChannels; i++) {
+            ComM_ChannelRuntimeType* ch = &ComM_Channels[i];
 
-    for (i = 0u; i < ConfigPtr->NumChannels; i++) {
-        ComM_ChannelRuntimeType* ch = &ComM_Channels[i];
-
-        ch->State                = COMM_NO_COM_NO_PENDING_REQUEST;   /* SWS_ComM_00485 */
-        ch->IndicatedMode        = COMM_NO_COMMUNICATION;
-        ch->BusRequestMode       = COMM_NO_COMMUNICATION;
-        ch->BusRequestPending    = FALSE;
-        ch->CommunicationAllowed = FALSE;                            /* SWS_ComM_00884 */
-        ch->DcmActive            = FALSE;
-        ch->NmRequested          = FALSE;
-        ch->ForcedNoCom          = FALSE;
-        ch->LightTimerRunning    = FALSE;
-        ch->WakeReasons          = 0u;
-        ch->Inhibition           = 0u;
-        if (ConfigPtr->Channels[i].NoWakeup == TRUE) {
-            ch->Inhibition |= COMM_INHIBITION_WAKEUP;
+            ch->State                = COMM_NO_COM_NO_PENDING_REQUEST;   /* SWS_ComM_00485 */
+            ch->IndicatedMode        = COMM_NO_COMMUNICATION;
+            ch->BusRequestMode       = COMM_NO_COMMUNICATION;
+            ch->BusRequestPending    = FALSE;
+            ch->CommunicationAllowed = FALSE;                            /* SWS_ComM_00884 */
+            ch->DcmActive            = FALSE;
+            ch->NmRequested          = FALSE;
+            ch->ForcedNoCom          = FALSE;
+            ch->LightTimerRunning    = FALSE;
+            ch->WakeReasons          = 0u;
+            ch->Inhibition           = 0u;
+            if (ConfigPtr->Channels[i].NoWakeup == TRUE) {
+                ch->Inhibition |= COMM_INHIBITION_WAKEUP;
+            }
+            if (ConfigPtr->Channels[i].NoCom == TRUE) {
+                ch->Inhibition |= COMM_INHIBITION_LIMIT_TO_NO_COM;
+            }
+            ch->MinFullComTimer = 0u;
+            ch->LightTimer      = 0u;
+            ch->EventHead       = 0u;
+            ch->EventCount      = 0u;
         }
-        if (ConfigPtr->Channels[i].NoCom == TRUE) {
-            ch->Inhibition |= COMM_INHIBITION_LIMIT_TO_NO_COM;
+        for (i = 0u; i < ConfigPtr->NumUsers; i++) {
+            ComM_Users[i].Request      = COMM_NO_COMMUNICATION;
+            ComM_Users[i].NotifiedMode = COMM_NO_COMMUNICATION;
         }
-        ch->MinFullComTimer = 0u;
-        ch->LightTimer      = 0u;
-        ch->EventHead       = 0u;
-        ch->EventCount      = 0u;
+        ComM_InitStatus = COMM_INIT;
     }
-    for (i = 0u; i < ConfigPtr->NumUsers; i++) {
-        ComM_Users[i].Request      = COMM_NO_COMMUNICATION;
-        ComM_Users[i].NotifiedMode = COMM_NO_COMMUNICATION;
-    }
-    ComM_InitStatus = COMM_INIT;
 }
 
 void ComM_DeInit(void)
@@ -698,25 +695,29 @@ void ComM_DeInit(void)
 
 Std_ReturnType ComM_GetStatus(ComM_InitStatusType* Status)
 {
+    Std_ReturnType retVal;
     if (Status == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_STATUS, COMM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *Status = ComM_InitStatus;
+        retVal = E_OK;
     }
-    *Status = ComM_InitStatus;
-    return E_OK;
+
+    return retVal;
 }
 
 void ComM_GetVersionInfo(Std_VersionInfoType* Versioninfo)
 {
     if (Versioninfo == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_VERSION_INFO, COMM_E_PARAM_POINTER);
-        return;
+    } else {
+        Versioninfo->vendorID         = COMM_VENDOR_ID;
+        Versioninfo->moduleID         = COMM_MODULE_ID;
+        Versioninfo->sw_major_version = COMM_SW_MAJOR_VERSION;
+        Versioninfo->sw_minor_version = COMM_SW_MINOR_VERSION;
+        Versioninfo->sw_patch_version = COMM_SW_PATCH_VERSION;
     }
-    Versioninfo->vendorID         = COMM_VENDOR_ID;
-    Versioninfo->moduleID         = COMM_MODULE_ID;
-    Versioninfo->sw_major_version = COMM_SW_MAJOR_VERSION;
-    Versioninfo->sw_minor_version = COMM_SW_MINOR_VERSION;
-    Versioninfo->sw_patch_version = COMM_SW_PATCH_VERSION;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -737,56 +738,64 @@ static boolean ComM_UserInhibited(ComM_UserHandleType User)
 
 Std_ReturnType ComM_RequestComMode(ComM_UserHandleType User, ComM_ModeType ComMode)
 {
+    Std_ReturnType retVal;
     Std_ReturnType result = E_OK;
 
     if (ComM_CheckUser(User, COMM_SID_REQUEST_COM_MODE) == FALSE) {
-        return E_NOT_OK;
-    }
-    if ((ComMode != COMM_NO_COMMUNICATION) && (ComMode != COMM_FULL_COMMUNICATION)) {
+        retVal = E_NOT_OK;
+    } else if ((ComMode != COMM_NO_COMMUNICATION) && (ComMode != COMM_FULL_COMMUNICATION)) {
         COMM_DET_REPORT(COMM_SID_REQUEST_COM_MODE, COMM_E_WRONG_PARAMETERS);   /* SWS_ComM_00151 */
-        return E_NOT_OK;
-    }
-
-    /* The request is stored even while it is inhibited (SWS_ComM_00839, 00840). */
-    SchM_Enter_ComM_COMM_EXCLUSIVE_AREA_0();
-    ComM_Users[User].Request = ComMode;
-    SchM_Exit_ComM_COMM_EXCLUSIVE_AREA_0();
-
-    if ((ComMode == COMM_FULL_COMMUNICATION) && (ComM_UserInhibited(User) == TRUE)) {
+        retVal = E_NOT_OK;
+    } else {
+        /* The request is stored even while it is inhibited (SWS_ComM_00839, 00840). */
         SchM_Enter_ComM_COMM_EXCLUSIVE_AREA_0();
-        if (ComM_InhibitCounter < 0xFFFFu) {
-            ComM_InhibitCounter++;
-        }
+        ComM_Users[User].Request = ComMode;
         SchM_Exit_ComM_COMM_EXCLUSIVE_AREA_0();
-        result = COMM_E_MODE_LIMITATION;
+
+        if ((ComMode == COMM_FULL_COMMUNICATION) && (ComM_UserInhibited(User) == TRUE)) {
+            SchM_Enter_ComM_COMM_EXCLUSIVE_AREA_0();
+            if (ComM_InhibitCounter < 0xFFFFu) {
+                ComM_InhibitCounter++;
+            }
+            SchM_Exit_ComM_COMM_EXCLUSIVE_AREA_0();
+            result = COMM_E_MODE_LIMITATION;
+        }
+        retVal = result;
     }
-    return result;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_GetMaxComMode(ComM_UserHandleType User, ComM_ModeType* ComMode)
 {
+    Std_ReturnType retVal;
     if (ComM_CheckUser(User, COMM_SID_GET_MAX_COM_MODE) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (ComMode == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ComMode == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_MAX_COM_MODE, COMM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *ComMode = (ComM_UserInhibited(User) == TRUE) ? COMM_NO_COMMUNICATION : COMM_FULL_COMMUNICATION;
+        retVal = E_OK;
     }
-    *ComMode = (ComM_UserInhibited(User) == TRUE) ? COMM_NO_COMMUNICATION : COMM_FULL_COMMUNICATION;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_GetRequestedComMode(ComM_UserHandleType User, ComM_ModeType* ComMode)
 {
+    Std_ReturnType retVal;
     if (ComM_CheckUser(User, COMM_SID_GET_REQUESTED_COM_MODE) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (ComMode == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ComMode == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_REQUESTED_COM_MODE, COMM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *ComMode = ComM_Users[User].Request;
+        retVal = E_OK;
     }
-    *ComMode = ComM_Users[User].Request;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_GetCurrentComMode(ComM_UserHandleType User, ComM_ModeType* ComMode)
@@ -831,28 +840,34 @@ Std_ReturnType ComM_GetCurrentComMode(ComM_UserHandleType User, ComM_ModeType* C
 /* ------------------------------------------------------------------------- */
 Std_ReturnType ComM_GetState(NetworkHandleType Channel, ComM_StateType* State)
 {
+    Std_ReturnType retVal;
     if (ComM_CheckChannel(Channel, COMM_SID_GET_STATE) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (State == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (State == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_STATE, COMM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *State = ComM_Channels[Channel].State;
+        retVal = E_OK;
     }
-    *State = ComM_Channels[Channel].State;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_GetInhibitionStatus(NetworkHandleType Channel, ComM_InhibitionStatusType* Status)
 {
+    Std_ReturnType retVal;
     if (ComM_CheckChannel(Channel, COMM_SID_GET_INHIBITION_STATUS) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (Status == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (Status == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_INHIBITION_STATUS, COMM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *Status = ComM_Channels[Channel].Inhibition;
+        retVal = E_OK;
     }
-    *Status = ComM_Channels[Channel].Inhibition;
-    return E_OK;
+
+    return retVal;
 }
 
 static void ComM_SetInhibition(NetworkHandleType Channel, ComM_InhibitionStatusType Bit, boolean Status)
@@ -868,77 +883,97 @@ static void ComM_SetInhibition(NetworkHandleType Channel, ComM_InhibitionStatusT
 
 Std_ReturnType ComM_PreventWakeUp(NetworkHandleType Channel, boolean Status)
 {
+    Std_ReturnType retVal;
     if (ComM_CheckChannel(Channel, COMM_SID_PREVENT_WAKE_UP) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (ComM_ConfigPtr->WakeupInhibitionEnabled == FALSE) {
+        retVal = E_NOT_OK;
+    } else {
+        ComM_SetInhibition(Channel, COMM_INHIBITION_WAKEUP, Status);
+        retVal = E_OK;
     }
-    if (ComM_ConfigPtr->WakeupInhibitionEnabled == FALSE) {
-        return E_NOT_OK;
-    }
-    ComM_SetInhibition(Channel, COMM_INHIBITION_WAKEUP, Status);
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_LimitChannelToNoComMode(NetworkHandleType Channel, boolean Status)
 {
+    Std_ReturnType retVal;
     if (ComM_CheckChannel(Channel, COMM_SID_LIMIT_CHANNEL_TO_NO_COM_MODE) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (ComM_ConfigPtr->ModeLimitationEnabled == FALSE) {
+        retVal = E_NOT_OK;
+    } else {
+        ComM_SetInhibition(Channel, COMM_INHIBITION_LIMIT_TO_NO_COM, Status);     /* SWS_ComM_00842 */
+        retVal = E_OK;
     }
-    if (ComM_ConfigPtr->ModeLimitationEnabled == FALSE) {
-        return E_NOT_OK;
-    }
-    ComM_SetInhibition(Channel, COMM_INHIBITION_LIMIT_TO_NO_COM, Status);     /* SWS_ComM_00842 */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_LimitECUToNoComMode(boolean Status)
 {
+    Std_ReturnType retVal;
     uint8 i;
 
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_LIMIT_ECU_TO_NO_COM_MODE, COMM_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (ComM_ConfigPtr->ModeLimitationEnabled == FALSE) {
+        retVal = E_NOT_OK;
+    } else {
+        for (i = 0u; i < ComM_ConfigPtr->NumChannels; i++) {
+            ComM_SetInhibition(i, COMM_INHIBITION_LIMIT_TO_NO_COM, Status);
+        }
+        retVal = E_OK;
     }
-    if (ComM_ConfigPtr->ModeLimitationEnabled == FALSE) {
-        return E_NOT_OK;
-    }
-    for (i = 0u; i < ComM_ConfigPtr->NumChannels; i++) {
-        ComM_SetInhibition(i, COMM_INHIBITION_LIMIT_TO_NO_COM, Status);
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_ReadInhibitCounter(uint16* CounterValue)
 {
+    Std_ReturnType retVal;
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_READ_INHIBIT_COUNTER, COMM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (CounterValue == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (CounterValue == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_READ_INHIBIT_COUNTER, COMM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *CounterValue = ComM_InhibitCounter;
+        retVal = E_OK;
     }
-    *CounterValue = ComM_InhibitCounter;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_ResetInhibitCounter(void)
 {
+    Std_ReturnType retVal;
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_RESET_INHIBIT_COUNTER, COMM_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ComM_InhibitCounter = 0u;
+        retVal = E_OK;
     }
-    ComM_InhibitCounter = 0u;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType ComM_SetECUGroupClassification(ComM_InhibitionStatusType Status)
 {
+    Std_ReturnType retVal;
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_SET_ECU_GROUP_CLASSIFICATION, COMM_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ComM_EcuGroupClassification = Status;
+        retVal = E_OK;
     }
-    ComM_EcuGroupClassification = Status;
-    return E_OK;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -978,9 +1013,8 @@ void ComM_EcuM_WakeUpIndication(NetworkHandleType Channel)
     uint8 i;
 
     if (ComM_CheckChannel(Channel, COMM_SID_ECUM_WAKE_UP_INDICATION) == FALSE) {
-        return;
-    }
-    if (ComM_ConfigPtr->SynchronousWakeUp == TRUE) {
+        /* nothing to do */
+    } else if (ComM_ConfigPtr->SynchronousWakeUp == TRUE) {
         for (i = 0u; i < ComM_ConfigPtr->NumChannels; i++) {
             ComM_SetWakeReason(i, COMM_WAKE_ECUM);                 /* SWS_ComM_00694 */
         }
@@ -1040,13 +1074,12 @@ void ComM_Nm_BusSleepMode(NetworkHandleType Channel)
 void ComM_BusSM_ModeIndication(NetworkHandleType Channel, ComM_ModeType ComMode)
 {
     if (ComM_CheckChannel(Channel, COMM_SID_BUSSM_MODE_INDICATION) == FALSE) {
-        return;
-    }
-    if (ComMode > COMM_FULL_COMMUNICATION) {
+        /* nothing to do */
+    } else if (ComMode > COMM_FULL_COMMUNICATION) {
         COMM_DET_REPORT(COMM_SID_BUSSM_MODE_INDICATION, COMM_E_WRONG_PARAMETERS);
-        return;
+    } else {
+        ComM_HandleModeIndication(Channel, ComMode);
     }
-    ComM_HandleModeIndication(Channel, ComMode);
 }
 
 void ComM_BusSM_BusSleepMode(NetworkHandleType Channel)
@@ -1066,34 +1099,33 @@ void ComM_MainFunction(NetworkHandleType Channel)
     uint8 i;
 
     if (ComM_InitStatus != COMM_INIT) {
-        return;   /* main functions return silently before initialisation */
-    }
-    if (Channel >= ComM_ConfigPtr->NumChannels) {
+        /* main functions return silently before initialisation */
+    } else if (Channel >= ComM_ConfigPtr->NumChannels) {
         COMM_DET_REPORT(COMM_SID_MAIN_FUNCTION, COMM_E_WRONG_PARAMETERS);
-        return;
-    }
-    ch = &ComM_Channels[Channel];
+    } else {
+        ch = &ComM_Channels[Channel];
 
-    /* A request the bus state manager refused is repeated until it is accepted. */
-    if (ch->BusRequestPending == TRUE) {
-        ComM_RequestBusMode(Channel, ch->BusRequestMode);
-    }
-
-    if (ch->MinFullComTimer > 0u) {
-        ch->MinFullComTimer--;
-    }
-    if ((ch->LightTimerRunning == TRUE) && (ch->LightTimer > 0u)) {
-        ch->LightTimer--;
-    }
-
-    /* Indications of Nm and the bus state manager first, in order of arrival. */
-    for (i = 0u; i < COMM_EVENT_QUEUE_SIZE; i++) {
-        event = ComM_PopEvent(Channel);
-        if (event == COMM_EVENT_NONE) {
-            break;
+        /* A request the bus state manager refused is repeated until it is accepted. */
+        if (ch->BusRequestPending == TRUE) {
+            ComM_RequestBusMode(Channel, ch->BusRequestMode);
         }
-        ComM_Settle(Channel, event);
+
+        if (ch->MinFullComTimer > 0u) {
+            ch->MinFullComTimer--;
+        }
+        if ((ch->LightTimerRunning == TRUE) && (ch->LightTimer > 0u)) {
+            ch->LightTimer--;
+        }
+
+        /* Indications of Nm and the bus state manager first, in order of arrival. */
+        for (i = 0u; i < COMM_EVENT_QUEUE_SIZE; i++) {
+            event = ComM_PopEvent(Channel);
+            if (event == COMM_EVENT_NONE) {
+                break;
+            }
+            ComM_Settle(Channel, event);
+        }
+        /* Then requests, releases, inhibitions and timers. */
+        ComM_Settle(Channel, COMM_EVENT_NONE);
     }
-    /* Then requests, releases, inhibitions and timers. */
-    ComM_Settle(Channel, COMM_EVENT_NONE);
 }

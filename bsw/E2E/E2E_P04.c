@@ -63,43 +63,54 @@ static uint32 E2E_P04_ComputeCrc(const uint8* Data, uint16 Length, uint16 Offset
 
 Std_ReturnType E2E_P04ProtectInit(E2E_P04ProtectStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0u;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0u;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P04Protect(const E2E_P04ConfigType* ConfigPtr, E2E_P04ProtectStateType* StatePtr,
                               uint8* DataPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
     uint16 offset;
 
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR) || (DataPtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if (E2E_P04_LengthValid(ConfigPtr, Length) == FALSE) {
-        return E2E_E_INPUTERR_WRONG;
-    }
-    offset = (uint16)(ConfigPtr->Offset / 8u);
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (E2E_P04_LengthValid(ConfigPtr, Length) == FALSE) {
+        retVal = E2E_E_INPUTERR_WRONG;
+    } else {
+        offset = (uint16)(ConfigPtr->Offset / 8u);
 
-    E2E_P04_Write16(&DataPtr[offset + E2E_P04_LENGTH_POS], Length);
-    E2E_P04_Write16(&DataPtr[offset + E2E_P04_COUNTER_POS], StatePtr->Counter);
-    E2E_P04_Write32(&DataPtr[offset + E2E_P04_DATAID_POS], ConfigPtr->DataID);
-    E2E_P04_Write32(&DataPtr[offset + E2E_P04_CRC_POS], E2E_P04_ComputeCrc(DataPtr, Length, offset));
+        E2E_P04_Write16(&DataPtr[offset + E2E_P04_LENGTH_POS], Length);
+        E2E_P04_Write16(&DataPtr[offset + E2E_P04_COUNTER_POS], StatePtr->Counter);
+        E2E_P04_Write32(&DataPtr[offset + E2E_P04_DATAID_POS], ConfigPtr->DataID);
+        E2E_P04_Write32(&DataPtr[offset + E2E_P04_CRC_POS], E2E_P04_ComputeCrc(DataPtr, Length, offset));
 
-    StatePtr->Counter++;    /* wraps from 0xFFFF to 0 */
-    return E2E_E_OK;
+        StatePtr->Counter++;    /* wraps from 0xFFFF to 0 */
+        retVal = E2E_E_OK;
+    }
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P04CheckInit(E2E_P04CheckStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0xFFFFu;
+        StatePtr->Status  = E2E_P04STATUS_ERROR;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0xFFFFu;
-    StatePtr->Status  = E2E_P04STATUS_ERROR;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P04Check(const E2E_P04ConfigType* ConfigPtr, E2E_P04CheckStateType* StatePtr,

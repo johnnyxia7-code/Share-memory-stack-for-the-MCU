@@ -87,47 +87,56 @@ static void ShmChannel_DecodeHeader(const uint8* header, uint16* id, uint16* len
 
 ShmChannel_ResultType ShmChannel_Format(void* region, uint32 regionSize)
 {
+    ShmChannel_ResultType retVal;
     uint32 ringSize = ShmChannel_RingSize(regionSize);
     uint8  i;
 
     if ((region == NULL_PTR) || (regionSize < SHMCHANNEL_MIN_REGION_SIZE)) {
-        return SHMCHANNEL_E_PARAM;
-    }
-    for (i = 0u; i < 2u; i++) {
-        ShmChannel_RingHeaderType* ring = (ShmChannel_RingHeaderType*)(void*)&((uint8*)region)[i * ringSize];
+        retVal = SHMCHANNEL_E_PARAM;
+    } else {
+        for (i = 0u; i < 2u; i++) {
+            ShmChannel_RingHeaderType* ring = (ShmChannel_RingHeaderType*)(void*)&((uint8*)region)[i * ringSize];
 
-        (void)memset(ring, 0, sizeof(*ring));
-        ring->capacity = ringSize - (uint32)sizeof(ShmChannel_RingHeaderType);
-        ring->version  = SHMCHANNEL_LAYOUT_VERSION;
-        SHM_STORE(&ring->head, 0u);
-        SHM_STORE(&ring->tail, 0u);
-        ring->magic = SHMCHANNEL_MAGIC;             /* written last: marks the ring as usable */
+            (void)memset(ring, 0, sizeof(*ring));
+            ring->capacity = ringSize - (uint32)sizeof(ShmChannel_RingHeaderType);
+            ring->version  = SHMCHANNEL_LAYOUT_VERSION;
+            SHM_STORE(&ring->head, 0u);
+            SHM_STORE(&ring->tail, 0u);
+            ring->magic = SHMCHANNEL_MAGIC;             /* written last: marks the ring as usable */
+        }
+        retVal = SHMCHANNEL_OK;
     }
-    return SHMCHANNEL_OK;
+
+    return retVal;
 }
 
 ShmChannel_ResultType ShmChannel_Attach(ShmChannel_Type* channel, void* region, uint32 regionSize, uint8 side)
 {
+    ShmChannel_ResultType retVal;
     uint32                     ringSize = ShmChannel_RingSize(regionSize);
     uint32                     capacity = ringSize - (uint32)sizeof(ShmChannel_RingHeaderType);
     ShmChannel_RingHeaderType* ring0;
     ShmChannel_RingHeaderType* ring1;
 
     if ((channel == NULL_PTR) || (region == NULL_PTR) || (regionSize < SHMCHANNEL_MIN_REGION_SIZE) || (side > 1u)) {
-        return SHMCHANNEL_E_PARAM;
+        retVal = SHMCHANNEL_E_PARAM;
+    } else {
+        ring0 = (ShmChannel_RingHeaderType*)region;
+        ring1 = (ShmChannel_RingHeaderType*)(void*)&((uint8*)region)[ringSize];
+        if ((ShmChannel_HeaderValid(ring0, capacity) == FALSE) || (ShmChannel_HeaderValid(ring1, capacity) == FALSE)) {
+            retVal = SHMCHANNEL_E_LAYOUT;
+        } else {
+            channel->tx     = (side == 0u) ? ring0 : ring1;
+            channel->rx     = (side == 0u) ? ring1 : ring0;
+            channel->txData = &((uint8*)channel->tx)[sizeof(ShmChannel_RingHeaderType)];
+            channel->rxData = &((uint8*)channel->rx)[sizeof(ShmChannel_RingHeaderType)];
+            /* Kept in private memory: the copy in the ring header can be overwritten by the peer. */
+            channel->capacity = capacity;
+            retVal = SHMCHANNEL_OK;
+        }
     }
-    ring0 = (ShmChannel_RingHeaderType*)region;
-    ring1 = (ShmChannel_RingHeaderType*)(void*)&((uint8*)region)[ringSize];
-    if ((ShmChannel_HeaderValid(ring0, capacity) == FALSE) || (ShmChannel_HeaderValid(ring1, capacity) == FALSE)) {
-        return SHMCHANNEL_E_LAYOUT;
-    }
-    channel->tx     = (side == 0u) ? ring0 : ring1;
-    channel->rx     = (side == 0u) ? ring1 : ring0;
-    channel->txData = &((uint8*)channel->tx)[sizeof(ShmChannel_RingHeaderType)];
-    channel->rxData = &((uint8*)channel->rx)[sizeof(ShmChannel_RingHeaderType)];
-    /* Kept in private memory: the copy in the ring header can be overwritten by the peer. */
-    channel->capacity = capacity;
-    return SHMCHANNEL_OK;
+
+    return retVal;
 }
 
 /* Free bytes of a ring; one slot of 4 bytes stays unused to tell full from empty. */
@@ -140,26 +149,32 @@ static uint32 ShmChannel_Free(uint32 capacity, uint32 head, uint32 tail)
 
 uint32 ShmChannel_TxFree(const ShmChannel_Type* channel)
 {
+    uint32 retVal;
     uint32 capacity;
     uint32 head;
     uint32 tail;
     uint32 space;
 
     if ((channel == NULL_PTR) || (channel->tx == NULL_PTR)) {
-        return 0u;
+        retVal = 0u;
+    } else {
+        capacity = channel->capacity;
+        head     = channel->tx->head;                       /* own index */
+        tail     = SHM_LOAD(&channel->tx->tail);
+        if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
+            retVal = 0u;                                      /* peer wrote nonsense: refuse to send */
+        } else {
+            space = ShmChannel_Free(capacity, head, tail);
+            retVal = (space > SHMCHANNEL_FRAME_HEADER_SIZE) ? (space - SHMCHANNEL_FRAME_HEADER_SIZE) : 0u;
+        }
     }
-    capacity = channel->capacity;
-    head     = channel->tx->head;                       /* own index */
-    tail     = SHM_LOAD(&channel->tx->tail);
-    if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
-        return 0u;                                      /* peer wrote nonsense: refuse to send */
-    }
-    space = ShmChannel_Free(capacity, head, tail);
-    return (space > SHMCHANNEL_FRAME_HEADER_SIZE) ? (space - SHMCHANNEL_FRAME_HEADER_SIZE) : 0u;
+
+    return retVal;
 }
 
 ShmChannel_ResultType ShmChannel_Send(ShmChannel_Type* channel, uint16 id, const uint8* data, uint16 length)
 {
+    ShmChannel_ResultType retVal;
     uint8  header[SHMCHANNEL_FRAME_HEADER_SIZE];
     uint32 capacity;
     uint32 head;
@@ -167,40 +182,49 @@ ShmChannel_ResultType ShmChannel_Send(ShmChannel_Type* channel, uint16 id, const
     uint32 frameSize = SHM_ALIGN4(SHMCHANNEL_FRAME_HEADER_SIZE + (uint32)length);
 
     if ((channel == NULL_PTR) || (channel->tx == NULL_PTR) || ((data == NULL_PTR) && (length > 0u))) {
-        return SHMCHANNEL_E_PARAM;
+        retVal = SHMCHANNEL_E_PARAM;
+    } else {
+        capacity = channel->capacity;
+        if (frameSize > (capacity - 4u)) {
+            retVal = SHMCHANNEL_E_TOO_LONG;
+        } else {
+            head = channel->tx->head;                           /* only this side writes it */
+            tail = SHM_LOAD(&channel->tx->tail);
+            if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
+                retVal = SHMCHANNEL_E_CORRUPT;
+            } else if (ShmChannel_Free(capacity, head, tail) < frameSize) {
+                retVal = SHMCHANNEL_E_FULL;
+            } else {
+                ShmChannel_EncodeHeader(header, id, length);
+                ShmChannel_Put(channel->txData, capacity, head, header, SHMCHANNEL_FRAME_HEADER_SIZE);
+                if (length > 0u) {
+                    ShmChannel_Put(channel->txData, capacity, (head + SHMCHANNEL_FRAME_HEADER_SIZE) % capacity, data, length);
+                }
+                SHM_STORE(&channel->tx->head, (head + frameSize) % capacity);       /* publish the frame */
+                retVal = SHMCHANNEL_OK;
+            }
+        }
     }
-    capacity = channel->capacity;
-    if (frameSize > (capacity - 4u)) {
-        return SHMCHANNEL_E_TOO_LONG;
-    }
-    head = channel->tx->head;                           /* only this side writes it */
-    tail = SHM_LOAD(&channel->tx->tail);
-    if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
-        return SHMCHANNEL_E_CORRUPT;
-    }
-    if (ShmChannel_Free(capacity, head, tail) < frameSize) {
-        return SHMCHANNEL_E_FULL;
-    }
-    ShmChannel_EncodeHeader(header, id, length);
-    ShmChannel_Put(channel->txData, capacity, head, header, SHMCHANNEL_FRAME_HEADER_SIZE);
-    if (length > 0u) {
-        ShmChannel_Put(channel->txData, capacity, (head + SHMCHANNEL_FRAME_HEADER_SIZE) % capacity, data, length);
-    }
-    SHM_STORE(&channel->tx->head, (head + frameSize) % capacity);       /* publish the frame */
-    return SHMCHANNEL_OK;
+
+    return retVal;
 }
 
 boolean ShmChannel_RxAvailable(const ShmChannel_Type* channel)
 {
+    boolean retVal;
     if ((channel == NULL_PTR) || (channel->rx == NULL_PTR)) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        retVal = (boolean)(SHM_LOAD(&channel->rx->head) != channel->rx->tail);
     }
-    return (boolean)(SHM_LOAD(&channel->rx->head) != channel->rx->tail);
+
+    return retVal;
 }
 
 ShmChannel_ResultType ShmChannel_Receive(ShmChannel_Type* channel, uint16* id, uint8* buffer, uint16 bufferSize,
                                          uint16* length)
 {
+    ShmChannel_ResultType retVal;
     uint8  header[SHMCHANNEL_FRAME_HEADER_SIZE];
     uint32 capacity;
     uint32 head;
@@ -212,39 +236,44 @@ ShmChannel_ResultType ShmChannel_Receive(ShmChannel_Type* channel, uint16* id, u
 
     if ((channel == NULL_PTR) || (channel->rx == NULL_PTR) || (id == NULL_PTR) || (length == NULL_PTR) ||
         ((buffer == NULL_PTR) && (bufferSize > 0u))) {
-        return SHMCHANNEL_E_PARAM;
+        retVal = SHMCHANNEL_E_PARAM;
+    } else {
+        capacity = channel->capacity;
+        tail     = channel->rx->tail;                       /* only this side writes it */
+        head     = SHM_LOAD(&channel->rx->head);
+        if (head == tail) {
+            retVal = SHMCHANNEL_E_EMPTY;
+        } else {
+            /* Everything read from the region is validated before it is used. */
+            if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
+                SHM_STORE(&channel->rx->tail, (head < capacity) ? (head & ~(uint32)3u) : 0u);
+                retVal = SHMCHANNEL_E_CORRUPT;
+            } else {
+                used = (head >= tail) ? (head - tail) : (capacity - tail + head);
+                ShmChannel_Get(channel->rxData, capacity, tail, header, SHMCHANNEL_FRAME_HEADER_SIZE);
+                ShmChannel_DecodeHeader(header, &frameId, &frameLength);
+                frameSize = SHM_ALIGN4(SHMCHANNEL_FRAME_HEADER_SIZE + (uint32)frameLength);
+                if (frameSize > used) {
+                    SHM_STORE(&channel->rx->tail, head);            /* resynchronise: drop everything pending */
+                    retVal = SHMCHANNEL_E_CORRUPT;
+                } else if (frameLength > bufferSize) {
+                    SHM_STORE(&channel->rx->tail, (tail + frameSize) % capacity);
+                    *id     = frameId;
+                    *length = frameLength;
+                    retVal = SHMCHANNEL_E_TOO_LONG;
+                } else {
+                    if (frameLength > 0u) {
+                        ShmChannel_Get(channel->rxData, capacity, (tail + SHMCHANNEL_FRAME_HEADER_SIZE) % capacity, buffer,
+                                       frameLength);
+                    }
+                    *id     = frameId;
+                    *length = frameLength;
+                    SHM_STORE(&channel->rx->tail, (tail + frameSize) % capacity);       /* release the space */
+                    retVal = SHMCHANNEL_OK;
+                }
+            }
+        }
     }
-    capacity = channel->capacity;
-    tail     = channel->rx->tail;                       /* only this side writes it */
-    head     = SHM_LOAD(&channel->rx->head);
-    if (head == tail) {
-        return SHMCHANNEL_E_EMPTY;
-    }
-    /* Everything read from the region is validated before it is used. */
-    if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
-        SHM_STORE(&channel->rx->tail, (head < capacity) ? (head & ~(uint32)3u) : 0u);
-        return SHMCHANNEL_E_CORRUPT;
-    }
-    used = (head >= tail) ? (head - tail) : (capacity - tail + head);
-    ShmChannel_Get(channel->rxData, capacity, tail, header, SHMCHANNEL_FRAME_HEADER_SIZE);
-    ShmChannel_DecodeHeader(header, &frameId, &frameLength);
-    frameSize = SHM_ALIGN4(SHMCHANNEL_FRAME_HEADER_SIZE + (uint32)frameLength);
-    if (frameSize > used) {
-        SHM_STORE(&channel->rx->tail, head);            /* resynchronise: drop everything pending */
-        return SHMCHANNEL_E_CORRUPT;
-    }
-    if (frameLength > bufferSize) {
-        SHM_STORE(&channel->rx->tail, (tail + frameSize) % capacity);
-        *id     = frameId;
-        *length = frameLength;
-        return SHMCHANNEL_E_TOO_LONG;
-    }
-    if (frameLength > 0u) {
-        ShmChannel_Get(channel->rxData, capacity, (tail + SHMCHANNEL_FRAME_HEADER_SIZE) % capacity, buffer,
-                       frameLength);
-    }
-    *id     = frameId;
-    *length = frameLength;
-    SHM_STORE(&channel->rx->tail, (tail + frameSize) % capacity);       /* release the space */
-    return SHMCHANNEL_OK;
+
+    return retVal;
 }

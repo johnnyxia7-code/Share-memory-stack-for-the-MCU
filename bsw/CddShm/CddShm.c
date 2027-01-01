@@ -101,22 +101,18 @@ void CddShm_Init(const CddShm_ConfigType* ConfigPtr)
         ((ConfigPtr->numTxPdus > 0u) && (ConfigPtr->txPdus == NULL_PTR)) ||
         ((ConfigPtr->numRxPdus > 0u) && ((ConfigPtr->rxPdus == NULL_PTR) || (ConfigPtr->rxBuffer == NULL_PTR)))) {
         CDDSHM_DET_REPORT(CDDSHM_SID_INIT, CDDSHM_E_INIT_FAILED);
-        return;
-    }
-    if ((ConfigPtr->formatOnInit == TRUE) &&
+    } else if ((ConfigPtr->formatOnInit == TRUE) &&
         (ShmChannel_Format(ConfigPtr->region, ConfigPtr->regionSize) != SHMCHANNEL_OK)) {
         CDDSHM_DET_REPORT(CDDSHM_SID_INIT, CDDSHM_E_INIT_FAILED);
-        return;
-    }
-    if (ShmChannel_Attach(&CddShm_Channel, ConfigPtr->region, ConfigPtr->regionSize, ConfigPtr->side) != SHMCHANNEL_OK) {
+    } else if (ShmChannel_Attach(&CddShm_Channel, ConfigPtr->region, ConfigPtr->regionSize, ConfigPtr->side) != SHMCHANNEL_OK) {
         CDDSHM_DET_REPORT(CDDSHM_SID_INIT, CDDSHM_E_INIT_FAILED);
-        return;
+    } else {
+        for (i = 0u; i < CDDSHM_ARRAY_SIZE(CDDSHM_MAX_TX_PDUS); i++) {
+            CddShm_TxPending[i] = FALSE;
+        }
+        CddShm_RxBusy    = FALSE;
+        CddShm_ConfigPtr = ConfigPtr;
     }
-    for (i = 0u; i < CDDSHM_ARRAY_SIZE(CDDSHM_MAX_TX_PDUS); i++) {
-        CddShm_TxPending[i] = FALSE;
-    }
-    CddShm_RxBusy    = FALSE;
-    CddShm_ConfigPtr = ConfigPtr;
 }
 
 void CddShm_DeInit(void)
@@ -128,52 +124,54 @@ void CddShm_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         CDDSHM_DET_REPORT(CDDSHM_SID_GET_VERSION_INFO, CDDSHM_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = CDDSHM_VENDOR_ID;
+        versioninfo->moduleID         = CDDSHM_MODULE_ID;
+        versioninfo->sw_major_version = CDDSHM_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = CDDSHM_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = CDDSHM_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = CDDSHM_VENDOR_ID;
-    versioninfo->moduleID         = CDDSHM_MODULE_ID;
-    versioninfo->sw_major_version = CDDSHM_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = CDDSHM_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = CDDSHM_SW_PATCH_VERSION;
 }
 
 Std_ReturnType CddShm_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
 {
+    Std_ReturnType retVal;
     const CddShm_ConfigType* cfg = CddShm_ConfigPtr;
     ShmChannel_ResultType    result;
 
     if (cfg == NULL_PTR) {
         CDDSHM_DET_REPORT(CDDSHM_SID_TRANSMIT, CDDSHM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (TxPduId >= cfg->numTxPdus) {
+        retVal = E_NOT_OK;
+    } else if (TxPduId >= cfg->numTxPdus) {
         CDDSHM_DET_REPORT(CDDSHM_SID_TRANSMIT, CDDSHM_E_PARAM);
-        return E_NOT_OK;
-    }
-    if ((PduInfoPtr == NULL_PTR) || ((PduInfoPtr->SduDataPtr == NULL_PTR) && (PduInfoPtr->SduLength > 0u))) {
+        retVal = E_NOT_OK;
+    } else if ((PduInfoPtr == NULL_PTR) || ((PduInfoPtr->SduDataPtr == NULL_PTR) && (PduInfoPtr->SduLength > 0u))) {
         CDDSHM_DET_REPORT(CDDSHM_SID_TRANSMIT, CDDSHM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        /* One producer per ring: serialise transmit requests of different tasks. */
+        SchM_Enter_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
+        result = ShmChannel_Send(&CddShm_Channel, cfg->txPdus[TxPduId].wireId, PduInfoPtr->SduDataPtr,
+                                 PduInfoPtr->SduLength);
+        if ((result == SHMCHANNEL_OK) && (cfg->txPdus[TxPduId].txConfirmation == TRUE)) {
+            CddShm_TxPending[TxPduId] = TRUE;
+        }
+        SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
+
+        if (result != SHMCHANNEL_OK) {
+            (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_TRANSMIT,
+                                         (result == SHMCHANNEL_E_CORRUPT) ? CDDSHM_E_CHANNEL_CORRUPT
+                                                                          : CDDSHM_E_CHANNEL_FULL);
+            retVal = E_NOT_OK;
+        } else {
+            if (cfg->notifyPeer != NULL_PTR) {
+                cfg->notifyPeer();
+            }
+            retVal = E_OK;
+        }
     }
 
-    /* One producer per ring: serialise transmit requests of different tasks. */
-    SchM_Enter_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
-    result = ShmChannel_Send(&CddShm_Channel, cfg->txPdus[TxPduId].wireId, PduInfoPtr->SduDataPtr,
-                             PduInfoPtr->SduLength);
-    if ((result == SHMCHANNEL_OK) && (cfg->txPdus[TxPduId].txConfirmation == TRUE)) {
-        CddShm_TxPending[TxPduId] = TRUE;
-    }
-    SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
-
-    if (result != SHMCHANNEL_OK) {
-        (void)Det_ReportRuntimeError(CDDSHM_MODULE_ID, CDDSHM_INSTANCE_ID, CDDSHM_SID_TRANSMIT,
-                                     (result == SHMCHANNEL_E_CORRUPT) ? CDDSHM_E_CHANNEL_CORRUPT
-                                                                      : CDDSHM_E_CHANNEL_FULL);
-        return E_NOT_OK;
-    }
-    if (cfg->notifyPeer != NULL_PTR) {
-        cfg->notifyPeer();
-    }
-    return E_OK;
+    return retVal;
 }
 
 void CddShm_MainFunction(void)
@@ -182,21 +180,22 @@ void CddShm_MainFunction(void)
     uint16                   i;
 
     if (cfg == NULL_PTR) {
-        return;
-    }
-    /* The frame is in the ring, i.e. handed over to the peer: confirm it. */
-    for (i = 0u; i < cfg->numTxPdus; i++) {
-        boolean pending;
+        /* nothing to do */
+    } else {
+        /* The frame is in the ring, i.e. handed over to the peer: confirm it. */
+        for (i = 0u; i < cfg->numTxPdus; i++) {
+            boolean pending;
 
-        SchM_Enter_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
-        pending             = CddShm_TxPending[i];
-        CddShm_TxPending[i] = FALSE;
-        SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
-        if (pending == TRUE) {
-            PduR_CddShmTxConfirmation(cfg->txPdus[i].confirmationPduId, E_OK);
+            SchM_Enter_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
+            pending             = CddShm_TxPending[i];
+            CddShm_TxPending[i] = FALSE;
+            SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
+            if (pending == TRUE) {
+                PduR_CddShmTxConfirmation(cfg->txPdus[i].confirmationPduId, E_OK);
+            }
         }
+        CddShm_ProcessRx((cfg->maxRxPerMainFunction > 0u) ? cfg->maxRxPerMainFunction : 0xFFu);
     }
-    CddShm_ProcessRx((cfg->maxRxPerMainFunction > 0u) ? cfg->maxRxPerMainFunction : 0xFFu);
 }
 
 void CddShm_RxNotification(void)

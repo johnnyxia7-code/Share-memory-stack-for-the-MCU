@@ -24,33 +24,42 @@ void MemIf_SetMode(MemIf_ModeType Mode)
 Std_ReturnType MemIf_Read(uint16 DeviceIndex, uint16 BlockNumber, uint16 BlockOffset,
                           uint8* DataBufferPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_READ, MEMIF_E_PARAM_DEVICE);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = MemIf_DeviceTable[DeviceIndex].Read(BlockNumber, BlockOffset, DataBufferPtr, Length);
     }
-    return MemIf_DeviceTable[DeviceIndex].Read(BlockNumber, BlockOffset, DataBufferPtr, Length);
+
+    return retVal;
 }
 
 Std_ReturnType MemIf_Write(uint16 DeviceIndex, uint16 BlockNumber, const uint8* DataBufferPtr)
 {
+    Std_ReturnType retVal;
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_WRITE, MEMIF_E_PARAM_DEVICE);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = MemIf_DeviceTable[DeviceIndex].Write(BlockNumber, DataBufferPtr);
     }
-    return MemIf_DeviceTable[DeviceIndex].Write(BlockNumber, DataBufferPtr);
+
+    return retVal;
 }
 
 void MemIf_Cancel(uint16 DeviceIndex)
 {
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_CANCEL, MEMIF_E_PARAM_DEVICE);
-        return;
+    } else {
+        MemIf_DeviceTable[DeviceIndex].Cancel();
     }
-    MemIf_DeviceTable[DeviceIndex].Cancel();
 }
 
 MemIf_StatusType MemIf_GetStatus(uint16 DeviceIndex)
 {
+    MemIf_StatusType retVal;
     MemIf_StatusType result = MEMIF_IDLE;
     uint16 device;
 
@@ -69,51 +78,65 @@ MemIf_StatusType MemIf_GetStatus(uint16 DeviceIndex)
                 /* keep the current combined status */
             }
         }
-        return result;
-    }
-    if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
+        retVal = result;
+    } else if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_GET_STATUS, MEMIF_E_PARAM_DEVICE);
-        return MEMIF_UNINIT;
+        retVal = MEMIF_UNINIT;
+    } else {
+        retVal = MemIf_DeviceTable[DeviceIndex].GetStatus();
     }
-    return MemIf_DeviceTable[DeviceIndex].GetStatus();
+
+    return retVal;
 }
 
 MemIf_JobResultType MemIf_GetJobResult(uint16 DeviceIndex)
 {
+    MemIf_JobResultType retVal;
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_GET_JOB_RESULT, MEMIF_E_PARAM_DEVICE);
-        return MEMIF_JOB_FAILED;
+        retVal = MEMIF_JOB_FAILED;
+    } else {
+        retVal = MemIf_DeviceTable[DeviceIndex].GetJobResult();
     }
-    return MemIf_DeviceTable[DeviceIndex].GetJobResult();
+
+    return retVal;
 }
 
 Std_ReturnType MemIf_InvalidateBlock(uint16 DeviceIndex, uint16 BlockNumber)
 {
+    Std_ReturnType retVal;
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_INVALIDATE_BLOCK, MEMIF_E_PARAM_DEVICE);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = MemIf_DeviceTable[DeviceIndex].InvalidateBlock(BlockNumber);
     }
-    return MemIf_DeviceTable[DeviceIndex].InvalidateBlock(BlockNumber);
+
+    return retVal;
 }
 
 Std_ReturnType MemIf_EraseImmediateBlock(uint16 DeviceIndex, uint16 BlockNumber)
 {
+    Std_ReturnType retVal;
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_ERASE_IMMEDIATE_BLOCK, MEMIF_E_PARAM_DEVICE);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = MemIf_DeviceTable[DeviceIndex].EraseImmediateBlock(BlockNumber);
     }
-    return MemIf_DeviceTable[DeviceIndex].EraseImmediateBlock(BlockNumber);
+
+    return retVal;
 }
 
 void MemIf_GetVersionInfo(Std_VersionInfoType* VersionInfoPtr)
 {
     if (VersionInfoPtr == NULL_PTR) {
         MEMIF_DET_REPORT(MEMIF_SID_GET_VERSION_INFO, MEMIF_E_PARAM_POINTER);
-        return;
+    } else {
+        VersionInfoPtr->vendorID         = MEMIF_VENDOR_ID;
+        VersionInfoPtr->moduleID         = MEMIF_MODULE_ID;
+        VersionInfoPtr->sw_major_version = MEMIF_SW_MAJOR_VERSION;
+        VersionInfoPtr->sw_minor_version = MEMIF_SW_MINOR_VERSION;
+        VersionInfoPtr->sw_patch_version = MEMIF_SW_PATCH_VERSION;
     }
-    VersionInfoPtr->vendorID         = MEMIF_VENDOR_ID;
-    VersionInfoPtr->moduleID         = MEMIF_MODULE_ID;
-    VersionInfoPtr->sw_major_version = MEMIF_SW_MAJOR_VERSION;
-    VersionInfoPtr->sw_minor_version = MEMIF_SW_MINOR_VERSION;
-    VersionInfoPtr->sw_patch_version = MEMIF_SW_PATCH_VERSION;
 }

@@ -21,97 +21,113 @@ void Mcu_Init(const Mcu_ConfigType* ConfigPtr)
 {
     if (ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_INIT, MCU_E_INIT_FAILED);
-        return;
+    } else {
+        Mcu_ConfigPtr   = ConfigPtr;
+        Mcu_ResetReason = Mcu_Hw_GetResetReason(&Mcu_ResetRaw);     /* latched once: reading may clear it */
     }
-    Mcu_ConfigPtr   = ConfigPtr;
-    Mcu_ResetReason = Mcu_Hw_GetResetReason(&Mcu_ResetRaw);     /* latched once: reading may clear it */
 }
 
 Std_ReturnType Mcu_InitClock(Mcu_ClockType ClockSetting)
 {
+    Std_ReturnType retVal;
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_INIT_CLOCK, MCU_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ClockSetting >= Mcu_ConfigPtr->numClockSettings) {
+        retVal = E_NOT_OK;
+    } else if (ClockSetting >= Mcu_ConfigPtr->numClockSettings) {
         MCU_DET_REPORT(MCU_SID_INIT_CLOCK, MCU_E_PARAM_CLOCK);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Mcu_Hw_InitClock(ClockSetting);
     }
-    return Mcu_Hw_InitClock(ClockSetting);
+
+    return retVal;
 }
 
 Std_ReturnType Mcu_DistributePllClock(void)
 {
+    Std_ReturnType retVal;
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_DISTRIBUTE_PLL_CLOCK, MCU_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (Mcu_Hw_PllLocked() == FALSE) {
+        retVal = E_NOT_OK;
+    } else if (Mcu_Hw_PllLocked() == FALSE) {
         MCU_DET_REPORT(MCU_SID_DISTRIBUTE_PLL_CLOCK, MCU_E_PLL_NOT_LOCKED);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        Mcu_Hw_DistributePllClock();
+        retVal = E_OK;
     }
-    Mcu_Hw_DistributePllClock();
-    return E_OK;
+
+    return retVal;
 }
 
 Mcu_PllStatusType Mcu_GetPllStatus(void)
 {
+    Mcu_PllStatusType retVal;
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_GET_PLL_STATUS, MCU_E_UNINIT);
-        return MCU_PLL_STATUS_UNDEFINED;
+        retVal = MCU_PLL_STATUS_UNDEFINED;
+    } else {
+        retVal = (Mcu_Hw_PllLocked() == TRUE) ? MCU_PLL_LOCKED : MCU_PLL_UNLOCKED;
     }
-    return (Mcu_Hw_PllLocked() == TRUE) ? MCU_PLL_LOCKED : MCU_PLL_UNLOCKED;
+
+    return retVal;
 }
 
 Mcu_ResetType Mcu_GetResetReason(void)
 {
+    Mcu_ResetType retVal;
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_GET_RESET_REASON, MCU_E_UNINIT);
-        return MCU_RESET_UNDEFINED;
+        retVal = MCU_RESET_UNDEFINED;
+    } else {
+        retVal = Mcu_ResetReason;
     }
-    return Mcu_ResetReason;
+
+    return retVal;
 }
 
 Mcu_RawResetType Mcu_GetResetRawValue(void)
 {
+    Mcu_RawResetType retVal;
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_GET_RESET_RAW_VALUE, MCU_E_UNINIT);
-        return 0u;
+        retVal = 0u;
+    } else {
+        retVal = Mcu_ResetRaw;
     }
-    return Mcu_ResetRaw;
+
+    return retVal;
 }
 
 void Mcu_PerformReset(void)
 {
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_PERFORM_RESET, MCU_E_UNINIT);
-        return;
+    } else {
+        Mcu_Hw_PerformReset();
     }
-    Mcu_Hw_PerformReset();
 }
 
 void Mcu_SetMode(Mcu_ModeType McuMode)
 {
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_SET_MODE, MCU_E_UNINIT);
-        return;
-    }
-    if (McuMode >= Mcu_ConfigPtr->numModes) {
+    } else if (McuMode >= Mcu_ConfigPtr->numModes) {
         MCU_DET_REPORT(MCU_SID_SET_MODE, MCU_E_PARAM_MODE);
-        return;
+    } else {
+        Mcu_Hw_SetMode(McuMode);
     }
-    Mcu_Hw_SetMode(McuMode);
 }
 
 void Mcu_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_GET_VERSION_INFO, MCU_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = MCU_VENDOR_ID;
+        versioninfo->moduleID         = MCU_MODULE_ID;
+        versioninfo->sw_major_version = MCU_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = MCU_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = MCU_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = MCU_VENDOR_ID;
-    versioninfo->moduleID         = MCU_MODULE_ID;
-    versioninfo->sw_major_version = MCU_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = MCU_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = MCU_SW_PATCH_VERSION;
 }

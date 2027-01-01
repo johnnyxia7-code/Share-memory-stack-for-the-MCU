@@ -136,18 +136,22 @@ static boolean CanSM_FindController(uint8 ControllerId, uint8* NetworkIndex, uin
 /* Checks initialisation and network handle; returns the index or CANSM_INVALID_INDEX. */
 static uint8 CanSM_CheckNetwork(NetworkHandleType network, uint8 ApiId)
 {
+    uint8 retVal;
     uint8 index;
 
     (void)ApiId;
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(ApiId, CANSM_E_UNINIT);
-        return CANSM_INVALID_INDEX;
+        retVal = CANSM_INVALID_INDEX;
+    } else {
+        index = CanSM_FindNetwork(network);
+        if (index == CANSM_INVALID_INDEX) {
+            CANSM_DET_REPORT(ApiId, CANSM_E_INVALID_NETWORK_HANDLE);
+        }
+        retVal = index;
     }
-    index = CanSM_FindNetwork(network);
-    if (index == CANSM_INVALID_INDEX) {
-        CANSM_DET_REPORT(ApiId, CANSM_E_INVALID_NETWORK_HANDLE);
-    }
-    return index;
+
+    return retVal;
 }
 
 static void CanSM_SetSubState(uint8 Index, CanSM_SubStateType SubState)
@@ -662,38 +666,36 @@ void CanSM_Init(const CanSM_ConfigType* ConfigPtr)
     CanSM_Initialized = FALSE;
     if (ConfigPtr == NULL_PTR) {
         CANSM_DET_REPORT(CANSM_SID_INIT, CANSM_E_PARAM_POINTER);
-        return;
-    }
-    if (CanSM_ConfigIsValid(ConfigPtr) == FALSE) {
+    } else if (CanSM_ConfigIsValid(ConfigPtr) == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_INIT, CANSM_E_INIT_FAILED);
-        return;
-    }
-    CanSM_ConfigPtr  = ConfigPtr;
-    CanSM_EcuPassive = FALSE;
+    } else {
+        CanSM_ConfigPtr  = ConfigPtr;
+        CanSM_EcuPassive = FALSE;
 
-    for (i = 0u; i < ConfigPtr->NumNetworks; i++) {
-        CanSM_NetworkRuntimeType* rt = &CanSM_Networks[i];
+        for (i = 0u; i < ConfigPtr->NumNetworks; i++) {
+            CanSM_NetworkRuntimeType* rt = &CanSM_Networks[i];
 
-        rt->CurrentMode           = COMM_NO_COMMUNICATION;
-        rt->RequestedMode         = COMM_NO_COMMUNICATION;
-        rt->RequestPresent        = FALSE;
-        rt->InitialTransitionDone = FALSE;
-        rt->Latched.BusOff        = FALSE;
-        rt->Latched.TxTimeout     = FALSE;
-        rt->Latched.WakeupStart   = FALSE;
-        rt->Latched.WakeupStop    = FALSE;
-        rt->ModeRequestTimer      = 0u;
-        rt->BorTimer              = 0u;
-        rt->TxEnsuredTimer        = 0u;
-        rt->BusOffCounter         = 0u;
-        for (c = 0u; c < CANSM_MAX_CONTROLLERS_PER_NETWORK; c++) {
-            rt->ControllerModes[c] = CAN_CS_UNINIT;   /* unknown: forces the stop and sleep requests */
+            rt->CurrentMode           = COMM_NO_COMMUNICATION;
+            rt->RequestedMode         = COMM_NO_COMMUNICATION;
+            rt->RequestPresent        = FALSE;
+            rt->InitialTransitionDone = FALSE;
+            rt->Latched.BusOff        = FALSE;
+            rt->Latched.TxTimeout     = FALSE;
+            rt->Latched.WakeupStart   = FALSE;
+            rt->Latched.WakeupStop    = FALSE;
+            rt->ModeRequestTimer      = 0u;
+            rt->BorTimer              = 0u;
+            rt->TxEnsuredTimer        = 0u;
+            rt->BusOffCounter         = 0u;
+            for (c = 0u; c < CANSM_MAX_CONTROLLERS_PER_NETWORK; c++) {
+                rt->ControllerModes[c] = CAN_CS_UNINIT;   /* unknown: forces the stop and sleep requests */
+            }
+            /* Trigger CanSM_Init: the controllers are brought to sleep by the main function (SWS_CanSM_00423). */
+            rt->State = CANSM_BSM_S_PRE_NOCOM;
+            CanSM_SetSubState(i, CANSM_SUB_CC_STOPPED);
         }
-        /* Trigger CanSM_Init: the controllers are brought to sleep by the main function (SWS_CanSM_00423). */
-        rt->State = CANSM_BSM_S_PRE_NOCOM;
-        CanSM_SetSubState(i, CANSM_SUB_CC_STOPPED);
+        CanSM_Initialized = TRUE;
     }
-    CanSM_Initialized = TRUE;
 }
 
 void CanSM_DeInit(void)
@@ -720,13 +722,13 @@ void CanSM_GetVersionInfo(Std_VersionInfoType* VersionInfo)
 {
     if (VersionInfo == NULL_PTR) {
         CANSM_DET_REPORT(CANSM_SID_GET_VERSION_INFO, CANSM_E_PARAM_POINTER);
-        return;
+    } else {
+        VersionInfo->vendorID         = CANSM_VENDOR_ID;
+        VersionInfo->moduleID         = CANSM_MODULE_ID;
+        VersionInfo->sw_major_version = CANSM_SW_MAJOR_VERSION;
+        VersionInfo->sw_minor_version = CANSM_SW_MINOR_VERSION;
+        VersionInfo->sw_patch_version = CANSM_SW_PATCH_VERSION;
     }
-    VersionInfo->vendorID         = CANSM_VENDOR_ID;
-    VersionInfo->moduleID         = CANSM_MODULE_ID;
-    VersionInfo->sw_major_version = CANSM_SW_MAJOR_VERSION;
-    VersionInfo->sw_minor_version = CANSM_SW_MINOR_VERSION;
-    VersionInfo->sw_patch_version = CANSM_SW_PATCH_VERSION;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -734,39 +736,46 @@ void CanSM_GetVersionInfo(Std_VersionInfoType* VersionInfo)
 /* ------------------------------------------------------------------------- */
 Std_ReturnType CanSM_RequestComMode(NetworkHandleType network, ComM_ModeType ComM_Mode)
 {
+    Std_ReturnType retVal;
     uint8 index = CanSM_CheckNetwork(network, CANSM_SID_REQUEST_COM_MODE);
     CanSM_NetworkRuntimeType* rt;
 
     if (index == CANSM_INVALID_INDEX) {
-        return E_NOT_OK;                                                     /* SWS_CanSM_00370, 00184 */
+        retVal = E_NOT_OK;                                                     /* SWS_CanSM_00370, 00184 */
+    } else if (ComM_Mode > COMM_FULL_COMMUNICATION) {
+        retVal = E_NOT_OK;
+    } else {
+        rt = &CanSM_Networks[index];
+        if (rt->InitialTransitionDone == FALSE) {
+            retVal = E_NOT_OK;                                                     /* SWS_CanSM_00555 */
+        } else {
+            SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
+            rt->RequestedMode  = ComM_Mode;                                          /* SWS_CanSM_00635 */
+            rt->RequestPresent = TRUE;
+            SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
+            retVal = E_OK;
+        }
     }
-    if (ComM_Mode > COMM_FULL_COMMUNICATION) {
-        return E_NOT_OK;
-    }
-    rt = &CanSM_Networks[index];
-    if (rt->InitialTransitionDone == FALSE) {
-        return E_NOT_OK;                                                     /* SWS_CanSM_00555 */
-    }
-    SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    rt->RequestedMode  = ComM_Mode;                                          /* SWS_CanSM_00635 */
-    rt->RequestPresent = TRUE;
-    SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanSM_GetCurrentComMode(NetworkHandleType network, ComM_ModeType* ComM_ModePtr)
 {
+    Std_ReturnType retVal;
     uint8 index = CanSM_CheckNetwork(network, CANSM_SID_GET_CURRENT_COM_MODE);
 
     if (index == CANSM_INVALID_INDEX) {
-        return E_NOT_OK;                                                     /* SWS_CanSM_00372, 00188 */
-    }
-    if (ComM_ModePtr == NULL_PTR) {
+        retVal = E_NOT_OK;                                                     /* SWS_CanSM_00372, 00188 */
+    } else if (ComM_ModePtr == NULL_PTR) {
         CANSM_DET_REPORT(CANSM_SID_GET_CURRENT_COM_MODE, CANSM_E_PARAM_POINTER);   /* SWS_CanSM_00360 */
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *ComM_ModePtr = CanSM_Networks[index].CurrentMode;                       /* SWS_CanSM_00186 */
+        retVal = E_OK;
     }
-    *ComM_ModePtr = CanSM_Networks[index].CurrentMode;                       /* SWS_CanSM_00186 */
-    return E_OK;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -774,52 +783,64 @@ Std_ReturnType CanSM_GetCurrentComMode(NetworkHandleType network, ComM_ModeType*
 /* ------------------------------------------------------------------------- */
 Std_ReturnType CanSM_StartWakeupSource(NetworkHandleType network)
 {
+    Std_ReturnType retVal;
     uint8 index = CanSM_CheckNetwork(network, CANSM_SID_START_WAKEUP_SOURCE);
 
     if (index == CANSM_INVALID_INDEX) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
+        CanSM_Networks[index].Latched.WakeupStart = TRUE;
+        CanSM_Networks[index].Latched.WakeupStop  = FALSE;
+        SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
+        retVal = E_OK;                                                             /* SWS_CanSM_00616 */
     }
-    SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    CanSM_Networks[index].Latched.WakeupStart = TRUE;
-    CanSM_Networks[index].Latched.WakeupStop  = FALSE;
-    SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    return E_OK;                                                             /* SWS_CanSM_00616 */
+
+    return retVal;
 }
 
 Std_ReturnType CanSM_StopWakeupSource(NetworkHandleType network)
 {
+    Std_ReturnType retVal;
     uint8 index = CanSM_CheckNetwork(network, CANSM_SID_STOP_WAKEUP_SOURCE);
 
     if (index == CANSM_INVALID_INDEX) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
+        CanSM_Networks[index].Latched.WakeupStop  = TRUE;
+        CanSM_Networks[index].Latched.WakeupStart = FALSE;
+        SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
+        retVal = E_OK;                                                             /* SWS_CanSM_00622 */
     }
-    SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    CanSM_Networks[index].Latched.WakeupStop  = TRUE;
-    CanSM_Networks[index].Latched.WakeupStart = FALSE;
-    SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    return E_OK;                                                             /* SWS_CanSM_00622 */
+
+    return retVal;
 }
 
 Std_ReturnType CanSM_SetEcuPassive(boolean CanSM_Passive)
 {
+    Std_ReturnType retVal;
     uint8 i;
 
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_SET_ECU_PASSIVE, CANSM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    CanSM_EcuPassive = (boolean)(CanSM_Passive != FALSE);                    /* SWS_CanSM_00646 */
+        retVal = E_NOT_OK;
+    } else {
+        CanSM_EcuPassive = (boolean)(CanSM_Passive != FALSE);                    /* SWS_CanSM_00646 */
 
-    /* Networks whose Tx path currently is switched on follow at once (SWS_CanSM_00649, 00650). */
-    for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
-        const CanSM_NetworkRuntimeType* rt = &CanSM_Networks[i];
+        /* Networks whose Tx path currently is switched on follow at once (SWS_CanSM_00649, 00650). */
+        for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
+            const CanSM_NetworkRuntimeType* rt = &CanSM_Networks[i];
 
-        if ((rt->State == CANSM_BSM_S_FULLCOM) &&
-            ((rt->SubState == CANSM_SUB_BUS_OFF_CHECK) || (rt->SubState == CANSM_SUB_NO_BUS_OFF))) {
-            CanSM_SetPduMode(i, CanSM_TxOnPduMode());
+            if ((rt->State == CANSM_BSM_S_FULLCOM) &&
+                ((rt->SubState == CANSM_SUB_BUS_OFF_CHECK) || (rt->SubState == CANSM_SUB_NO_BUS_OFF))) {
+                CanSM_SetPduMode(i, CanSM_TxOnPduMode());
+            }
         }
+        retVal = E_OK;
     }
-    return E_OK;
+
+    return retVal;
 }
 
 void CanSM_TxTimeoutException(NetworkHandleType Channel)
@@ -843,16 +864,14 @@ void CanSM_ControllerBusOff(uint8 ControllerId)
 
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_CONTROLLER_BUS_OFF, CANSM_E_UNINIT);      /* SWS_CanSM_00190 */
-        return;
-    }
-    if (CanSM_FindController(ControllerId, &network, &controller) == FALSE) {
+    } else if (CanSM_FindController(ControllerId, &network, &controller) == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_CONTROLLER_BUS_OFF, CANSM_E_PARAM_CONTROLLER);   /* SWS_CanSM_00189 */
-        return;
+    } else {
+        SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
+        CanSM_Networks[network].ControllerModes[controller] = CAN_CS_STOPPED;    /* SWS_CanSM_00638 */
+        CanSM_Networks[network].Latched.BusOff              = TRUE;              /* SWS_CanSM_00606 */
+        SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
     }
-    SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    CanSM_Networks[network].ControllerModes[controller] = CAN_CS_STOPPED;    /* SWS_CanSM_00638 */
-    CanSM_Networks[network].Latched.BusOff              = TRUE;              /* SWS_CanSM_00606 */
-    SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
 }
 
 void CanSM_ControllerModeIndication(uint8 ControllerId, Can_ControllerStateType ControllerMode)
@@ -862,15 +881,13 @@ void CanSM_ControllerModeIndication(uint8 ControllerId, Can_ControllerStateType 
 
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_CONTROLLER_MODE_INDICATION, CANSM_E_UNINIT);   /* SWS_CanSM_00398 */
-        return;
-    }
-    if (CanSM_FindController(ControllerId, &network, &controller) == FALSE) {
+    } else if (CanSM_FindController(ControllerId, &network, &controller) == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_CONTROLLER_MODE_INDICATION, CANSM_E_PARAM_CONTROLLER);   /* SWS_CanSM_00397 */
-        return;
+    } else {
+        SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
+        CanSM_Networks[network].ControllerModes[controller] = ControllerMode;    /* SWS_CanSM_00638 */
+        SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
     }
-    SchM_Enter_CanSM_CANSM_EXCLUSIVE_AREA_0();
-    CanSM_Networks[network].ControllerModes[controller] = ControllerMode;    /* SWS_CanSM_00638 */
-    SchM_Exit_CanSM_CANSM_EXCLUSIVE_AREA_0();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -881,9 +898,10 @@ void CanSM_MainFunction(void)
     uint8 i;
 
     if (CanSM_Initialized == FALSE) {
-        return;
-    }
-    for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
-        CanSM_MainFunctionNetwork(i);
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
+            CanSM_MainFunctionNetwork(i);
+        }
     }
 }

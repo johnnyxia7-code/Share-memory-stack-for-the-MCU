@@ -54,72 +54,89 @@ static const PduR_ModuleApiType* PduR_Api(uint8 module)
 /* Routing path whose source is PDU `id` of `module`; NULL_PTR if there is none. */
 static const PduR_RoutingPathType* PduR_SrcPath(uint8 module, PduIdType id, uint16* pathIdxPtr)
 {
+    const PduR_RoutingPathType* retVal;
     const PduR_ModuleCfgType* mod = &PduR_ConfigPtr->modules[module];
     uint16 pathIdx;
 
     if ((mod->srcPathTable == NULL_PTR) || (id >= mod->numSrcPdus)) {
-        return NULL_PTR;
+        retVal = NULL_PTR;
+    } else {
+        pathIdx = mod->srcPathTable[id];
+        if ((pathIdx == PDUR_NO_ROUTING_PATH) || (pathIdx >= PduR_ConfigPtr->numPaths)) {
+            retVal = NULL_PTR;
+        } else {
+            if (pathIdxPtr != NULL_PTR) {
+                *pathIdxPtr = pathIdx;
+            }
+            retVal = &PduR_ConfigPtr->paths[pathIdx];
+        }
     }
-    pathIdx = mod->srcPathTable[id];
-    if ((pathIdx == PDUR_NO_ROUTING_PATH) || (pathIdx >= PduR_ConfigPtr->numPaths)) {
-        return NULL_PTR;
-    }
-    if (pathIdxPtr != NULL_PTR) {
-        *pathIdxPtr = pathIdx;
-    }
-    return &PduR_ConfigPtr->paths[pathIdx];
+
+    return retVal;
 }
 
 /* Destination addressed by confirmation handle `id` of lower-layer `module`. */
 static const PduR_DestPduType* PduR_DestByRef(uint8 module, PduIdType id,
                                               const PduR_RoutingPathType** pathPtr, uint16* pathIdxPtr)
 {
+    const PduR_DestPduType* retVal;
     const PduR_ModuleCfgType*   mod = &PduR_ConfigPtr->modules[module];
     const PduR_DestRefType*     ref;
     const PduR_RoutingPathType* path;
 
     if ((mod->destRefTable == NULL_PTR) || (id >= mod->numDestPdus)) {
-        return NULL_PTR;
+        retVal = NULL_PTR;
+    } else {
+        ref = &mod->destRefTable[id];
+        if (ref->pathIdx >= PduR_ConfigPtr->numPaths) {
+            retVal = NULL_PTR;
+        } else {
+            path = &PduR_ConfigPtr->paths[ref->pathIdx];
+            if (ref->destIdx >= path->numDests) {
+                retVal = NULL_PTR;
+            } else {
+                *pathPtr = path;
+                if (pathIdxPtr != NULL_PTR) {
+                    *pathIdxPtr = ref->pathIdx;
+                }
+                retVal = &path->dests[ref->destIdx];
+            }
+        }
     }
-    ref = &mod->destRefTable[id];
-    if (ref->pathIdx >= PduR_ConfigPtr->numPaths) {
-        return NULL_PTR;
-    }
-    path = &PduR_ConfigPtr->paths[ref->pathIdx];
-    if (ref->destIdx >= path->numDests) {
-        return NULL_PTR;
-    }
-    *pathPtr = path;
-    if (pathIdxPtr != NULL_PTR) {
-        *pathIdxPtr = ref->pathIdx;
-    }
-    return &path->dests[ref->destIdx];
+
+    return retVal;
 }
 
 static boolean PduR_DestEnabled(const PduR_DestPduType* dest)
 {
+    boolean retVal;
     if (dest->routingPathGroup == PDUR_NO_ROUTING_PATH_GROUP) {
-        return TRUE;
+        retVal = TRUE;
+    } else if (dest->routingPathGroup >= PduR_ConfigPtr->numGroups) {
+        retVal = FALSE;
+    } else {
+        retVal = PduR_GroupEnabled[dest->routingPathGroup];
     }
-    if (dest->routingPathGroup >= PduR_ConfigPtr->numGroups) {
-        return FALSE;
-    }
-    return PduR_GroupEnabled[dest->routingPathGroup];
+
+    return retVal;
 }
 
 /* Common entry checks; reports to the Det and returns FALSE if the call must be ignored. */
 static boolean PduR_CheckCall(uint8 module, uint8 apiId)
 {
+    boolean retVal;
     if (PduR_State != PDUR_ONLINE) {
         PDUR_DET_REPORT(apiId, PDUR_E_UNINIT);
-        return FALSE;
-    }
-    if (PduR_Api(module) == NULL_PTR) {
+        retVal = FALSE;
+    } else if (PduR_Api(module) == NULL_PTR) {
         PDUR_DET_REPORT(apiId, PDUR_E_PDU_ID_INVALID);
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        (void)apiId;
+        retVal = TRUE;
     }
-    (void)apiId;
-    return TRUE;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -135,18 +152,22 @@ static void PduR_QueueFlush(PduR_QueueRamType* ram)
 /* Appends a copy of the PDU; the caller holds the exclusive area. */
 static boolean PduR_QueuePush(const PduR_QueueCfgType* cfg, PduR_QueueRamType* ram, const PduInfoType* info)
 {
+    boolean retVal;
     uint8 slot;
 
     if ((ram->count >= cfg->depth) || (info->SduLength > cfg->maxLength)) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        slot = (uint8)((ram->head + ram->count) % cfg->depth);
+        if (info->SduLength > 0u) {
+            (void)memcpy(&cfg->storage[(uint32)slot * cfg->maxLength], info->SduDataPtr, info->SduLength);
+        }
+        cfg->lengths[slot] = info->SduLength;
+        ram->count++;
+        retVal = TRUE;
     }
-    slot = (uint8)((ram->head + ram->count) % cfg->depth);
-    if (info->SduLength > 0u) {
-        (void)memcpy(&cfg->storage[(uint32)slot * cfg->maxLength], info->SduDataPtr, info->SduLength);
-    }
-    cfg->lengths[slot] = info->SduLength;
-    ram->count++;
-    return TRUE;
+
+    return retVal;
 }
 
 /* Describes the oldest entry without removing it. */
@@ -175,63 +196,61 @@ static void PduR_GatewayIf(const PduR_DestPduType* dest, const PduInfoType* info
     boolean                   lost    = FALSE;
 
     if ((api == NULL_PTR) || (api->Transmit == NULL_PTR)) {
-        return;
-    }
-    if ((dest->queueIdx == PDUR_NO_QUEUE) || (dest->queueIdx >= PduR_ConfigPtr->numQueues)) {
+        /* nothing to do */
+    } else if ((dest->queueIdx == PDUR_NO_QUEUE) || (dest->queueIdx >= PduR_ConfigPtr->numQueues)) {
         (void)api->Transmit(dest->destPduId, info);
-        return;
-    }
+    } else {
+        cfg = &PduR_ConfigPtr->queues[dest->queueIdx];
+        ram = &PduR_QueueRam[dest->queueIdx];
 
-    cfg = &PduR_ConfigPtr->queues[dest->queueIdx];
-    ram = &PduR_QueueRam[dest->queueIdx];
-
-    SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-    if (dest->dataProvision == PDUR_TRIGGERTRANSMIT) {
-        /* The lower layer fetches the data later: always buffer it. */
-        if (cfg->depth == 1u) {
-            PduR_QueueFlush(ram);                       /* last-is-best */
-        }
-        if (PduR_QueuePush(cfg, ram, info) == FALSE) {
-            PduR_QueueFlush(ram);
-            lost = TRUE;
-            (void)PduR_QueuePush(cfg, ram, info);
-        }
-        ram->valid = (boolean)(ram->count > 0u);
-        if (ram->busy == FALSE) {
+        SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+        if (dest->dataProvision == PDUR_TRIGGERTRANSMIT) {
+            /* The lower layer fetches the data later: always buffer it. */
+            if (cfg->depth == 1u) {
+                PduR_QueueFlush(ram);                       /* last-is-best */
+            }
+            if (PduR_QueuePush(cfg, ram, info) == FALSE) {
+                PduR_QueueFlush(ram);
+                lost = TRUE;
+                (void)PduR_QueuePush(cfg, ram, info);
+            }
+            ram->valid = (boolean)(ram->count > 0u);
+            if (ram->busy == FALSE) {
+                ram->busy = TRUE;
+                sendNow   = TRUE;
+            }
+        } else if (ram->busy == FALSE) {
             ram->busy = TRUE;
             sendNow   = TRUE;
-        }
-    } else if (ram->busy == FALSE) {
-        ram->busy = TRUE;
-        sendNow   = TRUE;
-    } else if (PduR_QueuePush(cfg, ram, info) == FALSE) {
-        /* FIFO overrun (SWS_PduR_00255): drop the backlog and handle the newest
-         * instance as with an empty FIFO, i.e. transmit it.  This is also what
-         * gets the path going again when a confirmation never arrived (bus-off,
-         * stopped controller): it does not stay blocked for good.            */
-        PduR_QueueFlush(ram);
-        lost    = TRUE;
-        sendNow = TRUE;
-    } else {
-        /* queued */
-    }
-    SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-
-    if (lost == TRUE) {
-        (void)Det_ReportRuntimeError(PDUR_MODULE_ID, 0u, PDUR_SID_RX_INDICATION, PDUR_E_PDU_INSTANCES_LOST);
-    }
-    if (sendNow == TRUE) {
-        if (api->Transmit(dest->destPduId, info) != E_OK) {
-            SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-            ram->busy = FALSE;
-            SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-        } else if (dest->txConfirmation == FALSE) {
-            /* Nobody will release the destination: treat it as immediately free. */
-            SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-            ram->busy = FALSE;
-            SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+        } else if (PduR_QueuePush(cfg, ram, info) == FALSE) {
+            /* FIFO overrun (SWS_PduR_00255): drop the backlog and handle the newest
+             * instance as with an empty FIFO, i.e. transmit it.  This is also what
+             * gets the path going again when a confirmation never arrived (bus-off,
+             * stopped controller): it does not stay blocked for good.            */
+            PduR_QueueFlush(ram);
+            lost    = TRUE;
+            sendNow = TRUE;
         } else {
-            /* wait for the confirmation */
+            /* queued */
+        }
+        SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+
+        if (lost == TRUE) {
+            (void)Det_ReportRuntimeError(PDUR_MODULE_ID, 0u, PDUR_SID_RX_INDICATION, PDUR_E_PDU_INSTANCES_LOST);
+        }
+        if (sendNow == TRUE) {
+            if (api->Transmit(dest->destPduId, info) != E_OK) {
+                SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+                ram->busy = FALSE;
+                SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+            } else if (dest->txConfirmation == FALSE) {
+                /* Nobody will release the destination: treat it as immediately free. */
+                SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+                ram->busy = FALSE;
+                SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+            } else {
+                /* wait for the confirmation */
+            }
         }
     }
 }
@@ -246,36 +265,37 @@ static void PduR_GatewayConfirmed(const PduR_DestPduType* dest)
     boolean                   more = TRUE;
 
     if ((dest->queueIdx == PDUR_NO_QUEUE) || (dest->queueIdx >= PduR_ConfigPtr->numQueues)) {
-        return;
-    }
-    cfg = &PduR_ConfigPtr->queues[dest->queueIdx];
-    ram = &PduR_QueueRam[dest->queueIdx];
+        /* nothing to do */
+    } else {
+        cfg = &PduR_ConfigPtr->queues[dest->queueIdx];
+        ram = &PduR_QueueRam[dest->queueIdx];
 
-    while (more == TRUE) {
-        more = FALSE;
-        SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-        if ((ram->count == 0u) || ((dest->dataProvision == PDUR_TRIGGERTRANSMIT) && (cfg->depth == 1u))) {
-            ram->busy = FALSE;
-            SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-        } else {
-            Std_ReturnType sent;
+        while (more == TRUE) {
+            more = FALSE;
+            SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+            if ((ram->count == 0u) || ((dest->dataProvision == PDUR_TRIGGERTRANSMIT) && (cfg->depth == 1u))) {
+                ram->busy = FALSE;
+                SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+            } else {
+                Std_ReturnType sent;
 
-            PduR_QueueFront(cfg, ram, &next);
-            if (dest->dataProvision == PDUR_DIRECT) {
-                PduR_QueuePop(cfg, ram);    /* the lower layer copies during Transmit */
-            }
-            /* The exclusive area is kept until the lower layer has taken its
-             * copy: a reception in between could otherwise reuse the entry.  */
-            sent = api->Transmit(dest->destPduId, &next);
-            if ((sent != E_OK) && (dest->dataProvision == PDUR_TRIGGERTRANSMIT)) {
-                PduR_QueuePop(cfg, ram);
-            }
-            SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-            if (sent != E_OK) {
-                /* The instance is lost; try the following one. */
-                (void)Det_ReportRuntimeError(PDUR_MODULE_ID, 0u, PDUR_SID_TX_CONFIRMATION,
-                                             PDUR_E_PDU_INSTANCES_LOST);
-                more = TRUE;
+                PduR_QueueFront(cfg, ram, &next);
+                if (dest->dataProvision == PDUR_DIRECT) {
+                    PduR_QueuePop(cfg, ram);    /* the lower layer copies during Transmit */
+                }
+                /* The exclusive area is kept until the lower layer has taken its
+                 * copy: a reception in between could otherwise reuse the entry.  */
+                sent = api->Transmit(dest->destPduId, &next);
+                if ((sent != E_OK) && (dest->dataProvision == PDUR_TRIGGERTRANSMIT)) {
+                    PduR_QueuePop(cfg, ram);
+                }
+                SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+                if (sent != E_OK) {
+                    /* The instance is lost; try the following one. */
+                    (void)Det_ReportRuntimeError(PDUR_MODULE_ID, 0u, PDUR_SID_TX_CONFIRMATION,
+                                                 PDUR_E_PDU_INSTANCES_LOST);
+                    more = TRUE;
+                }
             }
         }
     }
@@ -295,6 +315,7 @@ static boolean PduR_TxDestUsable(const PduR_DestPduType* dest)
 
 static Std_ReturnType PduR_RouteTransmit(uint8 srcModule, PduIdType id, const PduInfoType* info)
 {
+    Std_ReturnType retVal;
     const PduR_RoutingPathType* path;
     Std_ReturnType              result     = E_NOT_OK;
     uint16                      pathIdx    = 0u;
@@ -304,65 +325,67 @@ static Std_ReturnType PduR_RouteTransmit(uint8 srcModule, PduIdType id, const Pd
     uint8                       i;
 
     if (PduR_CheckCall(srcModule, PDUR_SID_TRANSMIT) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (info == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (info == NULL_PTR) {
         PDUR_DET_REPORT(PDUR_SID_TRANSMIT, PDUR_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    path = PduR_SrcPath(srcModule, id, &pathIdx);
-    if (path == NULL_PTR) {
-        PDUR_DET_REPORT(PDUR_SID_TRANSMIT, PDUR_E_PDU_ID_INVALID);
-        return E_NOT_OK;
-    }
-
-    multicast = (boolean)(path->numDests > 1u);
-    if (multicast == TRUE) {
-        /* Multicast: the confirmation is forwarded once, after the last one arrived
-         * (SWS_PduR_00589).  Count the expected confirmations up front because a
-         * lower layer may confirm from within its Transmit function.              */
-        for (i = 0u; i < path->numDests; i++) {
-            if (PduR_TxDestUsable(&path->dests[i]) && (path->dests[i].txConfirmation == TRUE)) {
-                expected++;
-            }
-        }
-        SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-        PduR_TxPending[pathIdx] = expected;
-        PduR_TxAnyOk[pathIdx]   = FALSE;
-        SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-    }
-
-    for (i = 0u; i < path->numDests; i++) {
-        const PduR_DestPduType* dest = &path->dests[i];
-
-        if (PduR_TxDestUsable(dest) == FALSE) {
-            continue;
-        }
-        if (PduR_Api(dest->destModule)->Transmit(dest->destPduId, info) == E_OK) {
-            result = E_OK;                              /* SWS_PduR_00218 */
-        } else if ((multicast == TRUE) && (dest->txConfirmation == TRUE)) {
-            /* This destination will never confirm. */
-            SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-            if (PduR_TxPending[pathIdx] > 0u) {
-                PduR_TxPending[pathIdx]--;
-            }
-            if ((PduR_TxPending[pathIdx] == 0u) && (PduR_TxAnyOk[pathIdx] == TRUE)) {
-                confirmNow = TRUE;                      /* the others confirmed already */
-            }
-            SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+        retVal = E_NOT_OK;
+    } else {
+        path = PduR_SrcPath(srcModule, id, &pathIdx);
+        if (path == NULL_PTR) {
+            PDUR_DET_REPORT(PDUR_SID_TRANSMIT, PDUR_E_PDU_ID_INVALID);
+            retVal = E_NOT_OK;
         } else {
-            /* single destination or no confirmation expected */
+            multicast = (boolean)(path->numDests > 1u);
+            if (multicast == TRUE) {
+                /* Multicast: the confirmation is forwarded once, after the last one arrived
+                 * (SWS_PduR_00589).  Count the expected confirmations up front because a
+                 * lower layer may confirm from within its Transmit function.              */
+                for (i = 0u; i < path->numDests; i++) {
+                    if (PduR_TxDestUsable(&path->dests[i]) && (path->dests[i].txConfirmation == TRUE)) {
+                        expected++;
+                    }
+                }
+                SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+                PduR_TxPending[pathIdx] = expected;
+                PduR_TxAnyOk[pathIdx]   = FALSE;
+                SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+            }
+
+            for (i = 0u; i < path->numDests; i++) {
+                const PduR_DestPduType* dest = &path->dests[i];
+
+                if (PduR_TxDestUsable(dest) == FALSE) {
+                    continue;
+                }
+                if (PduR_Api(dest->destModule)->Transmit(dest->destPduId, info) == E_OK) {
+                    result = E_OK;                              /* SWS_PduR_00218 */
+                } else if ((multicast == TRUE) && (dest->txConfirmation == TRUE)) {
+                    /* This destination will never confirm. */
+                    SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+                    if (PduR_TxPending[pathIdx] > 0u) {
+                        PduR_TxPending[pathIdx]--;
+                    }
+                    if ((PduR_TxPending[pathIdx] == 0u) && (PduR_TxAnyOk[pathIdx] == TRUE)) {
+                        confirmNow = TRUE;                      /* the others confirmed already */
+                    }
+                    SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+                } else {
+                    /* single destination or no confirmation expected */
+                }
+            }
+
+            if (confirmNow == TRUE) {
+                const PduR_ModuleApiType* src = PduR_Api(srcModule);
+
+                if (src->TxConfirmation != NULL_PTR) {
+                    src->TxConfirmation(path->srcConfPduId, E_OK);
+                }
+            }
+            retVal = result;
         }
     }
 
-    if (confirmNow == TRUE) {
-        const PduR_ModuleApiType* src = PduR_Api(srcModule);
-
-        if (src->TxConfirmation != NULL_PTR) {
-            src->TxConfirmation(path->srcConfPduId, E_OK);
-        }
-    }
-    return result;
+    return retVal;
 }
 
 static Std_ReturnType PduR_RouteCancelTransmit(uint8 srcModule, PduIdType id)
@@ -421,28 +444,27 @@ static void PduR_RouteRxIndication(uint8 srcModule, PduIdType id, const PduInfoT
     uint8                       i;
 
     if (PduR_CheckCall(srcModule, PDUR_SID_RX_INDICATION) == FALSE) {
-        return;
-    }
-    if (info == NULL_PTR) {
+        /* nothing to do */
+    } else if (info == NULL_PTR) {
         PDUR_DET_REPORT(PDUR_SID_RX_INDICATION, PDUR_E_PARAM_POINTER);
-        return;
-    }
-    path = PduR_SrcPath(srcModule, id, NULL_PTR);
-    if (path == NULL_PTR) {
-        PDUR_DET_REPORT(PDUR_SID_RX_INDICATION, PDUR_E_PDU_ID_INVALID);
-        return;
-    }
-    for (i = 0u; i < path->numDests; i++) {
-        const PduR_DestPduType*   dest = &path->dests[i];
-        const PduR_ModuleApiType* api  = PduR_Api(dest->destModule);
-
-        if ((api == NULL_PTR) || (PduR_DestEnabled(dest) == FALSE)) {
-            continue;
-        }
-        if (api->RxIndication != NULL_PTR) {
-            api->RxIndication(dest->destPduId, info);       /* reception by an upper layer */
+    } else {
+        path = PduR_SrcPath(srcModule, id, NULL_PTR);
+        if (path == NULL_PTR) {
+            PDUR_DET_REPORT(PDUR_SID_RX_INDICATION, PDUR_E_PDU_ID_INVALID);
         } else {
-            PduR_GatewayIf(dest, info);                     /* gateway to another bus      */
+            for (i = 0u; i < path->numDests; i++) {
+                const PduR_DestPduType*   dest = &path->dests[i];
+                const PduR_ModuleApiType* api  = PduR_Api(dest->destModule);
+
+                if ((api == NULL_PTR) || (PduR_DestEnabled(dest) == FALSE)) {
+                    continue;
+                }
+                if (api->RxIndication != NULL_PTR) {
+                    api->RxIndication(dest->destPduId, info);       /* reception by an upper layer */
+                } else {
+                    PduR_GatewayIf(dest, info);                     /* gateway to another bus      */
+                }
+            }
         }
     }
 }
@@ -457,38 +479,40 @@ static void PduR_RouteTxConfirmation(uint8 loModule, PduIdType id, Std_ReturnTyp
     boolean                     forward  = TRUE;
 
     if (PduR_CheckCall(loModule, PDUR_SID_TX_CONFIRMATION) == FALSE) {
-        return;
-    }
-    dest = PduR_DestByRef(loModule, id, &path, &pathIdx);
-    if (dest == NULL_PTR) {
-        PDUR_DET_REPORT(PDUR_SID_TX_CONFIRMATION, PDUR_E_PDU_ID_INVALID);
-        return;
-    }
-    src = PduR_Api(path->srcModule);
-    if ((src == NULL_PTR) || (src->TxConfirmation == NULL_PTR)) {
-        PduR_GatewayConfirmed(dest);                        /* source is a lower layer */
-        return;
-    }
-    if (path->numDests > 1u) {
-        /* SWS_PduR_00589: confirm once, E_OK if at least one destination succeeded. */
-        SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-        if (result == E_OK) {
-            PduR_TxAnyOk[pathIdx] = TRUE;
+        /* nothing to do */
+    } else {
+        dest = PduR_DestByRef(loModule, id, &path, &pathIdx);
+        if (dest == NULL_PTR) {
+            PDUR_DET_REPORT(PDUR_SID_TX_CONFIRMATION, PDUR_E_PDU_ID_INVALID);
+        } else {
+            src = PduR_Api(path->srcModule);
+            if ((src == NULL_PTR) || (src->TxConfirmation == NULL_PTR)) {
+                PduR_GatewayConfirmed(dest);                        /* source is a lower layer */
+            } else {
+                if (path->numDests > 1u) {
+                    /* SWS_PduR_00589: confirm once, E_OK if at least one destination succeeded. */
+                    SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+                    if (result == E_OK) {
+                        PduR_TxAnyOk[pathIdx] = TRUE;
+                    }
+                    if (PduR_TxPending[pathIdx] > 0u) {
+                        PduR_TxPending[pathIdx]--;
+                    }
+                    forward  = (boolean)(PduR_TxPending[pathIdx] == 0u);
+                    upResult = (PduR_TxAnyOk[pathIdx] == TRUE) ? (Std_ReturnType)E_OK : (Std_ReturnType)E_NOT_OK;
+                    SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+                }
+                if (forward == TRUE) {
+                    src->TxConfirmation(path->srcConfPduId, upResult);
+                }
+            }
         }
-        if (PduR_TxPending[pathIdx] > 0u) {
-            PduR_TxPending[pathIdx]--;
-        }
-        forward  = (boolean)(PduR_TxPending[pathIdx] == 0u);
-        upResult = (PduR_TxAnyOk[pathIdx] == TRUE) ? (Std_ReturnType)E_OK : (Std_ReturnType)E_NOT_OK;
-        SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-    }
-    if (forward == TRUE) {
-        src->TxConfirmation(path->srcConfPduId, upResult);
     }
 }
 
 static Std_ReturnType PduR_RouteTriggerTransmit(uint8 loModule, PduIdType id, PduInfoType* info)
 {
+    Std_ReturnType retVal;
     const PduR_RoutingPathType* path = NULL_PTR;
     const PduR_DestPduType*     dest;
     const PduR_ModuleApiType*   src;
@@ -498,104 +522,119 @@ static Std_ReturnType PduR_RouteTriggerTransmit(uint8 loModule, PduIdType id, Pd
     Std_ReturnType              result = E_NOT_OK;
 
     if (PduR_CheckCall(loModule, PDUR_SID_TRIGGER_TRANSMIT) == FALSE) {
-        return E_NOT_OK;
-    }
-    if ((info == NULL_PTR) || (info->SduDataPtr == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((info == NULL_PTR) || (info->SduDataPtr == NULL_PTR)) {
         PDUR_DET_REPORT(PDUR_SID_TRIGGER_TRANSMIT, PDUR_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    dest = PduR_DestByRef(loModule, id, &path, NULL_PTR);
-    if (dest == NULL_PTR) {
-        PDUR_DET_REPORT(PDUR_SID_TRIGGER_TRANSMIT, PDUR_E_PDU_ID_INVALID);
-        return E_NOT_OK;
-    }
-    src = PduR_Api(path->srcModule);
-    if ((src != NULL_PTR) && (src->TriggerTransmit != NULL_PTR)) {
-        return src->TriggerTransmit(path->srcConfPduId, info);
-    }
+        retVal = E_NOT_OK;
+    } else {
+        dest = PduR_DestByRef(loModule, id, &path, NULL_PTR);
+        if (dest == NULL_PTR) {
+            PDUR_DET_REPORT(PDUR_SID_TRIGGER_TRANSMIT, PDUR_E_PDU_ID_INVALID);
+            retVal = E_NOT_OK;
+        } else {
+            src = PduR_Api(path->srcModule);
+            if ((src != NULL_PTR) && (src->TriggerTransmit != NULL_PTR)) {
+                retVal = src->TriggerTransmit(path->srcConfPduId, info);
+            } else {
+                /* Gateway destination: serve the request from the buffer. */
+                if ((dest->queueIdx == PDUR_NO_QUEUE) || (dest->queueIdx >= PduR_ConfigPtr->numQueues)) {
+                    retVal = E_NOT_OK;
+                } else {
+                    cfg = &PduR_ConfigPtr->queues[dest->queueIdx];
+                    ram = &PduR_QueueRam[dest->queueIdx];
 
-    /* Gateway destination: serve the request from the buffer. */
-    if ((dest->queueIdx == PDUR_NO_QUEUE) || (dest->queueIdx >= PduR_ConfigPtr->numQueues)) {
-        return E_NOT_OK;
-    }
-    cfg = &PduR_ConfigPtr->queues[dest->queueIdx];
-    ram = &PduR_QueueRam[dest->queueIdx];
-
-    SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-    if ((ram->count > 0u) && (ram->valid == TRUE)) {
-        PduR_QueueFront(cfg, ram, &front);
-        if (front.SduLength <= info->SduLength) {
-            if (front.SduLength > 0u) {
-                (void)memcpy(info->SduDataPtr, front.SduDataPtr, front.SduLength);
-            }
-            info->SduLength = front.SduLength;
-            result          = E_OK;
-            if (cfg->depth > 1u) {
-                PduR_QueuePop(cfg, ram);    /* FIFO: consumed; depth 1 keeps the last value */
+                    SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+                    if ((ram->count > 0u) && (ram->valid == TRUE)) {
+                        PduR_QueueFront(cfg, ram, &front);
+                        if (front.SduLength <= info->SduLength) {
+                            if (front.SduLength > 0u) {
+                                (void)memcpy(info->SduDataPtr, front.SduDataPtr, front.SduLength);
+                            }
+                            info->SduLength = front.SduLength;
+                            result          = E_OK;
+                            if (cfg->depth > 1u) {
+                                PduR_QueuePop(cfg, ram);    /* FIFO: consumed; depth 1 keeps the last value */
+                            }
+                        }
+                    }
+                    SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
+                    retVal = result;
+                }
             }
         }
     }
-    SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-    return result;
+
+    return retVal;
 }
 
 /* Single upper-layer destination of a transport protocol reception path. */
 static const PduR_ModuleApiType* PduR_TpRxDest(uint8 loModule, PduIdType id, uint8 apiId, PduIdType* upIdPtr)
 {
+    const PduR_ModuleApiType* retVal;
     const PduR_RoutingPathType* path;
     const PduR_ModuleApiType*   api;
 
     if (PduR_CheckCall(loModule, apiId) == FALSE) {
-        return NULL_PTR;
+        retVal = NULL_PTR;
+    } else {
+        path = PduR_SrcPath(loModule, id, NULL_PTR);
+        if ((path == NULL_PTR) || (path->numDests != 1u)) {
+            PDUR_DET_REPORT(apiId, PDUR_E_PDU_ID_INVALID);
+            retVal = NULL_PTR;
+        } else if (PduR_DestEnabled(&path->dests[0]) == FALSE) {
+            retVal = NULL_PTR;
+        } else {
+            api = PduR_Api(path->dests[0].destModule);
+            if ((api == NULL_PTR) || (api->StartOfReception == NULL_PTR) || (api->CopyRxData == NULL_PTR) ||
+                (api->TpRxIndication == NULL_PTR)) {
+                /* Transport protocol gateways are not supported. */
+                retVal = NULL_PTR;
+            } else {
+                *upIdPtr = path->dests[0].destPduId;
+                retVal = api;
+            }
+        }
     }
-    path = PduR_SrcPath(loModule, id, NULL_PTR);
-    if ((path == NULL_PTR) || (path->numDests != 1u)) {
-        PDUR_DET_REPORT(apiId, PDUR_E_PDU_ID_INVALID);
-        return NULL_PTR;
-    }
-    if (PduR_DestEnabled(&path->dests[0]) == FALSE) {
-        return NULL_PTR;
-    }
-    api = PduR_Api(path->dests[0].destModule);
-    if ((api == NULL_PTR) || (api->StartOfReception == NULL_PTR) || (api->CopyRxData == NULL_PTR) ||
-        (api->TpRxIndication == NULL_PTR)) {
-        /* Transport protocol gateways are not supported. */
-        return NULL_PTR;
-    }
-    *upIdPtr = path->dests[0].destPduId;
-    return api;
+
+    return retVal;
 }
 
 static BufReq_ReturnType PduR_RouteStartOfReception(uint8 loModule, PduIdType id, const PduInfoType* info,
                                                     PduLengthType TpSduLength, PduLengthType* bufferSizePtr)
 {
+    BufReq_ReturnType retVal;
     PduIdType                 upId = 0u;
     const PduR_ModuleApiType* api  = PduR_TpRxDest(loModule, id, PDUR_SID_START_OF_RECEPTION, &upId);
 
     if (api == NULL_PTR) {
-        return BUFREQ_E_NOT_OK;
-    }
-    if (bufferSizePtr == NULL_PTR) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if (bufferSizePtr == NULL_PTR) {
         PDUR_DET_REPORT(PDUR_SID_START_OF_RECEPTION, PDUR_E_PARAM_POINTER);
-        return BUFREQ_E_NOT_OK;
+        retVal = BUFREQ_E_NOT_OK;
+    } else {
+        retVal = api->StartOfReception(upId, info, TpSduLength, bufferSizePtr);
     }
-    return api->StartOfReception(upId, info, TpSduLength, bufferSizePtr);
+
+    return retVal;
 }
 
 static BufReq_ReturnType PduR_RouteCopyRxData(uint8 loModule, PduIdType id, const PduInfoType* info,
                                               PduLengthType* bufferSizePtr)
 {
+    BufReq_ReturnType retVal;
     PduIdType                 upId = 0u;
     const PduR_ModuleApiType* api  = PduR_TpRxDest(loModule, id, PDUR_SID_COPY_RX_DATA, &upId);
 
     if (api == NULL_PTR) {
-        return BUFREQ_E_NOT_OK;
-    }
-    if ((info == NULL_PTR) || (bufferSizePtr == NULL_PTR)) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if ((info == NULL_PTR) || (bufferSizePtr == NULL_PTR)) {
         PDUR_DET_REPORT(PDUR_SID_COPY_RX_DATA, PDUR_E_PARAM_POINTER);
-        return BUFREQ_E_NOT_OK;
+        retVal = BUFREQ_E_NOT_OK;
+    } else {
+        retVal = api->CopyRxData(upId, info, bufferSizePtr);
     }
-    return api->CopyRxData(upId, info, bufferSizePtr);
+
+    return retVal;
 }
 
 static void PduR_RouteTpRxIndication(uint8 loModule, PduIdType id, Std_ReturnType result)
@@ -611,38 +650,45 @@ static void PduR_RouteTpRxIndication(uint8 loModule, PduIdType id, Std_ReturnTyp
 /* Upper-layer source of a transport protocol transmission path. */
 static const PduR_ModuleApiType* PduR_TpTxSource(uint8 loModule, PduIdType id, uint8 apiId, PduIdType* upIdPtr)
 {
+    const PduR_ModuleApiType* retVal;
     const PduR_RoutingPathType* path = NULL_PTR;
     const PduR_ModuleApiType*   api;
 
     if (PduR_CheckCall(loModule, apiId) == FALSE) {
-        return NULL_PTR;
-    }
-    if (PduR_DestByRef(loModule, id, &path, NULL_PTR) == NULL_PTR) {
+        retVal = NULL_PTR;
+    } else if (PduR_DestByRef(loModule, id, &path, NULL_PTR) == NULL_PTR) {
         PDUR_DET_REPORT(apiId, PDUR_E_PDU_ID_INVALID);
-        return NULL_PTR;
+        retVal = NULL_PTR;
+    } else {
+        api = PduR_Api(path->srcModule);
+        if ((api == NULL_PTR) || (api->CopyTxData == NULL_PTR) || (api->TpTxConfirmation == NULL_PTR)) {
+            retVal = NULL_PTR;
+        } else {
+            *upIdPtr = path->srcConfPduId;
+            retVal = api;
+        }
     }
-    api = PduR_Api(path->srcModule);
-    if ((api == NULL_PTR) || (api->CopyTxData == NULL_PTR) || (api->TpTxConfirmation == NULL_PTR)) {
-        return NULL_PTR;
-    }
-    *upIdPtr = path->srcConfPduId;
-    return api;
+
+    return retVal;
 }
 
 static BufReq_ReturnType PduR_RouteCopyTxData(uint8 loModule, PduIdType id, const PduInfoType* info,
                                               const RetryInfoType* retry, PduLengthType* availableDataPtr)
 {
+    BufReq_ReturnType retVal;
     PduIdType                 upId = 0u;
     const PduR_ModuleApiType* api  = PduR_TpTxSource(loModule, id, PDUR_SID_COPY_TX_DATA, &upId);
 
     if (api == NULL_PTR) {
-        return BUFREQ_E_NOT_OK;
-    }
-    if ((info == NULL_PTR) || (availableDataPtr == NULL_PTR)) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if ((info == NULL_PTR) || (availableDataPtr == NULL_PTR)) {
         PDUR_DET_REPORT(PDUR_SID_COPY_TX_DATA, PDUR_E_PARAM_POINTER);
-        return BUFREQ_E_NOT_OK;
+        retVal = BUFREQ_E_NOT_OK;
+    } else {
+        retVal = api->CopyTxData(upId, info, retry, availableDataPtr);
     }
-    return api->CopyTxData(upId, info, retry, availableDataPtr);
+
+    return retVal;
 }
 
 static void PduR_RouteTpTxConfirmation(uint8 loModule, PduIdType id, Std_ReturnType result)
@@ -671,61 +717,63 @@ void PduR_Init(const PduR_PBConfigType* ConfigPtr)
         ((ConfigPtr->numPaths > 0u) && (ConfigPtr->paths == NULL_PTR)) ||
         ((ConfigPtr->numQueues > 0u) && (ConfigPtr->queues == NULL_PTR))) {
         PDUR_DET_REPORT(PDUR_SID_INIT, PDUR_E_INIT_FAILED);
-        return;
-    }
-    PduR_ConfigPtr = ConfigPtr;
+    } else {
+        PduR_ConfigPtr = ConfigPtr;
 
-    for (i = 0u; i < PDUR_ARRAY_SIZE(PDUR_MAX_ROUTING_PATH_GROUPS); i++) {
-        PduR_GroupEnabled[i] = (boolean)((i < ConfigPtr->numGroups) &&
-                                         ((ConfigPtr->groupEnabledAtInit == NULL_PTR) ||
-                                          (ConfigPtr->groupEnabledAtInit[i] == TRUE)));
+        for (i = 0u; i < PDUR_ARRAY_SIZE(PDUR_MAX_ROUTING_PATH_GROUPS); i++) {
+            PduR_GroupEnabled[i] = (boolean)((i < ConfigPtr->numGroups) &&
+                                             ((ConfigPtr->groupEnabledAtInit == NULL_PTR) ||
+                                              (ConfigPtr->groupEnabledAtInit[i] == TRUE)));
+        }
+        for (i = 0u; i < PDUR_ARRAY_SIZE(PDUR_MAX_ROUTING_PATHS); i++) {
+            PduR_TxPending[i] = 0u;
+            PduR_TxAnyOk[i]   = FALSE;
+        }
+        for (i = 0u; i < PDUR_ARRAY_SIZE(PDUR_MAX_QUEUES); i++) {
+            PduR_QueueRam[i].head  = 0u;
+            PduR_QueueRam[i].count = 0u;
+            PduR_QueueRam[i].busy  = FALSE;
+            PduR_QueueRam[i].valid = FALSE;
+        }
+        PduR_State = PDUR_ONLINE;
     }
-    for (i = 0u; i < PDUR_ARRAY_SIZE(PDUR_MAX_ROUTING_PATHS); i++) {
-        PduR_TxPending[i] = 0u;
-        PduR_TxAnyOk[i]   = FALSE;
-    }
-    for (i = 0u; i < PDUR_ARRAY_SIZE(PDUR_MAX_QUEUES); i++) {
-        PduR_QueueRam[i].head  = 0u;
-        PduR_QueueRam[i].count = 0u;
-        PduR_QueueRam[i].busy  = FALSE;
-        PduR_QueueRam[i].valid = FALSE;
-    }
-    PduR_State = PDUR_ONLINE;
 }
 
 void PduR_GetVersionInfo(Std_VersionInfoType* versionInfo)
 {
     if (versionInfo == NULL_PTR) {
         PDUR_DET_REPORT(PDUR_SID_GET_VERSION_INFO, PDUR_E_PARAM_POINTER);
-        return;
+    } else {
+        versionInfo->vendorID         = PDUR_VENDOR_ID;
+        versionInfo->moduleID         = PDUR_MODULE_ID;
+        versionInfo->sw_major_version = PDUR_SW_MAJOR_VERSION;
+        versionInfo->sw_minor_version = PDUR_SW_MINOR_VERSION;
+        versionInfo->sw_patch_version = PDUR_SW_PATCH_VERSION;
     }
-    versionInfo->vendorID         = PDUR_VENDOR_ID;
-    versionInfo->moduleID         = PDUR_MODULE_ID;
-    versionInfo->sw_major_version = PDUR_SW_MAJOR_VERSION;
-    versionInfo->sw_minor_version = PDUR_SW_MINOR_VERSION;
-    versionInfo->sw_patch_version = PDUR_SW_PATCH_VERSION;
 }
 
 PduR_PBConfigIdType PduR_GetConfigurationId(void)
 {
+    PduR_PBConfigIdType retVal;
     if (PduR_State != PDUR_ONLINE) {
         PDUR_DET_REPORT(PDUR_SID_GET_CONFIGURATION_ID, PDUR_E_UNINIT);
-        return 0u;
+        retVal = 0u;
+    } else {
+        retVal = PduR_ConfigPtr->configId;
     }
-    return PduR_ConfigPtr->configId;
+
+    return retVal;
 }
 
 void PduR_EnableRouting(PduR_RoutingPathGroupIdType id)
 {
     if (PduR_State != PDUR_ONLINE) {
         PDUR_DET_REPORT(PDUR_SID_ENABLE_ROUTING, PDUR_E_UNINIT);
-        return;
-    }
-    if (id >= PduR_ConfigPtr->numGroups) {
+    } else if (id >= PduR_ConfigPtr->numGroups) {
         PDUR_DET_REPORT(PDUR_SID_ENABLE_ROUTING, PDUR_E_ROUTING_PATH_GROUP_ID_INVALID);
-        return;
+    } else {
+        PduR_GroupEnabled[id] = TRUE;
     }
-    PduR_GroupEnabled[id] = TRUE;
 }
 
 void PduR_DisableRouting(PduR_RoutingPathGroupIdType id, boolean initialize)
@@ -735,32 +783,30 @@ void PduR_DisableRouting(PduR_RoutingPathGroupIdType id, boolean initialize)
 
     if (PduR_State != PDUR_ONLINE) {
         PDUR_DET_REPORT(PDUR_SID_DISABLE_ROUTING, PDUR_E_UNINIT);
-        return;
-    }
-    if (id >= PduR_ConfigPtr->numGroups) {
+    } else if (id >= PduR_ConfigPtr->numGroups) {
         PDUR_DET_REPORT(PDUR_SID_DISABLE_ROUTING, PDUR_E_ROUTING_PATH_GROUP_ID_INVALID);
-        return;
-    }
-    PduR_GroupEnabled[id] = FALSE;
+    } else {
+        PduR_GroupEnabled[id] = FALSE;
 
-    /* Flush the gateway buffers of the group; `initialize` also drops last-is-best values. */
-    for (p = 0u; p < PduR_ConfigPtr->numPaths; p++) {
-        const PduR_RoutingPathType* path = &PduR_ConfigPtr->paths[p];
+        /* Flush the gateway buffers of the group; `initialize` also drops last-is-best values. */
+        for (p = 0u; p < PduR_ConfigPtr->numPaths; p++) {
+            const PduR_RoutingPathType* path = &PduR_ConfigPtr->paths[p];
 
-        for (d = 0u; d < path->numDests; d++) {
-            const PduR_DestPduType* dest = &path->dests[d];
+            for (d = 0u; d < path->numDests; d++) {
+                const PduR_DestPduType* dest = &path->dests[d];
 
-            if ((dest->routingPathGroup == id) && (dest->queueIdx != PDUR_NO_QUEUE) &&
-                (dest->queueIdx < PduR_ConfigPtr->numQueues)) {
-                PduR_QueueRamType* ram = &PduR_QueueRam[dest->queueIdx];
+                if ((dest->routingPathGroup == id) && (dest->queueIdx != PDUR_NO_QUEUE) &&
+                    (dest->queueIdx < PduR_ConfigPtr->numQueues)) {
+                    PduR_QueueRamType* ram = &PduR_QueueRam[dest->queueIdx];
 
-                SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-                if ((initialize == TRUE) || (PduR_ConfigPtr->queues[dest->queueIdx].depth > 1u)) {
-                    PduR_QueueFlush(ram);
-                    ram->valid = FALSE;
+                    SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
+                    if ((initialize == TRUE) || (PduR_ConfigPtr->queues[dest->queueIdx].depth > 1u)) {
+                        PduR_QueueFlush(ram);
+                        ram->valid = FALSE;
+                    }
+                    ram->busy = FALSE;
+                    SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
                 }
-                ram->busy = FALSE;
-                SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
             }
         }
     }

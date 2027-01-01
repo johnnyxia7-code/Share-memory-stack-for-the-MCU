@@ -174,17 +174,18 @@ static void Can_ProcessBusOff(uint8 Controller)
     const uint8 channel = Can_ConfigPtr->Controllers[Controller].HwChannel;
 
     if (Can_Hw_PollBusOff(channel) == FALSE) {
-        return;
+        /* nothing to do */
+    } else {
+        SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+        Can_Controllers[Controller].State             = CAN_CS_STOPPED;
+        Can_Controllers[Controller].Requested         = CAN_CS_STOPPED;
+        Can_Controllers[Controller].TransitionPending = FALSE;
+        Can_CancelPendingTx(Controller);
+        SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+        /* Make sure the controller stays off the bus until it is restarted. */
+        (void)Can_Hw_RequestMode(channel, CAN_CS_STOPPED);
+        CanIf_ControllerBusOff(Controller);
     }
-    SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-    Can_Controllers[Controller].State             = CAN_CS_STOPPED;
-    Can_Controllers[Controller].Requested         = CAN_CS_STOPPED;
-    Can_Controllers[Controller].TransitionPending = FALSE;
-    Can_CancelPendingTx(Controller);
-    SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
-    /* Make sure the controller stays off the bus until it is restarted. */
-    (void)Can_Hw_RequestMode(channel, CAN_CS_STOPPED);
-    CanIf_ControllerBusOff(Controller);
 }
 
 static boolean Can_ConfigIsValid(const Can_ConfigType* Config)
@@ -300,50 +301,53 @@ void Can_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_GET_VERSION_INFO, CAN_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = CAN_VENDOR_ID;
+        versioninfo->moduleID         = CAN_MODULE_ID;
+        versioninfo->sw_major_version = CAN_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = CAN_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = CAN_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = CAN_VENDOR_ID;
-    versioninfo->moduleID         = CAN_MODULE_ID;
-    versioninfo->sw_major_version = CAN_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = CAN_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = CAN_SW_PATCH_VERSION;
 }
 
 Std_ReturnType Can_SetBaudrate(uint8 Controller, uint16 BaudRateConfigID)
 {
+    Std_ReturnType retVal;
     const Can_ControllerConfigType* controller;
     uint8 i;
 
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_SET_BAUDRATE, CAN_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (Controller >= Can_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (Controller >= Can_ConfigPtr->ControllerCount) {
         CAN_DET_REPORT(CAN_SID_SET_BAUDRATE, CAN_E_PARAM_CONTROLLER);
-        return E_NOT_OK;
-    }
-    controller = &Can_ConfigPtr->Controllers[Controller];
-    for (i = 0u; i < controller->BaudrateConfigCount; i++) {
-        if (controller->BaudrateConfigs[i].BaudRateConfigId == BaudRateConfigID) {
-            break;
+        retVal = E_NOT_OK;
+    } else {
+        controller = &Can_ConfigPtr->Controllers[Controller];
+        for (i = 0u; i < controller->BaudrateConfigCount; i++) {
+            if (controller->BaudrateConfigs[i].BaudRateConfigId == BaudRateConfigID) {
+                break;
+            }
+        }
+        if (i >= controller->BaudrateConfigCount) {
+            CAN_DET_REPORT(CAN_SID_SET_BAUDRATE, CAN_E_PARAM_BAUDRATE);
+            retVal = E_NOT_OK;
+        } else if (Can_Controllers[Controller].State != CAN_CS_STOPPED) {
+            retVal = E_NOT_OK;                    /* bit timing can only change while stopped */
+        } else if (Can_Hw_SetBaudrate(controller->HwChannel, &controller->BaudrateConfigs[i]) != E_OK) {
+            retVal = E_NOT_OK;
+        } else {
+            Can_Controllers[Controller].BaudrateIndex = i;
+            retVal = E_OK;
         }
     }
-    if (i >= controller->BaudrateConfigCount) {
-        CAN_DET_REPORT(CAN_SID_SET_BAUDRATE, CAN_E_PARAM_BAUDRATE);
-        return E_NOT_OK;
-    }
-    if (Can_Controllers[Controller].State != CAN_CS_STOPPED) {
-        return E_NOT_OK;                    /* bit timing can only change while stopped */
-    }
-    if (Can_Hw_SetBaudrate(controller->HwChannel, &controller->BaudrateConfigs[i]) != E_OK) {
-        return E_NOT_OK;
-    }
-    Can_Controllers[Controller].BaudrateIndex = i;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Can_SetControllerMode(uint8 Controller, Can_ControllerStateType Transition)
 {
+    Std_ReturnType retVal;
     Can_ControllerRuntimeType* runtime;
     uint8   channel;
     boolean valid;
@@ -351,60 +355,62 @@ Std_ReturnType Can_SetControllerMode(uint8 Controller, Can_ControllerStateType T
 
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_SET_CONTROLLER_MODE, CAN_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (Controller >= Can_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (Controller >= Can_ConfigPtr->ControllerCount) {
         CAN_DET_REPORT(CAN_SID_SET_CONTROLLER_MODE, CAN_E_PARAM_CONTROLLER);
-        return E_NOT_OK;
-    }
-    runtime = &Can_Controllers[Controller];
-    channel = Can_ConfigPtr->Controllers[Controller].HwChannel;
-
-    switch (Transition) {
-        case CAN_CS_STARTED:
-            valid = (boolean)(runtime->State == CAN_CS_STOPPED);
-            break;
-        case CAN_CS_STOPPED:
-            valid = (boolean)((runtime->State == CAN_CS_STARTED) || (runtime->State == CAN_CS_STOPPED) ||
-                              (runtime->State == CAN_CS_SLEEP));
-            break;
-        case CAN_CS_SLEEP:
-            valid = (boolean)((runtime->State == CAN_CS_STOPPED) || (runtime->State == CAN_CS_SLEEP));
-            break;
-        default:
-            valid = FALSE;
-            break;
-    }
-    if (valid == FALSE) {
-        CAN_DET_REPORT(CAN_SID_SET_CONTROLLER_MODE, CAN_E_TRANSITION);
-        return E_NOT_OK;
-    }
-
-    if (Transition != CAN_CS_STARTED) {
-        /* Leaving the bus: frames still in the mailboxes are cancelled without confirmation. */
-        SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-        Can_CancelPendingTx(Controller);
-        SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
-    }
-    if (Can_Hw_RequestMode(channel, Transition) != E_OK) {
-        return E_NOT_OK;
-    }
-
-    SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-    runtime->Requested = Transition;
-    if (Can_Hw_GetMode(channel) == Transition) {
-        runtime->State             = Transition;
-        runtime->TransitionPending = FALSE;
-        notify                     = TRUE;
+        retVal = E_NOT_OK;
     } else {
-        runtime->TransitionPending = TRUE;      /* completed by Can_MainFunction_Mode() */
-    }
-    SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+        runtime = &Can_Controllers[Controller];
+        channel = Can_ConfigPtr->Controllers[Controller].HwChannel;
 
-    if (notify != FALSE) {
-        CanIf_ControllerModeIndication(Controller, Transition);
+        switch (Transition) {
+            case CAN_CS_STARTED:
+                valid = (boolean)(runtime->State == CAN_CS_STOPPED);
+                break;
+            case CAN_CS_STOPPED:
+                valid = (boolean)((runtime->State == CAN_CS_STARTED) || (runtime->State == CAN_CS_STOPPED) ||
+                                  (runtime->State == CAN_CS_SLEEP));
+                break;
+            case CAN_CS_SLEEP:
+                valid = (boolean)((runtime->State == CAN_CS_STOPPED) || (runtime->State == CAN_CS_SLEEP));
+                break;
+            default:
+                valid = FALSE;
+                break;
+        }
+        if (valid == FALSE) {
+            CAN_DET_REPORT(CAN_SID_SET_CONTROLLER_MODE, CAN_E_TRANSITION);
+            retVal = E_NOT_OK;
+        } else {
+            if (Transition != CAN_CS_STARTED) {
+                /* Leaving the bus: frames still in the mailboxes are cancelled without confirmation. */
+                SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+                Can_CancelPendingTx(Controller);
+                SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+            }
+            if (Can_Hw_RequestMode(channel, Transition) != E_OK) {
+                retVal = E_NOT_OK;
+            } else {
+                SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+                runtime->Requested = Transition;
+                if (Can_Hw_GetMode(channel) == Transition) {
+                    runtime->State             = Transition;
+                    runtime->TransitionPending = FALSE;
+                    notify                     = TRUE;
+                } else {
+                    runtime->TransitionPending = TRUE;      /* completed by Can_MainFunction_Mode() */
+                }
+                SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+
+                if (notify != FALSE) {
+                    CanIf_ControllerModeIndication(Controller, Transition);
+                }
+                retVal = E_OK;
+            }
+        }
     }
-    return E_OK;
+
+    return retVal;
 }
 
 void Can_DisableControllerInterrupts(uint8 Controller)
@@ -413,22 +419,20 @@ void Can_DisableControllerInterrupts(uint8 Controller)
 
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_DISABLE_CONTROLLER_INTERRUPTS, CAN_E_UNINIT);
-        return;
-    }
-    if (Controller >= Can_ConfigPtr->ControllerCount) {
+    } else if (Controller >= Can_ConfigPtr->ControllerCount) {
         CAN_DET_REPORT(CAN_SID_DISABLE_CONTROLLER_INTERRUPTS, CAN_E_PARAM_CONTROLLER);
-        return;
-    }
-    SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-    if (Can_Controllers[Controller].InterruptDisableCount < 0xFFu) {
-        Can_Controllers[Controller].InterruptDisableCount++;
-    }
-    if (Can_Controllers[Controller].InterruptDisableCount == 1u) {
-        mask = TRUE;
-    }
-    SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
-    if (mask != FALSE) {
-        Can_Hw_DisableInterrupts(Can_ConfigPtr->Controllers[Controller].HwChannel);
+    } else {
+        SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+        if (Can_Controllers[Controller].InterruptDisableCount < 0xFFu) {
+            Can_Controllers[Controller].InterruptDisableCount++;
+        }
+        if (Can_Controllers[Controller].InterruptDisableCount == 1u) {
+            mask = TRUE;
+        }
+        SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+        if (mask != FALSE) {
+            Can_Hw_DisableInterrupts(Can_ConfigPtr->Controllers[Controller].HwChannel);
+        }
     }
 }
 
@@ -438,64 +442,67 @@ void Can_EnableControllerInterrupts(uint8 Controller)
 
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_ENABLE_CONTROLLER_INTERRUPTS, CAN_E_UNINIT);
-        return;
-    }
-    if (Controller >= Can_ConfigPtr->ControllerCount) {
+    } else if (Controller >= Can_ConfigPtr->ControllerCount) {
         CAN_DET_REPORT(CAN_SID_ENABLE_CONTROLLER_INTERRUPTS, CAN_E_PARAM_CONTROLLER);
-        return;
-    }
-    SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-    if (Can_Controllers[Controller].InterruptDisableCount > 0u) {
-        Can_Controllers[Controller].InterruptDisableCount--;
-        if (Can_Controllers[Controller].InterruptDisableCount == 0u) {
-            unmask = TRUE;
+    } else {
+        SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+        if (Can_Controllers[Controller].InterruptDisableCount > 0u) {
+            Can_Controllers[Controller].InterruptDisableCount--;
+            if (Can_Controllers[Controller].InterruptDisableCount == 0u) {
+                unmask = TRUE;
+            }
         }
-    }
-    SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
-    if ((unmask != FALSE) && (Can_Controllers[Controller].IrqMask != 0u)) {
-        Can_Hw_EnableInterrupts(Can_ConfigPtr->Controllers[Controller].HwChannel,
-                                Can_Controllers[Controller].IrqMask);
+        SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+        if ((unmask != FALSE) && (Can_Controllers[Controller].IrqMask != 0u)) {
+            Can_Hw_EnableInterrupts(Can_ConfigPtr->Controllers[Controller].HwChannel,
+                                    Can_Controllers[Controller].IrqMask);
+        }
     }
 }
 
 Std_ReturnType Can_GetControllerErrorState(uint8 ControllerId, Can_ErrorStateType* ErrorStatePtr)
 {
+    Std_ReturnType retVal;
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_ERROR_STATE, CAN_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ControllerId >= Can_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (ControllerId >= Can_ConfigPtr->ControllerCount) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_ERROR_STATE, CAN_E_PARAM_CONTROLLER);
-        return E_NOT_OK;
-    }
-    if (ErrorStatePtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ErrorStatePtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_ERROR_STATE, CAN_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *ErrorStatePtr = Can_Hw_GetErrorState(Can_ConfigPtr->Controllers[ControllerId].HwChannel);
+        retVal = E_OK;
     }
-    *ErrorStatePtr = Can_Hw_GetErrorState(Can_ConfigPtr->Controllers[ControllerId].HwChannel);
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Can_GetControllerMode(uint8 Controller, Can_ControllerStateType* ControllerModePtr)
 {
+    Std_ReturnType retVal;
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_MODE, CAN_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (Controller >= Can_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (Controller >= Can_ConfigPtr->ControllerCount) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_MODE, CAN_E_PARAM_CONTROLLER);
-        return E_NOT_OK;
-    }
-    if (ControllerModePtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ControllerModePtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_MODE, CAN_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *ControllerModePtr = Can_Controllers[Controller].State;
+        retVal = E_OK;
     }
-    *ControllerModePtr = Can_Controllers[Controller].State;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Can_Write(Can_HwHandleType Hth, const Can_PduType* PduInfo)
 {
+    Std_ReturnType retVal;
     const Can_HardwareObjectConfigType* object;
     Can_HwFrameType frame;
     Std_ReturnType  result;
@@ -504,86 +511,86 @@ Std_ReturnType Can_Write(Can_HwHandleType Hth, const Can_PduType* PduInfo)
 
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_WRITE, CAN_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if ((Hth >= Can_ConfigPtr->HardwareObjectCount) ||
+        retVal = E_NOT_OK;
+    } else if ((Hth >= Can_ConfigPtr->HardwareObjectCount) ||
         (Can_ConfigPtr->HardwareObjects[Hth].ObjectType != CAN_OBJECT_TYPE_TRANSMIT)) {
         CAN_DET_REPORT(CAN_SID_WRITE, CAN_E_PARAM_HANDLE);
-        return E_NOT_OK;
-    }
-    if (PduInfo == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (PduInfo == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_WRITE, CAN_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    object = &Can_ConfigPtr->HardwareObjects[Hth];
-    if ((PduInfo->length > CAN_MAX_FD_DATA_LENGTH) ||
-        ((PduInfo->length > CAN_MAX_CLASSIC_DATA_LENGTH) && ((PduInfo->id & CAN_ID_FD_FLAG) == 0u))) {
-        CAN_DET_REPORT(CAN_SID_WRITE, CAN_E_PARAM_DATA_LENGTH);
-        return E_NOT_OK;
-    }
-    if ((PduInfo->sdu == NULL_PTR) && (object->TriggerTransmitEnable == FALSE)) {
-        CAN_DET_REPORT(CAN_SID_WRITE, CAN_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    if (Can_Controllers[object->ControllerId].State != CAN_CS_STARTED) {
-        return E_NOT_OK;
-    }
-
-    /* Claim the mailbox before the port is touched: the confirmation may
-     * arrive (interrupt) before Can_Hw_Transmit() has returned.              */
-    SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-    busy = Can_TxObjects[Hth].Busy;
-    if (busy == FALSE) {
-        Can_TxObjects[Hth].Busy        = TRUE;
-        Can_TxObjects[Hth].SwPduHandle = PduInfo->swPduHandle;
-    }
-    SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
-    if (busy != FALSE) {
-        return CAN_BUSY;
-    }
-
-    frame.id     = PduInfo->id;
-    frame.length = PduInfo->length;
-    if (PduInfo->sdu != NULL_PTR) {
-        if (PduInfo->length > 0u) {
-            (void)memcpy(frame.data, PduInfo->sdu, PduInfo->length);
-        }
-        result = E_OK;
+        retVal = E_NOT_OK;
     } else {
-        PduInfoType info;
-
-        info.SduDataPtr  = frame.data;
-        info.MetaDataPtr = NULL_PTR;
-        info.SduLength   = PduInfo->length;
-        result = CanIf_TriggerTransmit(PduInfo->swPduHandle, &info);
-        if ((result == E_OK) && (info.SduLength <= PduInfo->length)) {
-            frame.length = (uint8)info.SduLength;
+        object = &Can_ConfigPtr->HardwareObjects[Hth];
+        if ((PduInfo->length > CAN_MAX_FD_DATA_LENGTH) ||
+            ((PduInfo->length > CAN_MAX_CLASSIC_DATA_LENGTH) && ((PduInfo->id & CAN_ID_FD_FLAG) == 0u))) {
+            CAN_DET_REPORT(CAN_SID_WRITE, CAN_E_PARAM_DATA_LENGTH);
+            retVal = E_NOT_OK;
+        } else if ((PduInfo->sdu == NULL_PTR) && (object->TriggerTransmitEnable == FALSE)) {
+            CAN_DET_REPORT(CAN_SID_WRITE, CAN_E_PARAM_POINTER);
+            retVal = E_NOT_OK;
+        } else if (Can_Controllers[object->ControllerId].State != CAN_CS_STARTED) {
+            retVal = E_NOT_OK;
         } else {
-            result = E_NOT_OK;
-        }
-    }
+            /* Claim the mailbox before the port is touched: the confirmation may
+             * arrive (interrupt) before Can_Hw_Transmit() has returned.              */
+            SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+            busy = Can_TxObjects[Hth].Busy;
+            if (busy == FALSE) {
+                Can_TxObjects[Hth].Busy        = TRUE;
+                Can_TxObjects[Hth].SwPduHandle = PduInfo->swPduHandle;
+            }
+            SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+            if (busy != FALSE) {
+                retVal = CAN_BUSY;
+            } else {
+                frame.id     = PduInfo->id;
+                frame.length = PduInfo->length;
+                if (PduInfo->sdu != NULL_PTR) {
+                    if (PduInfo->length > 0u) {
+                        (void)memcpy(frame.data, PduInfo->sdu, PduInfo->length);
+                    }
+                    result = E_OK;
+                } else {
+                    PduInfoType info;
 
-    if (result == E_OK) {
-        if ((frame.id & CAN_ID_FD_FLAG) != 0u) {
-            const uint8 padded = Can_FdRoundUp(frame.length);
+                    info.SduDataPtr  = frame.data;
+                    info.MetaDataPtr = NULL_PTR;
+                    info.SduLength   = PduInfo->length;
+                    result = CanIf_TriggerTransmit(PduInfo->swPduHandle, &info);
+                    if ((result == E_OK) && (info.SduLength <= PduInfo->length)) {
+                        frame.length = (uint8)info.SduLength;
+                    } else {
+                        result = E_NOT_OK;
+                    }
+                }
 
-            if (padded > frame.length) {
-                (void)memset(&frame.data[frame.length], object->FdPaddingValue,
-                             (size_t)padded - (size_t)frame.length);
-                frame.length = padded;
+                if (result == E_OK) {
+                    if ((frame.id & CAN_ID_FD_FLAG) != 0u) {
+                        const uint8 padded = Can_FdRoundUp(frame.length);
+
+                        if (padded > frame.length) {
+                            (void)memset(&frame.data[frame.length], object->FdPaddingValue,
+                                         (size_t)padded - (size_t)frame.length);
+                            frame.length = padded;
+                        }
+                    }
+                    channel = Can_ConfigPtr->Controllers[object->ControllerId].HwChannel;
+                    result  = Can_Hw_Transmit(channel, object->HwMailbox, &frame);
+                }
+
+                if (result != E_OK) {
+                    SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+                    Can_TxObjects[Hth].Busy = FALSE;
+                    SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+                    retVal = (result == CAN_BUSY) ? (Std_ReturnType)CAN_BUSY : (Std_ReturnType)E_NOT_OK;
+                } else {
+                    retVal = E_OK;
+                }
             }
         }
-        channel = Can_ConfigPtr->Controllers[object->ControllerId].HwChannel;
-        result  = Can_Hw_Transmit(channel, object->HwMailbox, &frame);
     }
 
-    if (result != E_OK) {
-        SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-        Can_TxObjects[Hth].Busy = FALSE;
-        SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
-        return (result == CAN_BUSY) ? (Std_ReturnType)CAN_BUSY : (Std_ReturnType)E_NOT_OK;
-    }
-    return E_OK;
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -595,11 +602,12 @@ void Can_MainFunction_Write(void)
     uint8 i;
 
     if (Can_ConfigPtr == NULL_PTR) {
-        return;
-    }
-    for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
-        if (Can_ConfigPtr->Controllers[i].TxProcessing == CAN_PROCESSING_POLLING) {
-            Can_ProcessTx(i);
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
+            if (Can_ConfigPtr->Controllers[i].TxProcessing == CAN_PROCESSING_POLLING) {
+                Can_ProcessTx(i);
+            }
         }
     }
 }
@@ -609,11 +617,12 @@ void Can_MainFunction_Read(void)
     uint8 i;
 
     if (Can_ConfigPtr == NULL_PTR) {
-        return;
-    }
-    for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
-        if (Can_ConfigPtr->Controllers[i].RxProcessing == CAN_PROCESSING_POLLING) {
-            Can_ProcessRx(i);
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
+            if (Can_ConfigPtr->Controllers[i].RxProcessing == CAN_PROCESSING_POLLING) {
+                Can_ProcessRx(i);
+            }
         }
     }
 }
@@ -623,11 +632,12 @@ void Can_MainFunction_BusOff(void)
     uint8 i;
 
     if (Can_ConfigPtr == NULL_PTR) {
-        return;
-    }
-    for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
-        if (Can_ConfigPtr->Controllers[i].BusOffProcessing == CAN_PROCESSING_POLLING) {
-            Can_ProcessBusOff(i);
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
+            if (Can_ConfigPtr->Controllers[i].BusOffProcessing == CAN_PROCESSING_POLLING) {
+                Can_ProcessBusOff(i);
+            }
         }
     }
 }
@@ -643,29 +653,30 @@ void Can_MainFunction_Mode(void)
     uint8 i;
 
     if (Can_ConfigPtr == NULL_PTR) {
-        return;
-    }
-    for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
-        Can_ControllerRuntimeType* runtime = &Can_Controllers[i];
-        Can_ControllerStateType    reached = CAN_CS_UNINIT;
-        boolean                    notify  = FALSE;
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
+            Can_ControllerRuntimeType* runtime = &Can_Controllers[i];
+            Can_ControllerStateType    reached = CAN_CS_UNINIT;
+            boolean                    notify  = FALSE;
 
-        if (runtime->TransitionPending == FALSE) {
-            continue;
-        }
-        if (Can_Hw_GetMode(Can_ConfigPtr->Controllers[i].HwChannel) != runtime->Requested) {
-            continue;
-        }
-        SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
-        if (runtime->TransitionPending != FALSE) {
-            runtime->TransitionPending = FALSE;
-            runtime->State             = runtime->Requested;
-            reached                    = runtime->State;
-            notify                     = TRUE;
-        }
-        SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
-        if (notify != FALSE) {
-            CanIf_ControllerModeIndication(i, reached);
+            if (runtime->TransitionPending == FALSE) {
+                continue;
+            }
+            if (Can_Hw_GetMode(Can_ConfigPtr->Controllers[i].HwChannel) != runtime->Requested) {
+                continue;
+            }
+            SchM_Enter_Can_CAN_EXCLUSIVE_AREA_0();
+            if (runtime->TransitionPending != FALSE) {
+                runtime->TransitionPending = FALSE;
+                runtime->State             = runtime->Requested;
+                reached                    = runtime->State;
+                notify                     = TRUE;
+            }
+            SchM_Exit_Can_CAN_EXCLUSIVE_AREA_0();
+            if (notify != FALSE) {
+                CanIf_ControllerModeIndication(i, reached);
+            }
         }
     }
 }

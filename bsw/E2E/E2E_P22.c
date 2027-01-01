@@ -36,42 +36,53 @@ static uint8 E2E_P22_ComputeCrc(const E2E_P22ConfigType* Config, const uint8* Da
 
 Std_ReturnType E2E_P22ProtectInit(E2E_P22ProtectStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0u;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0u;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P22Protect(const E2E_P22ConfigType* ConfigPtr, E2E_P22ProtectStateType* StatePtr,
                               uint8* DataPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
     uint16 offset;
 
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR) || (DataPtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if (E2E_P22_LengthValid(ConfigPtr, Length) == FALSE) {
-        return E2E_E_INPUTERR_WRONG;
-    }
-    offset = (uint16)(ConfigPtr->Offset / 8u);
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (E2E_P22_LengthValid(ConfigPtr, Length) == FALSE) {
+        retVal = E2E_E_INPUTERR_WRONG;
+    } else {
+        offset = (uint16)(ConfigPtr->Offset / 8u);
 
-    /* The counter is incremented before it is used: the first Data carries 1. */
-    StatePtr->Counter = (uint8)((StatePtr->Counter + 1u) & E2E_P22_COUNTER_MASK);
+        /* The counter is incremented before it is used: the first Data carries 1. */
+        StatePtr->Counter = (uint8)((StatePtr->Counter + 1u) & E2E_P22_COUNTER_MASK);
 
-    DataPtr[offset + 1u] = (uint8)((DataPtr[offset + 1u] & 0xF0u) | StatePtr->Counter);
-    DataPtr[offset]      = E2E_P22_ComputeCrc(ConfigPtr, DataPtr, Length, offset, StatePtr->Counter);
-    return E2E_E_OK;
+        DataPtr[offset + 1u] = (uint8)((DataPtr[offset + 1u] & 0xF0u) | StatePtr->Counter);
+        DataPtr[offset]      = E2E_P22_ComputeCrc(ConfigPtr, DataPtr, Length, offset, StatePtr->Counter);
+        retVal = E2E_E_OK;
+    }
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P22CheckInit(E2E_P22CheckStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0x0Fu;
+        StatePtr->Status  = E2E_P22STATUS_ERROR;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0x0Fu;
-    StatePtr->Status  = E2E_P22STATUS_ERROR;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P22Check(const E2E_P22ConfigType* ConfigPtr, E2E_P22CheckStateType* StatePtr,

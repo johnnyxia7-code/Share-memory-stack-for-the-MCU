@@ -155,6 +155,7 @@ static boolean CanTp_IsValidStmin(uint16 value)
 /* Converts an STmin byte into main-function calls to wait after a confirmation. */
 static uint16 CanTp_StminToTicks(uint8 stmin)
 {
+    uint16 retVal;
     uint32 micros;
     uint32 period = CanTp_ConfigPtr->MainFunctionPeriodUs;
     uint32 ticks;
@@ -167,14 +168,17 @@ static uint16 CanTp_StminToTicks(uint8 stmin)
         micros = 127000u;               /* reserved values: longest separation time */
     }
     if (micros == 0u) {
-        return 0u;
+        retVal = 0u;
+    } else {
+        if (period == 0u) {
+            period = 1000u;
+        }
+        /* One extra call: the confirmation may arrive just before a main function. */
+        ticks = ((micros + period - 1u) / period) + 1u;
+        retVal = (ticks > 0xFFFFu) ? (uint16)0xFFFFu : (uint16)ticks;
     }
-    if (period == 0u) {
-        period = 1000u;
-    }
-    /* One extra call: the confirmation may arrive just before a main function. */
-    ticks = ((micros + period - 1u) / period) + 1u;
-    return (ticks > 0xFFFFu) ? (uint16)0xFFFFu : (uint16)ticks;
+
+    return retVal;
 }
 
 /* Payload of a single frame with the given frame length. */
@@ -216,15 +220,19 @@ static boolean CanTp_ChannelHasActiveRx(uint8 Channel)
 /* Bytes the upper layer must be able to take before the next FC(CTS) is sent. */
 static PduLengthType CanTp_RxNextBlockSize(const CanTp_RxNSduConfigType* cfg, const CanTp_RxConnectionType* conn)
 {
+    PduLengthType retVal;
     const uint8 ae      = CanTp_AddressLength(cfg->AddressingFormat);
     const uint8 payload = (uint8)(conn->RxDl - 1u - ae);
     uint32      block;
 
     if (conn->BlockSize == 0u) {
-        return conn->Remaining;
+        retVal = conn->Remaining;
+    } else {
+        block = (uint32)conn->BlockSize * payload;
+        retVal = (block < conn->Remaining) ? (PduLengthType)block : conn->Remaining;
     }
-    block = (uint32)conn->BlockSize * payload;
-    return (block < conn->Remaining) ? (PduLengthType)block : conn->Remaining;
+
+    return retVal;
 }
 
 /* Decides how the reception goes on after the FF or the last CF of a block.
@@ -502,56 +510,53 @@ static void CanTp_RxConsecutiveFrame(PduIdType rxId, uint8* data, PduLengthType 
     CANTP_EXIT();
 
     if (accepted == FALSE) {
-        return;
-    }
-    if ((padError != FALSE) || (snError != FALSE)) {
+        /* nothing to do */
+    } else if ((padError != FALSE) || (snError != FALSE)) {
         if (padError != FALSE) {
             CANTP_RUNTIME_ERROR(CANTP_SID_RX_INDICATION, CANTP_E_PADDING);
         } else {
             CANTP_RUNTIME_ERROR(CANTP_SID_RX_INDICATION, CANTP_E_RX_COM);
         }
         PduR_CanTpRxIndication(cfg->PduRId, E_NOT_OK);
-        return;
-    }
-
-    info.SduDataPtr  = &data[ae + 1u];
-    info.MetaDataPtr = NULL_PTR;
-    info.SduLength   = count;
-    result = PduR_CanTpCopyRxData(cfg->PduRId, &info, &bufferSize);
-    if (result != BUFREQ_OK) {
-        CanTp_RxSetState(rxId, CANTP_RX_IDLE);
-        PduR_CanTpRxIndication(cfg->PduRId, E_NOT_OK);
-        return;
-    }
-
-    CANTP_ENTER();
-    conn->Remaining  = (PduLengthType)(conn->Remaining - count);
-    conn->ExpectedSn = (uint8)((conn->ExpectedSn + 1u) & 0x0Fu);
-    conn->BufferSize = bufferSize;
-    if (conn->Remaining == 0u) {
-        conn->State = CANTP_RX_IDLE;
-        done        = TRUE;
     } else {
-        boolean blockDone = FALSE;
-
-        if (conn->BlockSize > 0u) {
-            if (conn->BlockCounter > 0u) {
-                conn->BlockCounter--;
-            }
-            blockDone = (boolean)(conn->BlockCounter == 0u);
-        }
-        if (blockDone != FALSE) {
-            conn->WftCounter = 0u;
-            CanTp_RxPrepareNextBlock(cfg, conn);
+        info.SduDataPtr  = &data[ae + 1u];
+        info.MetaDataPtr = NULL_PTR;
+        info.SduLength   = count;
+        result = PduR_CanTpCopyRxData(cfg->PduRId, &info, &bufferSize);
+        if (result != BUFREQ_OK) {
+            CanTp_RxSetState(rxId, CANTP_RX_IDLE);
+            PduR_CanTpRxIndication(cfg->PduRId, E_NOT_OK);
         } else {
-            conn->Timer = CANTP_TICKS(cfg->NcrTicks);
-            conn->State = CANTP_RX_WAIT_CF;
-        }
-    }
-    CANTP_EXIT();
+            CANTP_ENTER();
+            conn->Remaining  = (PduLengthType)(conn->Remaining - count);
+            conn->ExpectedSn = (uint8)((conn->ExpectedSn + 1u) & 0x0Fu);
+            conn->BufferSize = bufferSize;
+            if (conn->Remaining == 0u) {
+                conn->State = CANTP_RX_IDLE;
+                done        = TRUE;
+            } else {
+                boolean blockDone = FALSE;
 
-    if (done != FALSE) {
-        PduR_CanTpRxIndication(cfg->PduRId, E_OK);
+                if (conn->BlockSize > 0u) {
+                    if (conn->BlockCounter > 0u) {
+                        conn->BlockCounter--;
+                    }
+                    blockDone = (boolean)(conn->BlockCounter == 0u);
+                }
+                if (blockDone != FALSE) {
+                    conn->WftCounter = 0u;
+                    CanTp_RxPrepareNextBlock(cfg, conn);
+                } else {
+                    conn->Timer = CANTP_TICKS(cfg->NcrTicks);
+                    conn->State = CANTP_RX_WAIT_CF;
+                }
+            }
+            CANTP_EXIT();
+
+            if (done != FALSE) {
+                PduR_CanTpRxIndication(cfg->PduRId, E_OK);
+            }
+        }
     }
 }
 
@@ -575,26 +580,26 @@ static void CanTp_RxSendFlowControl(PduIdType rxId)
     }
     CANTP_EXIT();
     if (claimed == FALSE) {
-        return;
-    }
-
-    if (cfg->AddressingFormat != CANTP_STANDARD) {
-        frame[length] = cfg->TxAddress;
-        length++;
-    }
-    frame[length]      = (uint8)((CANTP_PCI_FC << 4) | status);
-    frame[length + 1u] = conn->BlockSize;
-    frame[length + 2u] = conn->STmin;
-    length = (uint8)(length + CANTP_FC_LENGTH);
-    if (cfg->PaddingActivation != FALSE) {
-        (void)memset(&frame[length], CanTp_ConfigPtr->PaddingByte, (size_t)CANTP_CLASSIC_DL - length);
-        length = CANTP_CLASSIC_DL;
-    }
-    info.SduDataPtr  = frame;
-    info.MetaDataPtr = NULL_PTR;
-    info.SduLength   = length;
-    if (CanIf_Transmit(cfg->TxFcNPduId, &info) != E_OK) {
-        CanTp_RxAbortIf(rxId, CANTP_RX_WAIT_FC_CONF, (boolean)(status != CANTP_FS_OVFLW));
+        /* nothing to do */
+    } else {
+        if (cfg->AddressingFormat != CANTP_STANDARD) {
+            frame[length] = cfg->TxAddress;
+            length++;
+        }
+        frame[length]      = (uint8)((CANTP_PCI_FC << 4) | status);
+        frame[length + 1u] = conn->BlockSize;
+        frame[length + 2u] = conn->STmin;
+        length = (uint8)(length + CANTP_FC_LENGTH);
+        if (cfg->PaddingActivation != FALSE) {
+            (void)memset(&frame[length], CanTp_ConfigPtr->PaddingByte, (size_t)CANTP_CLASSIC_DL - length);
+            length = CANTP_CLASSIC_DL;
+        }
+        info.SduDataPtr  = frame;
+        info.MetaDataPtr = NULL_PTR;
+        info.SduLength   = length;
+        if (CanIf_Transmit(cfg->TxFcNPduId, &info) != E_OK) {
+            CanTp_RxAbortIf(rxId, CANTP_RX_WAIT_FC_CONF, (boolean)(status != CANTP_FS_OVFLW));
+        }
     }
 }
 
@@ -716,6 +721,7 @@ static void CanTp_RxMainFunction(PduIdType rxId)
 static boolean CanTp_TxApplyFlowControl(const CanTp_TxNSduConfigType* cfg, CanTp_TxConnectionType* conn,
                                         uint8 fs, uint8 bs, uint8 stmin)
 {
+    boolean retVal;
     if (fs == CANTP_FS_CTS) {
         conn->BlockSize    = bs;
         conn->BlockCounter = bs;
@@ -724,15 +730,17 @@ static boolean CanTp_TxApplyFlowControl(const CanTp_TxNSduConfigType* cfg, CanTp
         conn->Frame        = CANTP_PCI_CF;
         conn->Timer        = CANTP_TICKS(cfg->NcsTicks);
         conn->State        = CANTP_TX_WAIT_SEND;
-        return FALSE;
-    }
-    if (fs == CANTP_FS_WAIT) {
+        retVal = FALSE;
+    } else if (fs == CANTP_FS_WAIT) {
         conn->Timer = CANTP_TICKS(cfg->NbsTicks);
         conn->State = CANTP_TX_WAIT_FC;
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        conn->State = CANTP_TX_IDLE;                    /* overflow or invalid flow status */
+        retVal = TRUE;
     }
-    conn->State = CANTP_TX_IDLE;                    /* overflow or invalid flow status */
-    return TRUE;
+
+    return retVal;
 }
 
 static void CanTp_TxFlowControl(PduIdType txId, const uint8* data, PduLengthType canDl)
@@ -745,37 +753,38 @@ static void CanTp_TxFlowControl(PduIdType txId, const uint8* data, PduLengthType
     uint8   fs;
 
     if (canDl < ((PduLengthType)ae + CANTP_FC_LENGTH)) {
-        return;
-    }
-    fs = (uint8)(data[ae] & 0x0Fu);
-
-    CANTP_ENTER();
-    if (conn->State == CANTP_TX_WAIT_FC) {
-        if ((cfg->PaddingActivation != FALSE) && (canDl < CANTP_CLASSIC_DL)) {
-            conn->State = CANTP_TX_IDLE;
-            padError    = TRUE;
-            aborted     = TRUE;
-        } else {
-            aborted = CanTp_TxApplyFlowControl(cfg, conn, fs, data[ae + 1u], data[ae + 2u]);
-        }
-    } else if ((conn->State == CANTP_TX_WAIT_CONF) &&
-               ((conn->Frame == CANTP_PCI_FF) ||
-                ((conn->Frame == CANTP_PCI_CF) && (conn->BlockSize > 0u) && (conn->BlockCounter == 1u) &&
-                 (conn->Remaining > 0u)))) {
-        /* The receiver answered before our frame was confirmed: keep the flow
-         * control and use it as soon as the confirmation arrives.            */
-        conn->EarlyFc    = TRUE;
-        conn->EarlyFs    = fs;
-        conn->EarlyBs    = data[ae + 1u];
-        conn->EarlyStmin = data[ae + 2u];
+        /* nothing to do */
     } else {
-        /* unexpected flow control: ignore */
-    }
-    CANTP_EXIT();
+        fs = (uint8)(data[ae] & 0x0Fu);
 
-    if (aborted != FALSE) {
-        CANTP_RUNTIME_ERROR(CANTP_SID_RX_INDICATION, (padError != FALSE) ? CANTP_E_PADDING : CANTP_E_COM);
-        PduR_CanTpTxConfirmation(cfg->PduRId, E_NOT_OK);
+        CANTP_ENTER();
+        if (conn->State == CANTP_TX_WAIT_FC) {
+            if ((cfg->PaddingActivation != FALSE) && (canDl < CANTP_CLASSIC_DL)) {
+                conn->State = CANTP_TX_IDLE;
+                padError    = TRUE;
+                aborted     = TRUE;
+            } else {
+                aborted = CanTp_TxApplyFlowControl(cfg, conn, fs, data[ae + 1u], data[ae + 2u]);
+            }
+        } else if ((conn->State == CANTP_TX_WAIT_CONF) &&
+                   ((conn->Frame == CANTP_PCI_FF) ||
+                    ((conn->Frame == CANTP_PCI_CF) && (conn->BlockSize > 0u) && (conn->BlockCounter == 1u) &&
+                     (conn->Remaining > 0u)))) {
+            /* The receiver answered before our frame was confirmed: keep the flow
+             * control and use it as soon as the confirmation arrives.            */
+            conn->EarlyFc    = TRUE;
+            conn->EarlyFs    = fs;
+            conn->EarlyBs    = data[ae + 1u];
+            conn->EarlyStmin = data[ae + 2u];
+        } else {
+            /* unexpected flow control: ignore */
+        }
+        CANTP_EXIT();
+
+        if (aborted != FALSE) {
+            CANTP_RUNTIME_ERROR(CANTP_SID_RX_INDICATION, (padError != FALSE) ? CANTP_E_PADDING : CANTP_E_COM);
+            PduR_CanTpTxConfirmation(cfg->PduRId, E_NOT_OK);
+        }
     }
 }
 
@@ -865,112 +874,109 @@ static void CanTp_TxSendFrame(PduIdType txId)
     }
     CANTP_EXIT();
     if (claimed == FALSE) {
-        return;
-    }
-
-    if (cfg->AddressingFormat != CANTP_STANDARD) {
-        frame[pos] = cfg->TxAddress;
-        pos++;
-    }
-    if (kind == CANTP_PCI_SF) {
-        if (total <= ((PduLengthType)7u - (PduLengthType)pos)) {
-            frame[pos] = (uint8)total;
+        /* nothing to do */
+    } else {
+        if (cfg->AddressingFormat != CANTP_STANDARD) {
+            frame[pos] = cfg->TxAddress;
             pos++;
-        } else {
-            frame[pos]      = 0u;               /* CAN FD escape sequence */
-            frame[pos + 1u] = (uint8)total;
-            pos = (uint8)(pos + 2u);
         }
-        count = total;
-    } else if (kind == CANTP_PCI_FF) {
-        if (total <= CANTP_FF_DL_12BIT_MAX) {
-            frame[pos]      = (uint8)((CANTP_PCI_FF << 4) | (total >> 8));
-            frame[pos + 1u] = (uint8)total;
-            pos = (uint8)(pos + 2u);
-        } else {
-            frame[pos]      = (uint8)(CANTP_PCI_FF << 4);
-            frame[pos + 1u] = 0u;
-            frame[pos + 2u] = 0u;               /* PduLengthType is 16 bit wide */
-            frame[pos + 3u] = 0u;
-            frame[pos + 4u] = (uint8)(total >> 8);
-            frame[pos + 5u] = (uint8)total;
-            pos = (uint8)(pos + 6u);
-        }
-        count = (PduLengthType)(cfg->TxDl - pos);
-    } else {
-        frame[pos] = (uint8)((CANTP_PCI_CF << 4) | sn);
-        pos++;
-        count = (PduLengthType)(cfg->TxDl - pos);
-        if (count > remaining) {
-            count = remaining;
-        }
-    }
-
-    info.SduDataPtr  = &frame[pos];
-    info.MetaDataPtr = NULL_PTR;
-    info.SduLength   = count;
-    result = PduR_CanTpCopyTxData(cfg->PduRId, &info, NULL_PTR, &available);
-
-    if (result == BUFREQ_E_BUSY) {
-        /* No data yet: try again in the next cycle until N_Cs expires. */
-        CANTP_ENTER();
-        if (conn->State == CANTP_TX_SENDING) {
-            if (conn->Timer > 0u) {
-                conn->Timer--;
-            }
-            if (conn->Timer == 0u) {
-                conn->State = CANTP_TX_IDLE;
-                timeout     = TRUE;
+        if (kind == CANTP_PCI_SF) {
+            if (total <= ((PduLengthType)7u - (PduLengthType)pos)) {
+                frame[pos] = (uint8)total;
+                pos++;
             } else {
-                conn->State = CANTP_TX_WAIT_SEND;
+                frame[pos]      = 0u;               /* CAN FD escape sequence */
+                frame[pos + 1u] = (uint8)total;
+                pos = (uint8)(pos + 2u);
+            }
+            count = total;
+        } else if (kind == CANTP_PCI_FF) {
+            if (total <= CANTP_FF_DL_12BIT_MAX) {
+                frame[pos]      = (uint8)((CANTP_PCI_FF << 4) | (total >> 8));
+                frame[pos + 1u] = (uint8)total;
+                pos = (uint8)(pos + 2u);
+            } else {
+                frame[pos]      = (uint8)(CANTP_PCI_FF << 4);
+                frame[pos + 1u] = 0u;
+                frame[pos + 2u] = 0u;               /* PduLengthType is 16 bit wide */
+                frame[pos + 3u] = 0u;
+                frame[pos + 4u] = (uint8)(total >> 8);
+                frame[pos + 5u] = (uint8)total;
+                pos = (uint8)(pos + 6u);
+            }
+            count = (PduLengthType)(cfg->TxDl - pos);
+        } else {
+            frame[pos] = (uint8)((CANTP_PCI_CF << 4) | sn);
+            pos++;
+            count = (PduLengthType)(cfg->TxDl - pos);
+            if (count > remaining) {
+                count = remaining;
             }
         }
-        CANTP_EXIT();
-        if (timeout != FALSE) {
-            CANTP_RUNTIME_ERROR(CANTP_SID_MAIN_FUNCTION, CANTP_E_TX_COM);
-            PduR_CanTpTxConfirmation(cfg->PduRId, E_NOT_OK);
+
+        info.SduDataPtr  = &frame[pos];
+        info.MetaDataPtr = NULL_PTR;
+        info.SduLength   = count;
+        result = PduR_CanTpCopyTxData(cfg->PduRId, &info, NULL_PTR, &available);
+
+        if (result == BUFREQ_E_BUSY) {
+            /* No data yet: try again in the next cycle until N_Cs expires. */
+            CANTP_ENTER();
+            if (conn->State == CANTP_TX_SENDING) {
+                if (conn->Timer > 0u) {
+                    conn->Timer--;
+                }
+                if (conn->Timer == 0u) {
+                    conn->State = CANTP_TX_IDLE;
+                    timeout     = TRUE;
+                } else {
+                    conn->State = CANTP_TX_WAIT_SEND;
+                }
+            }
+            CANTP_EXIT();
+            if (timeout != FALSE) {
+                CANTP_RUNTIME_ERROR(CANTP_SID_MAIN_FUNCTION, CANTP_E_TX_COM);
+                PduR_CanTpTxConfirmation(cfg->PduRId, E_NOT_OK);
+            }
+        } else if (result != BUFREQ_OK) {
+            (void)CanTp_TxAbortIf(txId, CANTP_TX_SENDING);
+        } else {
+            length = (uint8)(pos + count);
+            if (length < CANTP_CLASSIC_DL) {
+                if (cfg->PaddingActivation != FALSE) {
+                    (void)memset(&frame[length], CanTp_ConfigPtr->PaddingByte, (size_t)CANTP_CLASSIC_DL - length);
+                    length = CANTP_CLASSIC_DL;
+                }
+            } else {
+                /* CAN FD frames exist in discrete lengths only: fill up to the next one. */
+                const uint8 padded = CanTp_FdRoundUp(length);
+
+                if (padded > length) {
+                    (void)memset(&frame[length], CanTp_ConfigPtr->PaddingByte, (size_t)padded - length);
+                    length = padded;
+                }
+            }
+
+            claimed = FALSE;
+            CANTP_ENTER();
+            if (conn->State == CANTP_TX_SENDING) {
+                conn->Remaining = (PduLengthType)(remaining - count);
+                conn->Sn        = (kind == CANTP_PCI_CF) ? (uint8)((sn + 1u) & 0x0Fu) : (uint8)1u;
+                conn->Timer     = CANTP_TICKS(cfg->NasTicks);
+                conn->State     = CANTP_TX_WAIT_CONF;
+                claimed         = TRUE;
+            }
+            CANTP_EXIT();
+            if (claimed == FALSE) {
+                /* cancelled while the data was fetched */
+            } else {
+                info.SduDataPtr = frame;
+                info.SduLength  = length;
+                if (CanIf_Transmit(cfg->TxNPduId, &info) != E_OK) {
+                    (void)CanTp_TxAbortIf(txId, CANTP_TX_WAIT_CONF);
+                }
+            }
         }
-        return;
-    }
-    if (result != BUFREQ_OK) {
-        (void)CanTp_TxAbortIf(txId, CANTP_TX_SENDING);
-        return;
-    }
-
-    length = (uint8)(pos + count);
-    if (length < CANTP_CLASSIC_DL) {
-        if (cfg->PaddingActivation != FALSE) {
-            (void)memset(&frame[length], CanTp_ConfigPtr->PaddingByte, (size_t)CANTP_CLASSIC_DL - length);
-            length = CANTP_CLASSIC_DL;
-        }
-    } else {
-        /* CAN FD frames exist in discrete lengths only: fill up to the next one. */
-        const uint8 padded = CanTp_FdRoundUp(length);
-
-        if (padded > length) {
-            (void)memset(&frame[length], CanTp_ConfigPtr->PaddingByte, (size_t)padded - length);
-            length = padded;
-        }
-    }
-
-    claimed = FALSE;
-    CANTP_ENTER();
-    if (conn->State == CANTP_TX_SENDING) {
-        conn->Remaining = (PduLengthType)(remaining - count);
-        conn->Sn        = (kind == CANTP_PCI_CF) ? (uint8)((sn + 1u) & 0x0Fu) : (uint8)1u;
-        conn->Timer     = CANTP_TICKS(cfg->NasTicks);
-        conn->State     = CANTP_TX_WAIT_CONF;
-        claimed         = TRUE;
-    }
-    CANTP_EXIT();
-    if (claimed == FALSE) {
-        return;                             /* cancelled while the data was fetched */
-    }
-
-    info.SduDataPtr = frame;
-    info.SduLength  = length;
-    if (CanIf_Transmit(cfg->TxNPduId, &info) != E_OK) {
-        (void)CanTp_TxAbortIf(txId, CANTP_TX_WAIT_CONF);
     }
 }
 
@@ -1051,42 +1057,42 @@ void CanTp_Init(const CanTp_ConfigType* CfgPtr)
     if (CanTp_ConfigIsValid(CfgPtr) == FALSE) {
         CanTp_ConfigPtr = NULL_PTR;
         CANTP_DET_REPORT(CANTP_SID_INIT, (CfgPtr == NULL_PTR) ? CANTP_E_PARAM_POINTER : CANTP_E_INIT_FAILED);
-        return;
+    } else {
+        (void)memset(CanTp_Rx, 0, sizeof(CanTp_Rx));
+        (void)memset(CanTp_Tx, 0, sizeof(CanTp_Tx));
+        for (i = 0u; i < CfgPtr->RxNSduCount; i++) {
+            CanTp_Rx[i].State     = CANTP_RX_IDLE;
+            CanTp_Rx[i].BlockSize = CfgPtr->RxNSdus[i].BlockSize;
+            CanTp_Rx[i].STmin     = CfgPtr->RxNSdus[i].STmin;
+        }
+        for (i = 0u; i < CfgPtr->TxNSduCount; i++) {
+            CanTp_Tx[i].State = CANTP_TX_IDLE;
+        }
+        CanTp_ConfigPtr = CfgPtr;
     }
-    (void)memset(CanTp_Rx, 0, sizeof(CanTp_Rx));
-    (void)memset(CanTp_Tx, 0, sizeof(CanTp_Tx));
-    for (i = 0u; i < CfgPtr->RxNSduCount; i++) {
-        CanTp_Rx[i].State     = CANTP_RX_IDLE;
-        CanTp_Rx[i].BlockSize = CfgPtr->RxNSdus[i].BlockSize;
-        CanTp_Rx[i].STmin     = CfgPtr->RxNSdus[i].STmin;
-    }
-    for (i = 0u; i < CfgPtr->TxNSduCount; i++) {
-        CanTp_Tx[i].State = CANTP_TX_IDLE;
-    }
-    CanTp_ConfigPtr = CfgPtr;
 }
 
 void CanTp_Shutdown(void)
 {
     if (CanTp_ConfigPtr == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_SHUTDOWN, CANTP_E_UNINIT);
-        return;
+    } else {
+        /* All connections are closed without notification. */
+        CanTp_ConfigPtr = NULL_PTR;
     }
-    /* All connections are closed without notification. */
-    CanTp_ConfigPtr = NULL_PTR;
 }
 
 void CanTp_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_GET_VERSION_INFO, CANTP_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = CANTP_VENDOR_ID;
+        versioninfo->moduleID         = CANTP_MODULE_ID;
+        versioninfo->sw_major_version = CANTP_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = CANTP_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = CANTP_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = CANTP_VENDOR_ID;
-    versioninfo->moduleID         = CANTP_MODULE_ID;
-    versioninfo->sw_major_version = CANTP_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = CANTP_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = CANTP_SW_PATCH_VERSION;
 }
 
 Std_ReturnType CanTp_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
@@ -1150,34 +1156,39 @@ Std_ReturnType CanTp_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
 
 Std_ReturnType CanTp_CancelTransmit(PduIdType TxPduId)
 {
+    Std_ReturnType retVal;
     CanTp_TxConnectionType* conn;
     boolean                 cancelled = FALSE;
 
     if (CanTp_ConfigPtr == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_CANCEL_TRANSMIT, CANTP_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (TxPduId >= CanTp_ConfigPtr->TxNSduCount) {
+        retVal = E_NOT_OK;
+    } else if (TxPduId >= CanTp_ConfigPtr->TxNSduCount) {
         CANTP_DET_REPORT(CANTP_SID_CANCEL_TRANSMIT, CANTP_E_PARAM_ID);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        conn = &CanTp_Tx[TxPduId];
+        CANTP_ENTER();
+        if (conn->State != CANTP_TX_IDLE) {
+            conn->State = CANTP_TX_IDLE;
+            cancelled   = TRUE;
+        }
+        CANTP_EXIT();
+        if (cancelled == FALSE) {
+            CANTP_RUNTIME_ERROR(CANTP_SID_CANCEL_TRANSMIT, CANTP_E_OPER_NOT_SUPPORTED);
+            retVal = E_NOT_OK;
+        } else {
+            PduR_CanTpTxConfirmation(CanTp_ConfigPtr->TxNSdus[TxPduId].PduRId, E_NOT_OK);
+            retVal = E_OK;
+        }
     }
-    conn = &CanTp_Tx[TxPduId];
-    CANTP_ENTER();
-    if (conn->State != CANTP_TX_IDLE) {
-        conn->State = CANTP_TX_IDLE;
-        cancelled   = TRUE;
-    }
-    CANTP_EXIT();
-    if (cancelled == FALSE) {
-        CANTP_RUNTIME_ERROR(CANTP_SID_CANCEL_TRANSMIT, CANTP_E_OPER_NOT_SUPPORTED);
-        return E_NOT_OK;
-    }
-    PduR_CanTpTxConfirmation(CanTp_ConfigPtr->TxNSdus[TxPduId].PduRId, E_NOT_OK);
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanTp_CancelReceive(PduIdType RxPduId)
 {
+    Std_ReturnType retVal;
     const CanTp_RxNSduConfigType* cfg;
     CanTp_RxConnectionType*       conn;
     boolean                       active;
@@ -1185,92 +1196,98 @@ Std_ReturnType CanTp_CancelReceive(PduIdType RxPduId)
 
     if (CanTp_ConfigPtr == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_CANCEL_RECEIVE, CANTP_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (RxPduId >= CanTp_ConfigPtr->RxNSduCount) {
+        retVal = E_NOT_OK;
+    } else if (RxPduId >= CanTp_ConfigPtr->RxNSduCount) {
         CANTP_DET_REPORT(CANTP_SID_CANCEL_RECEIVE, CANTP_E_PARAM_ID);
-        return E_NOT_OK;
-    }
-    cfg  = &CanTp_ConfigPtr->RxNSdus[RxPduId];
-    conn = &CanTp_Rx[RxPduId];
+        retVal = E_NOT_OK;
+    } else {
+        cfg  = &CanTp_ConfigPtr->RxNSdus[RxPduId];
+        conn = &CanTp_Rx[RxPduId];
 
-    CANTP_ENTER();
-    active = (boolean)((conn->State == CANTP_RX_WAIT_BUFFER) || (conn->State == CANTP_RX_SEND_FC) ||
-                       (conn->State == CANTP_RX_WAIT_FC_CONF) || (conn->State == CANTP_RX_WAIT_CF));
-    if ((active != FALSE) && (conn->FcStatus == CANTP_FS_OVFLW) &&
-        ((conn->State == CANTP_RX_SEND_FC) || (conn->State == CANTP_RX_WAIT_FC_CONF))) {
-        active = FALSE;                     /* message was refused, nothing to cancel */
-    }
-    if (active != FALSE) {
-        const uint8 ae = CanTp_AddressLength(cfg->AddressingFormat);
-        const PduLengthType cfMax = (PduLengthType)(conn->RxDl - 1u - ae);
+        CANTP_ENTER();
+        active = (boolean)((conn->State == CANTP_RX_WAIT_BUFFER) || (conn->State == CANTP_RX_SEND_FC) ||
+                           (conn->State == CANTP_RX_WAIT_FC_CONF) || (conn->State == CANTP_RX_WAIT_CF));
+        if ((active != FALSE) && (conn->FcStatus == CANTP_FS_OVFLW) &&
+            ((conn->State == CANTP_RX_SEND_FC) || (conn->State == CANTP_RX_WAIT_FC_CONF))) {
+            active = FALSE;                     /* message was refused, nothing to cancel */
+        }
+        if (active != FALSE) {
+            const uint8 ae = CanTp_AddressLength(cfg->AddressingFormat);
+            const PduLengthType cfMax = (PduLengthType)(conn->RxDl - 1u - ae);
 
-        /* Not allowed once the last consecutive frame is awaited. */
-        if (!((conn->State == CANTP_RX_WAIT_CF) && (conn->Remaining <= cfMax))) {
-            conn->State = CANTP_RX_IDLE;
-            cancelled   = TRUE;
+            /* Not allowed once the last consecutive frame is awaited. */
+            if (!((conn->State == CANTP_RX_WAIT_CF) && (conn->Remaining <= cfMax))) {
+                conn->State = CANTP_RX_IDLE;
+                cancelled   = TRUE;
+            }
+        }
+        CANTP_EXIT();
+
+        if (active == FALSE) {
+            CANTP_RUNTIME_ERROR(CANTP_SID_CANCEL_RECEIVE, CANTP_E_OPER_NOT_SUPPORTED);
+            retVal = E_NOT_OK;
+        } else if (cancelled == FALSE) {
+            retVal = E_NOT_OK;
+        } else {
+            PduR_CanTpRxIndication(cfg->PduRId, E_NOT_OK);
+            retVal = E_OK;
         }
     }
-    CANTP_EXIT();
 
-    if (active == FALSE) {
-        CANTP_RUNTIME_ERROR(CANTP_SID_CANCEL_RECEIVE, CANTP_E_OPER_NOT_SUPPORTED);
-        return E_NOT_OK;
-    }
-    if (cancelled == FALSE) {
-        return E_NOT_OK;
-    }
-    PduR_CanTpRxIndication(cfg->PduRId, E_NOT_OK);
-    return E_OK;
+    return retVal;
 }
 
 Std_ReturnType CanTp_ChangeParameter(PduIdType id, TPParameterType parameter, uint16 value)
 {
+    Std_ReturnType retVal;
     CanTp_RxConnectionType* conn;
     Std_ReturnType          result = E_NOT_OK;
 
     if (CanTp_ConfigPtr == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_CHANGE_PARAMETER, CANTP_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if ((id >= CanTp_ConfigPtr->RxNSduCount) || ((parameter != TP_STMIN) && (parameter != TP_BS))) {
+        retVal = E_NOT_OK;
+    } else if ((id >= CanTp_ConfigPtr->RxNSduCount) || ((parameter != TP_STMIN) && (parameter != TP_BS))) {
         CANTP_DET_REPORT(CANTP_SID_CHANGE_PARAMETER, CANTP_E_PARAM_ID);
-        return E_NOT_OK;
-    }
-    if ((value > 0xFFu) || ((parameter == TP_STMIN) && (CanTp_IsValidStmin(value) == FALSE))) {
+        retVal = E_NOT_OK;
+    } else if ((value > 0xFFu) || ((parameter == TP_STMIN) && (CanTp_IsValidStmin(value) == FALSE))) {
         CANTP_DET_REPORT(CANTP_SID_CHANGE_PARAMETER, CANTP_E_PARAM_CONFIG);
-        return E_NOT_OK;
-    }
-    conn = &CanTp_Rx[id];
-    CANTP_ENTER();
-    if (conn->State == CANTP_RX_IDLE) {     /* not while a reception is in progress */
-        if (parameter == TP_STMIN) {
-            conn->STmin = (uint8)value;
-        } else {
-            conn->BlockSize = (uint8)value;
+        retVal = E_NOT_OK;
+    } else {
+        conn = &CanTp_Rx[id];
+        CANTP_ENTER();
+        if (conn->State == CANTP_RX_IDLE) {     /* not while a reception is in progress */
+            if (parameter == TP_STMIN) {
+                conn->STmin = (uint8)value;
+            } else {
+                conn->BlockSize = (uint8)value;
+            }
+            result = E_OK;
         }
-        result = E_OK;
+        CANTP_EXIT();
+        retVal = result;
     }
-    CANTP_EXIT();
-    return result;
+
+    return retVal;
 }
 
 Std_ReturnType CanTp_ReadParameter(PduIdType id, TPParameterType parameter, uint16* value)
 {
+    Std_ReturnType retVal;
     if (CanTp_ConfigPtr == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_READ_PARAMETER, CANTP_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if ((id >= CanTp_ConfigPtr->RxNSduCount) || ((parameter != TP_STMIN) && (parameter != TP_BS))) {
+        retVal = E_NOT_OK;
+    } else if ((id >= CanTp_ConfigPtr->RxNSduCount) || ((parameter != TP_STMIN) && (parameter != TP_BS))) {
         CANTP_DET_REPORT(CANTP_SID_READ_PARAMETER, CANTP_E_PARAM_ID);
-        return E_NOT_OK;
-    }
-    if (value == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (value == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_READ_PARAMETER, CANTP_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *value = (parameter == TP_STMIN) ? (uint16)CanTp_Rx[id].STmin : (uint16)CanTp_Rx[id].BlockSize;
+        retVal = E_OK;
     }
-    *value = (parameter == TP_STMIN) ? (uint16)CanTp_Rx[id].STmin : (uint16)CanTp_Rx[id].BlockSize;
-    return E_OK;
+
+    return retVal;
 }
 
 void CanTp_MainFunction(void)
@@ -1278,16 +1295,17 @@ void CanTp_MainFunction(void)
     PduIdType i;
 
     if (CanTp_ConfigPtr == NULL_PTR) {
-        return;
-    }
-    for (i = 0u; i < CanTp_ConfigPtr->RxNSduCount; i++) {
-        if (CanTp_Rx[i].State != CANTP_RX_IDLE) {
-            CanTp_RxMainFunction(i);
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < CanTp_ConfigPtr->RxNSduCount; i++) {
+            if (CanTp_Rx[i].State != CANTP_RX_IDLE) {
+                CanTp_RxMainFunction(i);
+            }
         }
-    }
-    for (i = 0u; i < CanTp_ConfigPtr->TxNSduCount; i++) {
-        if (CanTp_Tx[i].State != CANTP_TX_IDLE) {
-            CanTp_TxMainFunction(i);
+        for (i = 0u; i < CanTp_ConfigPtr->TxNSduCount; i++) {
+            if (CanTp_Tx[i].State != CANTP_TX_IDLE) {
+                CanTp_TxMainFunction(i);
+            }
         }
     }
 }

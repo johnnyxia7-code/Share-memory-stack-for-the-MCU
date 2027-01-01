@@ -102,26 +102,30 @@ static uint32 Com_SignalLastByte(const Com_SignalType* sig)
 /* C object -> raw value (not yet limited to the signal width). */
 static uint64 Com_LoadValue(Com_SignalTypeType type, const void* ptr)
 {
+    uint64 retVal;
     uint64 raw = 0u;
 
     if (ptr == NULL_PTR) {
-        return 0u;
+        retVal = 0u;
+    } else {
+        switch (type) {
+            case COM_BOOLEAN: raw = (*(const boolean*)ptr != FALSE) ? (uint64)1u : (uint64)0u;      break;
+            case COM_UINT8:   raw = *(const uint8*)ptr;                             break;
+            case COM_SINT8:   raw = (uint64)(sint64)(*(const sint8*)ptr);           break;
+            case COM_UINT16:  raw = *(const uint16*)ptr;                            break;
+            case COM_SINT16:  raw = (uint64)(sint64)(*(const sint16*)ptr);          break;
+            case COM_UINT32:  raw = *(const uint32*)ptr;                            break;
+            case COM_SINT32:  raw = (uint64)(sint64)(*(const sint32*)ptr);          break;
+            case COM_UINT64:  raw = *(const uint64*)ptr;                            break;
+            case COM_SINT64:  raw = (uint64)(*(const sint64*)ptr);                  break;
+            case COM_FLOAT32: { uint32 bits; (void)memcpy(&bits, ptr, sizeof(bits)); raw = bits; } break;
+            case COM_FLOAT64: (void)memcpy(&raw, ptr, sizeof(raw));                 break;
+            default:          /* COM_UINT8_N is handled by the callers */           break;
+        }
+        retVal = raw;
     }
-    switch (type) {
-        case COM_BOOLEAN: raw = (*(const boolean*)ptr != FALSE) ? (uint64)1u : (uint64)0u;      break;
-        case COM_UINT8:   raw = *(const uint8*)ptr;                             break;
-        case COM_SINT8:   raw = (uint64)(sint64)(*(const sint8*)ptr);           break;
-        case COM_UINT16:  raw = *(const uint16*)ptr;                            break;
-        case COM_SINT16:  raw = (uint64)(sint64)(*(const sint16*)ptr);          break;
-        case COM_UINT32:  raw = *(const uint32*)ptr;                            break;
-        case COM_SINT32:  raw = (uint64)(sint64)(*(const sint32*)ptr);          break;
-        case COM_UINT64:  raw = *(const uint64*)ptr;                            break;
-        case COM_SINT64:  raw = (uint64)(*(const sint64*)ptr);                  break;
-        case COM_FLOAT32: { uint32 bits; (void)memcpy(&bits, ptr, sizeof(bits)); raw = bits; } break;
-        case COM_FLOAT64: (void)memcpy(&raw, ptr, sizeof(raw));                 break;
-        default:          /* COM_UINT8_N is handled by the callers */           break;
-    }
-    return raw;
+
+    return retVal;
 }
 
 /* Raw value -> C object. */
@@ -204,51 +208,55 @@ static boolean Com_CopySignal(const Com_SignalType* sig, uint8* dst, const uint8
 
 static boolean Com_EvalFilter(const Com_SignalType* sig, Com_SignalRamType* ram, uint64 raw)
 {
+    boolean retVal;
     const Com_FilterType* f = sig->filter;
     boolean               result = TRUE;
 
     if (f == NULL_PTR) {
-        return TRUE;
-    }
-    switch (f->algorithm) {
-        case COM_FILTER_NEVER:
-            result = FALSE;
-            break;
-        case COM_FILTER_MASKED_NEW_EQUALS_X:
-            result = (boolean)((raw & f->mask) == f->x);
-            break;
-        case COM_FILTER_MASKED_NEW_DIFFERS_X:
-            result = (boolean)((raw & f->mask) != f->x);
-            break;
-        case COM_FILTER_MASKED_NEW_DIFFERS_MASKED_OLD:
-            result = (boolean)((raw & f->mask) != (ram->filterOld & f->mask));
-            break;
-        case COM_FILTER_NEW_IS_WITHIN:
-        case COM_FILTER_NEW_IS_OUTSIDE: {
-            boolean within;
+        retVal = TRUE;
+    } else {
+        switch (f->algorithm) {
+            case COM_FILTER_NEVER:
+                result = FALSE;
+                break;
+            case COM_FILTER_MASKED_NEW_EQUALS_X:
+                result = (boolean)((raw & f->mask) == f->x);
+                break;
+            case COM_FILTER_MASKED_NEW_DIFFERS_X:
+                result = (boolean)((raw & f->mask) != f->x);
+                break;
+            case COM_FILTER_MASKED_NEW_DIFFERS_MASKED_OLD:
+                result = (boolean)((raw & f->mask) != (ram->filterOld & f->mask));
+                break;
+            case COM_FILTER_NEW_IS_WITHIN:
+            case COM_FILTER_NEW_IS_OUTSIDE: {
+                boolean within;
 
-            if (Com_IsSigned(sig->type) == TRUE) {
-                sint64 value = Com_SignExtend(raw, sig->bitSize);
-                within = (boolean)((value >= f->min) && (value <= f->max));
-            } else {
-                within = (boolean)((raw >= (uint64)f->min) && (raw <= (uint64)f->max));
+                if (Com_IsSigned(sig->type) == TRUE) {
+                    sint64 value = Com_SignExtend(raw, sig->bitSize);
+                    within = (boolean)((value >= f->min) && (value <= f->max));
+                } else {
+                    within = (boolean)((raw >= (uint64)f->min) && (raw <= (uint64)f->max));
+                }
+                result = (f->algorithm == COM_FILTER_NEW_IS_WITHIN) ? within : (boolean)(within == FALSE);
+                break;
             }
-            result = (f->algorithm == COM_FILTER_NEW_IS_WITHIN) ? within : (boolean)(within == FALSE);
-            break;
+            case COM_FILTER_ONE_EVERY_N:
+                result = (boolean)(ram->occurrence == f->offset);
+                ram->occurrence++;
+                if (ram->occurrence >= f->period) {
+                    ram->occurrence = 0u;
+                }
+                break;
+            case COM_FILTER_ALWAYS:
+            default:
+                result = TRUE;
+                break;
         }
-        case COM_FILTER_ONE_EVERY_N:
-            result = (boolean)(ram->occurrence == f->offset);
-            ram->occurrence++;
-            if (ram->occurrence >= f->period) {
-                ram->occurrence = 0u;
-            }
-            break;
-        case COM_FILTER_ALWAYS:
-        default:
-            result = TRUE;
-            break;
+        retVal = result;
     }
-    return result;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -377,20 +385,21 @@ static void Com_ApplyTms(const Com_IpduType* ipdu, Com_IpduRamType* ram, boolean
     const Com_TxModeType* mode;
 
     if (ram->tms == tms) {
-        return;
-    }
-    ram->tms = tms;
-    mode     = Com_CurrentTxMode(ipdu, ram);
-    ram->repetitionsLeft = 0u;
+        /* nothing to do */
+    } else {
+        ram->tms = tms;
+        mode     = Com_CurrentTxMode(ipdu, ram);
+        ram->repetitionsLeft = 0u;
 
-    if ((mode->mode == COM_TX_MODE_PERIODIC) || (mode->mode == COM_TX_MODE_MIXED)) {
-        /* Explicit switches honour the time offset, switches caused by a signal
-         * start the new cycle with the next main function (SWS_Com_00495).   */
-        ram->periodTimer = (useOffset == TRUE) ? mode->timeOffset : 0u;
-    }
-    if ((useOffset == FALSE) && (mode->mode == COM_TX_MODE_DIRECT)) {
-        ram->txRequest       = TRUE;        /* SWS_Com_00582 */
-        ram->txRequestRepeat = TRUE;
+        if ((mode->mode == COM_TX_MODE_PERIODIC) || (mode->mode == COM_TX_MODE_MIXED)) {
+            /* Explicit switches honour the time offset, switches caused by a signal
+             * start the new cycle with the next main function (SWS_Com_00495).   */
+            ram->periodTimer = (useOffset == TRUE) ? mode->timeOffset : 0u;
+        }
+        if ((useOffset == FALSE) && (mode->mode == COM_TX_MODE_DIRECT)) {
+            ram->txRequest       = TRUE;        /* SWS_Com_00582 */
+            ram->txRequestRepeat = TRUE;
+        }
     }
 }
 
@@ -571,31 +580,31 @@ static void Com_TransmitIpdu(uint16 ipduIdx, boolean cyclic)
     info.SduLength   = ipdu->length;
 
     if ((ipdu->txCallout != NULL_PTR) && (ipdu->txCallout(ipduIdx, &info) == FALSE)) {
-        return;                                 /* the callout vetoed this transmission */
-    }
-
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    if ((ipdu->minimumDelayTime > 0u) &&
-        ((cyclic == FALSE) || (Com_ConfigPtr->enableMdtForCyclicTransmission == TRUE))) {
-        ram->mdtTimer = ipdu->minimumDelayTime;                 /* SWS_Com_00698 */
-    }
-    ram->awaitingConf = TRUE;
-    if ((ipdu->txTimeout > 0u) && (ram->txTimeoutTimer == 0u)) {
-        ram->txTimeoutTimer = ipdu->txTimeout;
-    }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-
-    if (PduR_ComTransmit(ipdu->pduRHandleId, &info) == E_OK) {
-        if (ipdu->clearUpdateBit == COM_CLEAR_UPDATE_BIT_TRANSMIT) {
-            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-            Com_ClearUpdateBits(ipdu);
-            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-        }
+        /* the callout vetoed this transmission */
     } else {
         SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-        ram->awaitingConf = FALSE;
+        if ((ipdu->minimumDelayTime > 0u) &&
+            ((cyclic == FALSE) || (Com_ConfigPtr->enableMdtForCyclicTransmission == TRUE))) {
+            ram->mdtTimer = ipdu->minimumDelayTime;                 /* SWS_Com_00698 */
+        }
+        ram->awaitingConf = TRUE;
+        if ((ipdu->txTimeout > 0u) && (ram->txTimeoutTimer == 0u)) {
+            ram->txTimeoutTimer = ipdu->txTimeout;
+        }
         SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-        (void)Det_ReportRuntimeError(COM_MODULE_ID, 0u, COM_SID_MAIN_FUNCTION_TX, COM_E_SKIPPED_TRANSMISSION);
+
+        if (PduR_ComTransmit(ipdu->pduRHandleId, &info) == E_OK) {
+            if (ipdu->clearUpdateBit == COM_CLEAR_UPDATE_BIT_TRANSMIT) {
+                SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+                Com_ClearUpdateBits(ipdu);
+                SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+            }
+        } else {
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            ram->awaitingConf = FALSE;
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+            (void)Det_ReportRuntimeError(COM_MODULE_ID, 0u, COM_SID_MAIN_FUNCTION_TX, COM_E_SKIPPED_TRANSMISSION);
+        }
     }
 }
 
@@ -617,17 +626,18 @@ static void Com_TriggerByProperty(uint16 ipduIdx, Com_TransferPropertyType prope
         default:                                                                            break;
     }
     if (trigger == FALSE) {
-        return;
-    }
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    mode = Com_CurrentTxMode(ipdu, ram)->mode;
-    if ((mode == COM_TX_MODE_DIRECT) || (mode == COM_TX_MODE_MIXED)) {
-        ram->txRequest = TRUE;
-        if (repeat == TRUE) {
-            ram->txRequestRepeat = TRUE;
+        /* nothing to do */
+    } else {
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        mode = Com_CurrentTxMode(ipdu, ram)->mode;
+        if ((mode == COM_TX_MODE_DIRECT) || (mode == COM_TX_MODE_MIXED)) {
+            ram->txRequest = TRUE;
+            if (repeat == TRUE) {
+                ram->txRequestRepeat = TRUE;
+            }
         }
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
     }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -636,45 +646,53 @@ static void Com_TriggerByProperty(uint16 ipduIdx, Com_TransferPropertyType prope
 
 static const Com_SignalType* Com_GetSignal(Com_SignalIdType id, uint8 apiId, Com_IpduDirectionType direction)
 {
+    const Com_SignalType* retVal;
     const Com_SignalType* sig;
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(apiId, COM_E_UNINIT);
-        return NULL_PTR;
-    }
-    if (id >= Com_ConfigPtr->numSignals) {
+        retVal = NULL_PTR;
+    } else if (id >= Com_ConfigPtr->numSignals) {
         COM_DET_REPORT(apiId, COM_E_PARAM);
-        return NULL_PTR;
+        retVal = NULL_PTR;
+    } else {
+        sig = &Com_ConfigPtr->signals[id];
+        if (Com_ConfigPtr->ipdus[sig->ipduId].direction != direction) {
+            COM_DET_REPORT(apiId, COM_E_PARAM);
+            retVal = NULL_PTR;
+        } else {
+            (void)apiId;
+            retVal = sig;
+        }
     }
-    sig = &Com_ConfigPtr->signals[id];
-    if (Com_ConfigPtr->ipdus[sig->ipduId].direction != direction) {
-        COM_DET_REPORT(apiId, COM_E_PARAM);
-        return NULL_PTR;
-    }
-    (void)apiId;
-    return sig;
+
+    return retVal;
 }
 
 static const Com_SignalGroupType* Com_GetGroup(Com_SignalGroupIdType id, uint8 apiId,
                                                Com_IpduDirectionType direction)
 {
+    const Com_SignalGroupType* retVal;
     const Com_SignalGroupType* grp;
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(apiId, COM_E_UNINIT);
-        return NULL_PTR;
-    }
-    if (id >= Com_ConfigPtr->numSignalGroups) {
+        retVal = NULL_PTR;
+    } else if (id >= Com_ConfigPtr->numSignalGroups) {
         COM_DET_REPORT(apiId, COM_E_PARAM);
-        return NULL_PTR;
+        retVal = NULL_PTR;
+    } else {
+        grp = &Com_ConfigPtr->signalGroups[id];
+        if (Com_ConfigPtr->ipdus[grp->ipduId].direction != direction) {
+            COM_DET_REPORT(apiId, COM_E_PARAM);
+            retVal = NULL_PTR;
+        } else {
+            (void)apiId;
+            retVal = grp;
+        }
     }
-    grp = &Com_ConfigPtr->signalGroups[id];
-    if (Com_ConfigPtr->ipdus[grp->ipduId].direction != direction) {
-        COM_DET_REPORT(apiId, COM_E_PARAM);
-        return NULL_PTR;
-    }
-    (void)apiId;
-    return grp;
+
+    return retVal;
 }
 
 /* Structural validation of a configuration before it is accepted. */
@@ -792,27 +810,27 @@ void Com_Init(const Com_ConfigType* config)
     Com_Status = COM_UNINIT;
     if (Com_ConfigIsValid(config) == FALSE) {
         COM_DET_REPORT(COM_SID_INIT, COM_E_INIT_FAILED);
-        return;
-    }
-    Com_ConfigPtr = config;
+    } else {
+        Com_ConfigPtr = config;
 
-    for (i = 0u; i < COM_ARRAY_SIZE(COM_MAX_IPDU_GROUPS); i++) {
-        Com_IpduGroupStarted[i] = FALSE;
-        Com_IpduGroupDm[i]      = FALSE;
-    }
-    for (i = 0u; i < config->numIpdus; i++) {
-        (void)memset(&Com_IpduRam[i], 0, sizeof(Com_IpduRam[i]));
-        Com_InitIpduData(i);
-        if (config->ipdus[i].numIpduGroups == 0u) {
-            /* I-PDUs outside of any group are permanently started and monitored. */
-            Com_StartIpdu(i, FALSE);
-            if (config->ipdus[i].direction == COM_RECEIVE) {
-                Com_IpduRam[i].dmEnabled = TRUE;
-                Com_StartRxDeadlineMonitoring(i);
+        for (i = 0u; i < COM_ARRAY_SIZE(COM_MAX_IPDU_GROUPS); i++) {
+            Com_IpduGroupStarted[i] = FALSE;
+            Com_IpduGroupDm[i]      = FALSE;
+        }
+        for (i = 0u; i < config->numIpdus; i++) {
+            (void)memset(&Com_IpduRam[i], 0, sizeof(Com_IpduRam[i]));
+            Com_InitIpduData(i);
+            if (config->ipdus[i].numIpduGroups == 0u) {
+                /* I-PDUs outside of any group are permanently started and monitored. */
+                Com_StartIpdu(i, FALSE);
+                if (config->ipdus[i].direction == COM_RECEIVE) {
+                    Com_IpduRam[i].dmEnabled = TRUE;
+                    Com_StartRxDeadlineMonitoring(i);
+                }
             }
         }
+        Com_Status = COM_INIT;
     }
-    Com_Status = COM_INIT;
 }
 
 void Com_DeInit(void)
@@ -820,17 +838,18 @@ void Com_DeInit(void)
     uint16 i;
 
     if (Com_Status != COM_INIT) {
-        return;
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
+            Com_IpduRam[i].active    = FALSE;
+            Com_IpduRam[i].dmEnabled = FALSE;
+        }
+        for (i = 0u; i < COM_ARRAY_SIZE(COM_MAX_IPDU_GROUPS); i++) {
+            Com_IpduGroupStarted[i] = FALSE;
+            Com_IpduGroupDm[i]      = FALSE;
+        }
+        Com_Status = COM_UNINIT;
     }
-    for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
-        Com_IpduRam[i].active    = FALSE;
-        Com_IpduRam[i].dmEnabled = FALSE;
-    }
-    for (i = 0u; i < COM_ARRAY_SIZE(COM_MAX_IPDU_GROUPS); i++) {
-        Com_IpduGroupStarted[i] = FALSE;
-        Com_IpduGroupDm[i]      = FALSE;
-    }
-    Com_Status = COM_UNINIT;
 }
 
 void Com_IpduGroupStart(Com_IpduGroupIdType IpduGroupId, boolean initialize)
@@ -839,25 +858,23 @@ void Com_IpduGroupStart(Com_IpduGroupIdType IpduGroupId, boolean initialize)
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_IPDU_GROUP_START, COM_E_UNINIT);
-        return;
-    }
-    if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
+    } else if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
         COM_DET_REPORT(COM_SID_IPDU_GROUP_START, COM_E_PARAM);
-        return;
-    }
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    Com_IpduGroupStarted[IpduGroupId] = TRUE;
-    for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
-        const Com_IpduType* ipdu = &Com_ConfigPtr->ipdus[i];
+    } else {
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        Com_IpduGroupStarted[IpduGroupId] = TRUE;
+        for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
+            const Com_IpduType* ipdu = &Com_ConfigPtr->ipdus[i];
 
-        if ((Com_IpduInGroup(ipdu, IpduGroupId) == TRUE) && (Com_IpduRam[i].active == FALSE)) {
-            Com_StartIpdu(i, initialize);
-            if ((ipdu->direction == COM_RECEIVE) && (Com_IpduRam[i].dmEnabled == TRUE)) {
-                Com_StartRxDeadlineMonitoring(i);
+            if ((Com_IpduInGroup(ipdu, IpduGroupId) == TRUE) && (Com_IpduRam[i].active == FALSE)) {
+                Com_StartIpdu(i, initialize);
+                if ((ipdu->direction == COM_RECEIVE) && (Com_IpduRam[i].dmEnabled == TRUE)) {
+                    Com_StartRxDeadlineMonitoring(i);
+                }
             }
         }
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
     }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 }
 
 void Com_IpduGroupStop(Com_IpduGroupIdType IpduGroupId)
@@ -866,38 +883,36 @@ void Com_IpduGroupStop(Com_IpduGroupIdType IpduGroupId)
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_IPDU_GROUP_STOP, COM_E_UNINIT);
-        return;
-    }
-    if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
+    } else if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
         COM_DET_REPORT(COM_SID_IPDU_GROUP_STOP, COM_E_PARAM);
-        return;
-    }
-    Com_IpduGroupStarted[IpduGroupId] = FALSE;
-    for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
-        const Com_IpduType* ipdu = &Com_ConfigPtr->ipdus[i];
-        Com_IpduRamType*    ram  = &Com_IpduRam[i];
-        boolean             outstanding = FALSE;
+    } else {
+        Com_IpduGroupStarted[IpduGroupId] = FALSE;
+        for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
+            const Com_IpduType* ipdu = &Com_ConfigPtr->ipdus[i];
+            Com_IpduRamType*    ram  = &Com_IpduRam[i];
+            boolean             outstanding = FALSE;
 
-        if ((Com_IpduInGroup(ipdu, IpduGroupId) == FALSE) || (ram->active == FALSE) ||
-            (Com_AnyGroupSet(ipdu, Com_IpduGroupStarted) == TRUE)) {
-            continue;
-        }
-        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-        ram->active = FALSE;
-        outstanding = (boolean)((ipdu->direction == COM_SEND) &&
-                                ((ram->awaitingConf == TRUE) || (ram->txRequest == TRUE) ||
-                                 (ram->sendDirect == TRUE) || (ram->repetitionsLeft > 0u)));
-        ram->awaitingConf    = FALSE;
-        ram->txRequest       = FALSE;
-        ram->txRequestRepeat = FALSE;
-        ram->sendDirect      = FALSE;
-        ram->sendCyclic      = FALSE;
-        ram->repetitionsLeft = 0u;
-        ram->txTimeoutTimer  = 0u;
-        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+            if ((Com_IpduInGroup(ipdu, IpduGroupId) == FALSE) || (ram->active == FALSE) ||
+                (Com_AnyGroupSet(ipdu, Com_IpduGroupStarted) == TRUE)) {
+                continue;
+            }
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            ram->active = FALSE;
+            outstanding = (boolean)((ipdu->direction == COM_SEND) &&
+                                    ((ram->awaitingConf == TRUE) || (ram->txRequest == TRUE) ||
+                                     (ram->sendDirect == TRUE) || (ram->repetitionsLeft > 0u)));
+            ram->awaitingConf    = FALSE;
+            ram->txRequest       = FALSE;
+            ram->txRequestRepeat = FALSE;
+            ram->sendDirect      = FALSE;
+            ram->sendCyclic      = FALSE;
+            ram->repetitionsLeft = 0u;
+            ram->txTimeoutTimer  = 0u;
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-        if (outstanding == TRUE) {
-            Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ERROR);           /* SWS_Com_00479 */
+            if (outstanding == TRUE) {
+                Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ERROR);           /* SWS_Com_00479 */
+            }
         }
     }
 }
@@ -927,28 +942,24 @@ void Com_EnableReceptionDM(Com_IpduGroupIdType IpduGroupId)
 {
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_ENABLE_RECEPTION_DM, COM_E_UNINIT);
-        return;
-    }
-    if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
+    } else if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
         COM_DET_REPORT(COM_SID_ENABLE_RECEPTION_DM, COM_E_PARAM);
-        return;
+    } else {
+        Com_IpduGroupDm[IpduGroupId] = TRUE;
+        Com_UpdateReceptionDm(IpduGroupId);
     }
-    Com_IpduGroupDm[IpduGroupId] = TRUE;
-    Com_UpdateReceptionDm(IpduGroupId);
 }
 
 void Com_DisableReceptionDM(Com_IpduGroupIdType IpduGroupId)
 {
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_DISABLE_RECEPTION_DM, COM_E_UNINIT);
-        return;
-    }
-    if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
+    } else if (IpduGroupId >= Com_ConfigPtr->numIpduGroups) {
         COM_DET_REPORT(COM_SID_DISABLE_RECEPTION_DM, COM_E_PARAM);
-        return;
+    } else {
+        Com_IpduGroupDm[IpduGroupId] = FALSE;
+        Com_UpdateReceptionDm(IpduGroupId);
     }
-    Com_IpduGroupDm[IpduGroupId] = FALSE;
-    Com_UpdateReceptionDm(IpduGroupId);
 }
 
 Com_StatusType Com_GetStatus(void)
@@ -960,13 +971,13 @@ void Com_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         COM_DET_REPORT(COM_SID_GET_VERSION_INFO, COM_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = COM_VENDOR_ID;
+        versioninfo->moduleID         = COM_MODULE_ID;
+        versioninfo->sw_major_version = COM_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = COM_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = COM_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = COM_VENDOR_ID;
-    versioninfo->moduleID         = COM_MODULE_ID;
-    versioninfo->sw_major_version = COM_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = COM_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = COM_SW_PATCH_VERSION;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -978,6 +989,7 @@ void Com_GetVersionInfo(Std_VersionInfoType* versioninfo)
 static uint8 Com_SendInternal(Com_SignalIdType SignalId, const Com_SignalType* sig, uint64 raw,
                               const uint8* bytes)
 {
+    uint8 retVal;
     const Com_IpduType* ipdu    = &Com_ConfigPtr->ipdus[sig->ipduId];
     Com_IpduRamType*    ram     = &Com_IpduRam[sig->ipduId];
     Com_SignalRamType*  sram    = &Com_SignalRam[SignalId];
@@ -990,72 +1002,83 @@ static uint8 Com_SendInternal(Com_SignalIdType SignalId, const Com_SignalType* s
 
         if (grp->shadowBuffer == NULL_PTR) {
             COM_DET_REPORT(COM_SID_SEND_SIGNAL, COM_E_PARAM);
-            return COM_SERVICE_NOT_AVAILABLE;
+            retVal = COM_SERVICE_NOT_AVAILABLE;
+        } else {
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            if (sig->type == COM_UINT8_N) {
+                (void)memcpy(&grp->shadowBuffer[sig->bitPosition >> 3], bytes, (size_t)(sig->bitSize >> 3));
+            } else {
+                Com_WriteSignalRaw(sig, grp->shadowBuffer, raw);
+            }
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+            retVal = (ram->active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
         }
+    } else {
         SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
         if (sig->type == COM_UINT8_N) {
-            (void)memcpy(&grp->shadowBuffer[sig->bitPosition >> 3], bytes, (size_t)(sig->bitSize >> 3));
+            uint8* dst = &ipdu->buffer[sig->bitPosition >> 3];
+
+            changed = (boolean)(memcmp(dst, bytes, (size_t)(sig->bitSize >> 3)) != 0);
+            (void)memcpy(dst, bytes, (size_t)(sig->bitSize >> 3));
         } else {
-            Com_WriteSignalRaw(sig, grp->shadowBuffer, raw);
+            uint64 masked = raw & Com_MaskOf(sig->bitSize);
+
+            changed = (boolean)(masked != Com_ReadSignalRaw(sig, ipdu->buffer));
+            Com_WriteSignalRaw(sig, ipdu->buffer, masked);
+            if (sig->filter != NULL_PTR) {
+                sram->tmc       = Com_EvalFilter(sig, sram, masked);
+                sram->filterOld = masked;
+                Com_ApplyTms(ipdu, ram, Com_EvalTms(ipdu), FALSE);
+            }
         }
+        if (sig->updateBitPosition != COM_NO_UPDATE_BIT) {
+            Com_SetBit(ipdu->buffer, sig->updateBitPosition, TRUE);
+        }
+        active = ram->active;
         SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-        return (ram->active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
-    }
 
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    if (sig->type == COM_UINT8_N) {
-        uint8* dst = &ipdu->buffer[sig->bitPosition >> 3];
-
-        changed = (boolean)(memcmp(dst, bytes, (size_t)(sig->bitSize >> 3)) != 0);
-        (void)memcpy(dst, bytes, (size_t)(sig->bitSize >> 3));
-    } else {
-        uint64 masked = raw & Com_MaskOf(sig->bitSize);
-
-        changed = (boolean)(masked != Com_ReadSignalRaw(sig, ipdu->buffer));
-        Com_WriteSignalRaw(sig, ipdu->buffer, masked);
-        if (sig->filter != NULL_PTR) {
-            sram->tmc       = Com_EvalFilter(sig, sram, masked);
-            sram->filterOld = masked;
-            Com_ApplyTms(ipdu, ram, Com_EvalTms(ipdu), FALSE);
+        if (active == FALSE) {
+            retVal = COM_SERVICE_NOT_AVAILABLE;       /* the value is stored nevertheless (SWS_Com_00334) */
+        } else {
+            Com_TriggerByProperty(sig->ipduId, sig->transferProperty, changed);
+            retVal = E_OK;
         }
     }
-    if (sig->updateBitPosition != COM_NO_UPDATE_BIT) {
-        Com_SetBit(ipdu->buffer, sig->updateBitPosition, TRUE);
-    }
-    active = ram->active;
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-    if (active == FALSE) {
-        return COM_SERVICE_NOT_AVAILABLE;       /* the value is stored nevertheless (SWS_Com_00334) */
-    }
-    Com_TriggerByProperty(sig->ipduId, sig->transferProperty, changed);
-    return E_OK;
+    return retVal;
 }
 
 uint8 Com_SendSignal(Com_SignalIdType SignalId, const void* SignalDataPtr)
 {
+    uint8 retVal;
     const Com_SignalType* sig = Com_GetSignal(SignalId, COM_SID_SEND_SIGNAL, COM_SEND);
 
     if (sig == NULL_PTR) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (SignalDataPtr == NULL_PTR) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (SignalDataPtr == NULL_PTR) {
         COM_DET_REPORT(COM_SID_SEND_SIGNAL, COM_E_PARAM_POINTER);
-        return COM_SERVICE_NOT_AVAILABLE;
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else {
+        retVal = Com_SendInternal(SignalId, sig, Com_LoadValue(sig->type, SignalDataPtr),
+                                (const uint8*)SignalDataPtr);
     }
-    return Com_SendInternal(SignalId, sig, Com_LoadValue(sig->type, SignalDataPtr),
-                            (const uint8*)SignalDataPtr);
+
+    return retVal;
 }
 
 uint8 Com_InvalidateSignal(Com_SignalIdType SignalId)
 {
+    uint8 retVal;
     const Com_SignalType* sig = Com_GetSignal(SignalId, COM_SID_INVALIDATE_SIGNAL, COM_SEND);
 
     if ((sig == NULL_PTR) || (sig->invalidValue == NULL_PTR)) {
-        return COM_SERVICE_NOT_AVAILABLE;
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else {
+        retVal = Com_SendInternal(SignalId, sig, Com_LoadValue(sig->type, sig->invalidValue),
+                                (const uint8*)sig->invalidValue);
     }
-    return Com_SendInternal(SignalId, sig, Com_LoadValue(sig->type, sig->invalidValue),
-                            (const uint8*)sig->invalidValue);
+
+    return retVal;
 }
 
 /* Evaluates the transmission mode conditions of all group signals from the I-PDU buffer. */
@@ -1083,6 +1106,7 @@ static void Com_EvalGroupTmc(const Com_SignalGroupType* grp, const Com_IpduType*
 
 uint8 Com_SendSignalGroup(Com_SignalGroupIdType SignalGroupId)
 {
+    uint8 retVal;
     const Com_SignalGroupType* grp = Com_GetGroup(SignalGroupId, COM_SID_SEND_SIGNAL_GROUP, COM_SEND);
     const Com_IpduType*        ipdu;
     Com_IpduRamType*           ram;
@@ -1091,37 +1115,41 @@ uint8 Com_SendSignalGroup(Com_SignalGroupIdType SignalGroupId)
     uint16                     k;
 
     if (grp == NULL_PTR) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (grp->shadowBuffer == NULL_PTR) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (grp->shadowBuffer == NULL_PTR) {
         COM_DET_REPORT(COM_SID_SEND_SIGNAL_GROUP, COM_E_PARAM);
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    ipdu = &Com_ConfigPtr->ipdus[grp->ipduId];
-    ram  = &Com_IpduRam[grp->ipduId];
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else {
+        ipdu = &Com_ConfigPtr->ipdus[grp->ipduId];
+        ram  = &Com_IpduRam[grp->ipduId];
 
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    for (k = 0u; k < grp->numGroupSignals; k++) {
-        if (Com_CopySignal(&Com_ConfigPtr->signals[grp->groupSignals[k]], ipdu->buffer, grp->shadowBuffer) == TRUE) {
-            changed = TRUE;
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        for (k = 0u; k < grp->numGroupSignals; k++) {
+            if (Com_CopySignal(&Com_ConfigPtr->signals[grp->groupSignals[k]], ipdu->buffer, grp->shadowBuffer) == TRUE) {
+                changed = TRUE;
+            }
+        }
+        if (grp->updateBitPosition != COM_NO_UPDATE_BIT) {
+            Com_SetBit(ipdu->buffer, grp->updateBitPosition, TRUE);
+        }
+        Com_EvalGroupTmc(grp, ipdu, ram);
+        active = ram->active;
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+
+        if (active == FALSE) {
+            retVal = COM_SERVICE_NOT_AVAILABLE;
+        } else {
+            Com_TriggerByProperty(grp->ipduId, grp->transferProperty, changed);
+            retVal = E_OK;
         }
     }
-    if (grp->updateBitPosition != COM_NO_UPDATE_BIT) {
-        Com_SetBit(ipdu->buffer, grp->updateBitPosition, TRUE);
-    }
-    Com_EvalGroupTmc(grp, ipdu, ram);
-    active = ram->active;
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-    if (active == FALSE) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    Com_TriggerByProperty(grp->ipduId, grp->transferProperty, changed);
-    return E_OK;
+    return retVal;
 }
 
 uint8 Com_SendSignalGroupArray(Com_SignalGroupIdType SignalGroupId, const uint8* SignalGroupArrayPtr)
 {
+    uint8 retVal;
     const Com_SignalGroupType* grp = Com_GetGroup(SignalGroupId, COM_SID_SEND_SIGNAL_GROUP_ARRAY, COM_SEND);
     const Com_IpduType*        ipdu;
     Com_IpduRamType*           ram;
@@ -1129,109 +1157,118 @@ uint8 Com_SendSignalGroupArray(Com_SignalGroupIdType SignalGroupId, const uint8*
     boolean                    active;
 
     if (grp == NULL_PTR) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (SignalGroupArrayPtr == NULL_PTR) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (SignalGroupArrayPtr == NULL_PTR) {
         COM_DET_REPORT(COM_SID_SEND_SIGNAL_GROUP_ARRAY, COM_E_PARAM_POINTER);
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (grp->arrayAccess == FALSE) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (grp->arrayAccess == FALSE) {
         COM_DET_REPORT(COM_SID_SEND_SIGNAL_GROUP_ARRAY, COM_E_PARAM);
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    ipdu = &Com_ConfigPtr->ipdus[grp->ipduId];
-    ram  = &Com_IpduRam[grp->ipduId];
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else {
+        ipdu = &Com_ConfigPtr->ipdus[grp->ipduId];
+        ram  = &Com_IpduRam[grp->ipduId];
 
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    changed = (boolean)(memcmp(&ipdu->buffer[grp->arrayStartByte], SignalGroupArrayPtr,
-                               (size_t)grp->arrayLength) != 0);
-    (void)memcpy(&ipdu->buffer[grp->arrayStartByte], SignalGroupArrayPtr, (size_t)grp->arrayLength);
-    if (grp->updateBitPosition != COM_NO_UPDATE_BIT) {
-        Com_SetBit(ipdu->buffer, grp->updateBitPosition, TRUE);
-    }
-    Com_EvalGroupTmc(grp, ipdu, ram);
-    active = ram->active;
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        changed = (boolean)(memcmp(&ipdu->buffer[grp->arrayStartByte], SignalGroupArrayPtr,
+                                   (size_t)grp->arrayLength) != 0);
+        (void)memcpy(&ipdu->buffer[grp->arrayStartByte], SignalGroupArrayPtr, (size_t)grp->arrayLength);
+        if (grp->updateBitPosition != COM_NO_UPDATE_BIT) {
+            Com_SetBit(ipdu->buffer, grp->updateBitPosition, TRUE);
+        }
+        Com_EvalGroupTmc(grp, ipdu, ram);
+        active = ram->active;
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-    if (active == FALSE) {
-        return COM_SERVICE_NOT_AVAILABLE;
+        if (active == FALSE) {
+            retVal = COM_SERVICE_NOT_AVAILABLE;
+        } else {
+            Com_TriggerByProperty(grp->ipduId, grp->transferProperty, changed);
+            retVal = E_OK;
+        }
     }
-    Com_TriggerByProperty(grp->ipduId, grp->transferProperty, changed);
-    return E_OK;
+
+    return retVal;
 }
 
 uint8 Com_InvalidateSignalGroup(Com_SignalGroupIdType SignalGroupId)
 {
+    uint8 retVal;
     const Com_SignalGroupType* grp = Com_GetGroup(SignalGroupId, COM_SID_INVALIDATE_SIGNAL_GROUP, COM_SEND);
     boolean                    any = FALSE;
     uint16                     k;
 
     if ((grp == NULL_PTR) || (grp->shadowBuffer == NULL_PTR)) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    for (k = 0u; k < grp->numGroupSignals; k++) {
-        const Com_SignalType* sig = &Com_ConfigPtr->signals[grp->groupSignals[k]];
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else {
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        for (k = 0u; k < grp->numGroupSignals; k++) {
+            const Com_SignalType* sig = &Com_ConfigPtr->signals[grp->groupSignals[k]];
 
-        if (sig->invalidValue != NULL_PTR) {
-            any = TRUE;
-            if (sig->type == COM_UINT8_N) {
-                (void)memcpy(&grp->shadowBuffer[sig->bitPosition >> 3], sig->invalidValue,
-                             (size_t)(sig->bitSize >> 3));
-            } else {
-                Com_WriteSignalRaw(sig, grp->shadowBuffer, Com_LoadValue(sig->type, sig->invalidValue));
+            if (sig->invalidValue != NULL_PTR) {
+                any = TRUE;
+                if (sig->type == COM_UINT8_N) {
+                    (void)memcpy(&grp->shadowBuffer[sig->bitPosition >> 3], sig->invalidValue,
+                                 (size_t)(sig->bitSize >> 3));
+                } else {
+                    Com_WriteSignalRaw(sig, grp->shadowBuffer, Com_LoadValue(sig->type, sig->invalidValue));
+                }
             }
         }
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+        if (any == FALSE) {
+            retVal = COM_SERVICE_NOT_AVAILABLE;
+        } else {
+            retVal = Com_SendSignalGroup(SignalGroupId);
+        }
     }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-    if (any == FALSE) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    return Com_SendSignalGroup(SignalGroupId);
+
+    return retVal;
 }
 
 Std_ReturnType Com_TriggerIPDUSend(PduIdType PduId)
 {
+    Std_ReturnType retVal;
     Com_IpduRamType* ram;
     boolean          sendNow;
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_TRIGGER_IPDU_SEND, COM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if ((PduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[PduId].direction != COM_SEND)) {
+        retVal = E_NOT_OK;
+    } else if ((PduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[PduId].direction != COM_SEND)) {
         COM_DET_REPORT(COM_SID_TRIGGER_IPDU_SEND, COM_E_PARAM);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        ram = &Com_IpduRam[PduId];
+        if (ram->active == FALSE) {
+            retVal = E_NOT_OK;
+        } else {
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            sendNow = (boolean)(ram->mdtTimer == 0u);
+            if (sendNow == FALSE) {
+                ram->sendDirect = TRUE;                 /* sent by the main function once the MDT elapsed */
+            }
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+            if (sendNow == TRUE) {
+                Com_TransmitIpdu(PduId, FALSE);
+            }
+            retVal = E_OK;
+        }
     }
-    ram = &Com_IpduRam[PduId];
-    if (ram->active == FALSE) {
-        return E_NOT_OK;
-    }
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    sendNow = (boolean)(ram->mdtTimer == 0u);
-    if (sendNow == FALSE) {
-        ram->sendDirect = TRUE;                 /* sent by the main function once the MDT elapsed */
-    }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-    if (sendNow == TRUE) {
-        Com_TransmitIpdu(PduId, FALSE);
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 void Com_SwitchIpduTxMode(PduIdType PduId, boolean Mode)
 {
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_SWITCH_IPDU_TX_MODE, COM_E_UNINIT);
-        return;
-    }
-    if ((PduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[PduId].direction != COM_SEND)) {
+    } else if ((PduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[PduId].direction != COM_SEND)) {
         COM_DET_REPORT(COM_SID_SWITCH_IPDU_TX_MODE, COM_E_PARAM);
-        return;
+    } else {
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        Com_ApplyTms(&Com_ConfigPtr->ipdus[PduId], &Com_IpduRam[PduId], (boolean)(Mode != FALSE), TRUE);
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
     }
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    Com_ApplyTms(&Com_ConfigPtr->ipdus[PduId], &Com_IpduRam[PduId], (boolean)(Mode != FALSE), TRUE);
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1240,78 +1277,86 @@ void Com_SwitchIpduTxMode(PduIdType PduId, boolean Mode)
 
 uint8 Com_ReceiveSignal(Com_SignalIdType SignalId, void* SignalDataPtr)
 {
+    uint8 retVal;
     const Com_SignalType* sig = Com_GetSignal(SignalId, COM_SID_RECEIVE_SIGNAL, COM_RECEIVE);
     const uint8*          source;
 
     if (sig == NULL_PTR) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (SignalDataPtr == NULL_PTR) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (SignalDataPtr == NULL_PTR) {
         COM_DET_REPORT(COM_SID_RECEIVE_SIGNAL, COM_E_PARAM_POINTER);
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    source = Com_ConfigPtr->ipdus[sig->ipduId].buffer;
-    if ((sig->signalGroupId != COM_NO_SIGNAL_GROUP) &&
-        (Com_ConfigPtr->signalGroups[sig->signalGroupId].shadowBuffer != NULL_PTR)) {
-        source = Com_ConfigPtr->signalGroups[sig->signalGroupId].shadowBuffer;
-    }
-
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    if (sig->type == COM_UINT8_N) {
-        (void)memcpy(SignalDataPtr, &source[sig->bitPosition >> 3], (size_t)(sig->bitSize >> 3));
+        retVal = COM_SERVICE_NOT_AVAILABLE;
     } else {
-        Com_StoreValue(sig->type, sig->bitSize, Com_ReadSignalRaw(sig, source), SignalDataPtr);
-    }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+        source = Com_ConfigPtr->ipdus[sig->ipduId].buffer;
+        if ((sig->signalGroupId != COM_NO_SIGNAL_GROUP) &&
+            (Com_ConfigPtr->signalGroups[sig->signalGroupId].shadowBuffer != NULL_PTR)) {
+            source = Com_ConfigPtr->signalGroups[sig->signalGroupId].shadowBuffer;
+        }
 
-    return (Com_IpduRam[sig->ipduId].active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        if (sig->type == COM_UINT8_N) {
+            (void)memcpy(SignalDataPtr, &source[sig->bitPosition >> 3], (size_t)(sig->bitSize >> 3));
+        } else {
+            Com_StoreValue(sig->type, sig->bitSize, Com_ReadSignalRaw(sig, source), SignalDataPtr);
+        }
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+
+        retVal = (Com_IpduRam[sig->ipduId].active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
+    }
+
+    return retVal;
 }
 
 uint8 Com_ReceiveSignalGroup(Com_SignalGroupIdType SignalGroupId)
 {
+    uint8 retVal;
     const Com_SignalGroupType* grp = Com_GetGroup(SignalGroupId, COM_SID_RECEIVE_SIGNAL_GROUP, COM_RECEIVE);
     const Com_IpduType*        ipdu;
     uint16                     k;
 
     if (grp == NULL_PTR) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (grp->shadowBuffer == NULL_PTR) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (grp->shadowBuffer == NULL_PTR) {
         COM_DET_REPORT(COM_SID_RECEIVE_SIGNAL_GROUP, COM_E_PARAM);
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    ipdu = &Com_ConfigPtr->ipdus[grp->ipduId];
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else {
+        ipdu = &Com_ConfigPtr->ipdus[grp->ipduId];
 
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    for (k = 0u; k < grp->numGroupSignals; k++) {
-        (void)Com_CopySignal(&Com_ConfigPtr->signals[grp->groupSignals[k]], grp->shadowBuffer, ipdu->buffer);
-    }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        for (k = 0u; k < grp->numGroupSignals; k++) {
+            (void)Com_CopySignal(&Com_ConfigPtr->signals[grp->groupSignals[k]], grp->shadowBuffer, ipdu->buffer);
+        }
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-    return (Com_IpduRam[grp->ipduId].active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
+        retVal = (Com_IpduRam[grp->ipduId].active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
+    }
+
+    return retVal;
 }
 
 uint8 Com_ReceiveSignalGroupArray(Com_SignalGroupIdType SignalGroupId, uint8* SignalGroupArrayPtr)
 {
+    uint8 retVal;
     const Com_SignalGroupType* grp = Com_GetGroup(SignalGroupId, COM_SID_RECEIVE_SIGNAL_GROUP_ARRAY, COM_RECEIVE);
 
     if (grp == NULL_PTR) {
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (SignalGroupArrayPtr == NULL_PTR) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (SignalGroupArrayPtr == NULL_PTR) {
         COM_DET_REPORT(COM_SID_RECEIVE_SIGNAL_GROUP_ARRAY, COM_E_PARAM_POINTER);
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    if (grp->arrayAccess == FALSE) {
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else if (grp->arrayAccess == FALSE) {
         COM_DET_REPORT(COM_SID_RECEIVE_SIGNAL_GROUP_ARRAY, COM_E_PARAM);
-        return COM_SERVICE_NOT_AVAILABLE;
-    }
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    (void)memcpy(SignalGroupArrayPtr, &Com_ConfigPtr->ipdus[grp->ipduId].buffer[grp->arrayStartByte],
-                 (size_t)grp->arrayLength);
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+        retVal = COM_SERVICE_NOT_AVAILABLE;
+    } else {
+        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+        (void)memcpy(SignalGroupArrayPtr, &Com_ConfigPtr->ipdus[grp->ipduId].buffer[grp->arrayStartByte],
+                     (size_t)grp->arrayLength);
+        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-    return (Com_IpduRam[grp->ipduId].active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
+        retVal = (Com_IpduRam[grp->ipduId].active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
+    }
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1321,10 +1366,14 @@ uint8 Com_ReceiveSignalGroupArray(Com_SignalGroupIdType SignalGroupId, uint8* Si
 /* Update-bit evaluation: a bit that was not received counts as set (SWS_Com_00794). */
 static boolean Com_RxIsUpdated(uint32 updateBitPosition, const PduInfoType* info)
 {
+    boolean retVal;
     if ((updateBitPosition == COM_NO_UPDATE_BIT) || ((updateBitPosition >> 3) >= info->SduLength)) {
-        return TRUE;
+        retVal = TRUE;
+    } else {
+        retVal = Com_GetBit(info->SduDataPtr, updateBitPosition);
     }
-    return Com_GetBit(info->SduDataPtr, updateBitPosition);
+
+    return retVal;
 }
 
 /* Takes one plain signal from a received PDU; the caller holds the exclusive area. */
@@ -1440,39 +1489,34 @@ void Com_RxIndication(PduIdType RxPduId, const PduInfoType* PduInfoPtr)
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_RX_INDICATION, COM_E_UNINIT);
-        return;
-    }
-    if ((RxPduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[RxPduId].direction != COM_RECEIVE)) {
+    } else if ((RxPduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[RxPduId].direction != COM_RECEIVE)) {
         COM_DET_REPORT(COM_SID_RX_INDICATION, COM_E_PARAM);
-        return;
-    }
-    if ((PduInfoPtr == NULL_PTR) || (PduInfoPtr->SduDataPtr == NULL_PTR)) {
+    } else if ((PduInfoPtr == NULL_PTR) || (PduInfoPtr->SduDataPtr == NULL_PTR)) {
         COM_DET_REPORT(COM_SID_RX_INDICATION, COM_E_PARAM_POINTER);
-        return;
-    }
-    ipdu = &Com_ConfigPtr->ipdus[RxPduId];
-    ram  = &Com_IpduRam[RxPduId];
-    if (ram->active == FALSE) {
-        return;                                         /* stopped I-PDUs are ignored (SWS_Com_00684) */
-    }
-    if ((ipdu->rxCallout != NULL_PTR) && (ipdu->rxCallout(RxPduId, PduInfoPtr) == FALSE)) {
-        return;
-    }
+    } else {
+        ipdu = &Com_ConfigPtr->ipdus[RxPduId];
+        ram  = &Com_IpduRam[RxPduId];
+        if (ram->active == FALSE) {
+            /* stopped I-PDUs are ignored (SWS_Com_00684) */
+        } else if ((ipdu->rxCallout != NULL_PTR) && (ipdu->rxCallout(RxPduId, PduInfoPtr) == FALSE)) {
+            /* nothing to do */
+        } else {
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            for (i = 0u; i < ipdu->numSignals; i++) {
+                Com_RxProcessSignal(ipdu->signals[i], ipdu, PduInfoPtr);
+            }
+            for (i = 0u; i < ipdu->numSignalGroups; i++) {
+                Com_RxProcessGroup(ipdu->signalGroups[i], ipdu, PduInfoPtr);
+            }
+            if (ipdu->signalProcessing == COM_DEFERRED) {
+                ram->rxPending = TRUE;
+            }
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    for (i = 0u; i < ipdu->numSignals; i++) {
-        Com_RxProcessSignal(ipdu->signals[i], ipdu, PduInfoPtr);
-    }
-    for (i = 0u; i < ipdu->numSignalGroups; i++) {
-        Com_RxProcessGroup(ipdu->signalGroups[i], ipdu, PduInfoPtr);
-    }
-    if (ipdu->signalProcessing == COM_DEFERRED) {
-        ram->rxPending = TRUE;
-    }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-
-    if (ipdu->signalProcessing == COM_IMMEDIATE) {
-        Com_DeliverRxNotifications(ipdu);
+            if (ipdu->signalProcessing == COM_IMMEDIATE) {
+                Com_DeliverRxNotifications(ipdu);
+            }
+        }
     }
 }
 
@@ -1489,85 +1533,85 @@ void Com_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_TX_CONFIRMATION, COM_E_UNINIT);
-        return;
-    }
-    if ((TxPduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[TxPduId].direction != COM_SEND)) {
+    } else if ((TxPduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[TxPduId].direction != COM_SEND)) {
         COM_DET_REPORT(COM_SID_TX_CONFIRMATION, COM_E_PARAM);
-        return;
-    }
-    ipdu = &Com_ConfigPtr->ipdus[TxPduId];
-    ram  = &Com_IpduRam[TxPduId];
-    if (ram->active == FALSE) {
-        return;
-    }
-
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    ram->awaitingConf = FALSE;
-    if (result == E_OK) {
-        if (ram->mdtTimer > 0u) {
-            ram->mdtTimer = ipdu->minimumDelayTime;             /* SWS_Com_00469 */
-        }
-        if (ipdu->clearUpdateBit == COM_CLEAR_UPDATE_BIT_CONFIRMATION) {
-            Com_ClearUpdateBits(ipdu);
-        }
-        /* An n-times transmission is acknowledged with its last repetition. */
-        if ((ram->repetitionsLeft == 0u) && (ram->txRequest == FALSE) && (ram->sendDirect == FALSE)) {
-            ram->txTimeoutTimer = 0u;
-            if (ipdu->signalProcessing == COM_DEFERRED) {
-                ram->confPending = TRUE;
+    } else {
+        ipdu = &Com_ConfigPtr->ipdus[TxPduId];
+        ram  = &Com_IpduRam[TxPduId];
+        if (ram->active == FALSE) {
+            /* nothing to do */
+        } else {
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            ram->awaitingConf = FALSE;
+            if (result == E_OK) {
+                if (ram->mdtTimer > 0u) {
+                    ram->mdtTimer = ipdu->minimumDelayTime;             /* SWS_Com_00469 */
+                }
+                if (ipdu->clearUpdateBit == COM_CLEAR_UPDATE_BIT_CONFIRMATION) {
+                    Com_ClearUpdateBits(ipdu);
+                }
+                /* An n-times transmission is acknowledged with its last repetition. */
+                if ((ram->repetitionsLeft == 0u) && (ram->txRequest == FALSE) && (ram->sendDirect == FALSE)) {
+                    ram->txTimeoutTimer = 0u;
+                    if (ipdu->signalProcessing == COM_DEFERRED) {
+                        ram->confPending = TRUE;
+                    } else {
+                        notifyAck = TRUE;
+                    }
+                }
+            } else if (ipdu->signalProcessing == COM_DEFERRED) {
+                ram->confError = TRUE;
             } else {
-                notifyAck = TRUE;
+                notifyError = TRUE;
+            }
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+
+            if (notifyAck == TRUE) {
+                Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ACK);
+            }
+            if (notifyError == TRUE) {
+                Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ERROR);
             }
         }
-    } else if (ipdu->signalProcessing == COM_DEFERRED) {
-        ram->confError = TRUE;
-    } else {
-        notifyError = TRUE;
-    }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-
-    if (notifyAck == TRUE) {
-        Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ACK);
-    }
-    if (notifyError == TRUE) {
-        Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ERROR);
     }
 }
 
 Std_ReturnType Com_TriggerTransmit(PduIdType TxPduId, PduInfoType* PduInfoPtr)
 {
+    Std_ReturnType retVal;
     const Com_IpduType* ipdu;
 
     if (Com_Status != COM_INIT) {
         COM_DET_REPORT(COM_SID_TRIGGER_TRANSMIT, COM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if ((TxPduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[TxPduId].direction != COM_SEND)) {
+        retVal = E_NOT_OK;
+    } else if ((TxPduId >= Com_ConfigPtr->numIpdus) || (Com_ConfigPtr->ipdus[TxPduId].direction != COM_SEND)) {
         COM_DET_REPORT(COM_SID_TRIGGER_TRANSMIT, COM_E_PARAM);
-        return E_NOT_OK;
-    }
-    if ((PduInfoPtr == NULL_PTR) || (PduInfoPtr->SduDataPtr == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((PduInfoPtr == NULL_PTR) || (PduInfoPtr->SduDataPtr == NULL_PTR)) {
         COM_DET_REPORT(COM_SID_TRIGGER_TRANSMIT, COM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    ipdu = &Com_ConfigPtr->ipdus[TxPduId];
-    if (PduInfoPtr->SduLength < ipdu->length) {
-        return E_NOT_OK;                                /* SWS_Com_00475: buffer too small */
+        retVal = E_NOT_OK;
+    } else {
+        ipdu = &Com_ConfigPtr->ipdus[TxPduId];
+        if (PduInfoPtr->SduLength < ipdu->length) {
+            retVal = E_NOT_OK;                                /* SWS_Com_00475: buffer too small */
+        } else {
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            (void)memcpy(PduInfoPtr->SduDataPtr, ipdu->buffer, (size_t)ipdu->length);
+            PduInfoPtr->SduLength = ipdu->length;
+            if (ipdu->clearUpdateBit == COM_CLEAR_UPDATE_BIT_TRIGGER_TRANSMIT) {
+                Com_ClearUpdateBits(ipdu);
+            }
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+
+            if (ipdu->triggerTransmitCallout != NULL_PTR) {
+                (void)ipdu->triggerTransmitCallout(TxPduId, PduInfoPtr);
+            }
+            /* The data is provided even for a stopped I-PDU, but flagged (SWS_Com_00884). */
+            retVal = (Com_IpduRam[TxPduId].active == TRUE) ? (Std_ReturnType)E_OK : (Std_ReturnType)E_NOT_OK;
+        }
     }
 
-    SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-    (void)memcpy(PduInfoPtr->SduDataPtr, ipdu->buffer, (size_t)ipdu->length);
-    PduInfoPtr->SduLength = ipdu->length;
-    if (ipdu->clearUpdateBit == COM_CLEAR_UPDATE_BIT_TRIGGER_TRANSMIT) {
-        Com_ClearUpdateBits(ipdu);
-    }
-    SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-
-    if (ipdu->triggerTransmitCallout != NULL_PTR) {
-        (void)ipdu->triggerTransmitCallout(TxPduId, PduInfoPtr);
-    }
-    /* The data is provided even for a stopped I-PDU, but flagged (SWS_Com_00884). */
-    return (Com_IpduRam[TxPduId].active == TRUE) ? (Std_ReturnType)E_OK : (Std_ReturnType)E_NOT_OK;
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1577,15 +1621,20 @@ Std_ReturnType Com_TriggerTransmit(PduIdType TxPduId, PduInfoType* PduInfoPtr)
 /* Counts one deadline timer down; returns TRUE when it expires (and restarts it). */
 static boolean Com_RxDeadlineTick(uint16* timer, uint16 timeout)
 {
+    boolean retVal;
     if (*timer == 0u) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        (*timer)--;
+        if (*timer > 0u) {
+            retVal = FALSE;
+        } else {
+            *timer = timeout;                                   /* monitoring continues */
+            retVal = TRUE;
+        }
     }
-    (*timer)--;
-    if (*timer > 0u) {
-        return FALSE;
-    }
-    *timer = timeout;                                   /* monitoring continues */
-    return TRUE;
+
+    return retVal;
 }
 
 void Com_MainFunctionRx(void)
@@ -1595,58 +1644,59 @@ void Com_MainFunctionRx(void)
     uint16 g;
 
     if (Com_Status != COM_INIT) {
-        return;
-    }
-    for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
-        const Com_IpduType* ipdu = &Com_ConfigPtr->ipdus[i];
-        Com_IpduRamType*    ram  = &Com_IpduRam[i];
-        boolean             pending;
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
+            const Com_IpduType* ipdu = &Com_ConfigPtr->ipdus[i];
+            Com_IpduRamType*    ram  = &Com_IpduRam[i];
+            boolean             pending;
 
-        if ((ipdu->direction != COM_RECEIVE) || (ram->active == FALSE)) {
-            continue;
-        }
-
-        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-        pending        = ram->rxPending;
-        ram->rxPending = FALSE;
-        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-        if (pending == TRUE) {
-            Com_DeliverRxNotifications(ipdu);
-        }
-
-        if (ram->dmEnabled == FALSE) {
-            continue;
-        }
-        for (k = 0u; k < ipdu->numSignals; k++) {
-            Com_SignalIdType      id  = ipdu->signals[k];
-            const Com_SignalType* sig = &Com_ConfigPtr->signals[id];
-            boolean               expired;
+            if ((ipdu->direction != COM_RECEIVE) || (ram->active == FALSE)) {
+                continue;
+            }
 
             SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-            expired = Com_RxDeadlineTick(&Com_SignalRam[id].dmTimer, sig->timeout);
-            if ((expired == TRUE) && (sig->timeoutAction == COM_TIMEOUT_ACTION_REPLACE)) {
-                Com_WriteInitValue(sig, ipdu->buffer);
-            }
+            pending        = ram->rxPending;
+            ram->rxPending = FALSE;
             SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-            if (expired == TRUE) {
-                Com_Call(sig->timeoutNotification);
+            if (pending == TRUE) {
+                Com_DeliverRxNotifications(ipdu);
             }
-        }
-        for (k = 0u; k < ipdu->numSignalGroups; k++) {
-            Com_SignalGroupIdType      id  = ipdu->signalGroups[k];
-            const Com_SignalGroupType* grp = &Com_ConfigPtr->signalGroups[id];
-            boolean                    expired;
 
-            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-            expired = Com_RxDeadlineTick(&Com_GroupRam[id].dmTimer, grp->timeout);
-            if ((expired == TRUE) && (grp->timeoutAction == COM_TIMEOUT_ACTION_REPLACE)) {
-                for (g = 0u; g < grp->numGroupSignals; g++) {
-                    Com_WriteInitValue(&Com_ConfigPtr->signals[grp->groupSignals[g]], ipdu->buffer);
+            if (ram->dmEnabled == FALSE) {
+                continue;
+            }
+            for (k = 0u; k < ipdu->numSignals; k++) {
+                Com_SignalIdType      id  = ipdu->signals[k];
+                const Com_SignalType* sig = &Com_ConfigPtr->signals[id];
+                boolean               expired;
+
+                SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+                expired = Com_RxDeadlineTick(&Com_SignalRam[id].dmTimer, sig->timeout);
+                if ((expired == TRUE) && (sig->timeoutAction == COM_TIMEOUT_ACTION_REPLACE)) {
+                    Com_WriteInitValue(sig, ipdu->buffer);
+                }
+                SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+                if (expired == TRUE) {
+                    Com_Call(sig->timeoutNotification);
                 }
             }
-            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
-            if (expired == TRUE) {
-                Com_Call(grp->timeoutNotification);
+            for (k = 0u; k < ipdu->numSignalGroups; k++) {
+                Com_SignalGroupIdType      id  = ipdu->signalGroups[k];
+                const Com_SignalGroupType* grp = &Com_ConfigPtr->signalGroups[id];
+                boolean                    expired;
+
+                SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+                expired = Com_RxDeadlineTick(&Com_GroupRam[id].dmTimer, grp->timeout);
+                if ((expired == TRUE) && (grp->timeoutAction == COM_TIMEOUT_ACTION_REPLACE)) {
+                    for (g = 0u; g < grp->numGroupSignals; g++) {
+                        Com_WriteInitValue(&Com_ConfigPtr->signals[grp->groupSignals[g]], ipdu->buffer);
+                    }
+                }
+                SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+                if (expired == TRUE) {
+                    Com_Call(grp->timeoutNotification);
+                }
             }
         }
     }
@@ -1657,105 +1707,106 @@ void Com_MainFunctionTx(void)
     uint16 i;
 
     if (Com_Status != COM_INIT) {
-        return;
-    }
-    for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
-        const Com_IpduType*   ipdu = &Com_ConfigPtr->ipdus[i];
-        Com_IpduRamType*      ram  = &Com_IpduRam[i];
-        const Com_TxModeType* mode;
-        boolean               timedOut    = FALSE;
-        boolean               notifyAck   = FALSE;
-        boolean               notifyError = FALSE;
-        boolean               transmit    = FALSE;
-        boolean               cyclic      = FALSE;
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
+            const Com_IpduType*   ipdu = &Com_ConfigPtr->ipdus[i];
+            Com_IpduRamType*      ram  = &Com_IpduRam[i];
+            const Com_TxModeType* mode;
+            boolean               timedOut    = FALSE;
+            boolean               notifyAck   = FALSE;
+            boolean               notifyError = FALSE;
+            boolean               transmit    = FALSE;
+            boolean               cyclic      = FALSE;
 
-        if ((ipdu->direction != COM_SEND) || (ram->active == FALSE)) {
-            continue;
-        }
-
-        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-        mode = Com_CurrentTxMode(ipdu, ram);
-
-        notifyAck        = ram->confPending;
-        notifyError      = ram->confError;
-        ram->confPending = FALSE;
-        ram->confError   = FALSE;
-
-        if (ram->mdtTimer > 0u) {
-            ram->mdtTimer--;
-        }
-
-        /* Transmission deadline monitoring */
-        if (ram->txTimeoutTimer > 0u) {
-            ram->txTimeoutTimer--;
-            if (ram->txTimeoutTimer == 0u) {
-                timedOut             = TRUE;
-                ram->awaitingConf    = FALSE;
-                ram->repetitionsLeft = 0u;
-                ram->mdtTimer        = 0u;              /* SWS_Com_00812 */
+            if ((ipdu->direction != COM_SEND) || (ram->active == FALSE)) {
+                continue;
             }
-        }
 
-        /* Periodic part */
-        if ((mode->mode == COM_TX_MODE_PERIODIC) || (mode->mode == COM_TX_MODE_MIXED)) {
-            if (ram->periodTimer > 0u) {
-                ram->periodTimer--;
-            }
-            if (ram->periodTimer == 0u) {
-                ram->sendCyclic  = TRUE;
-                ram->periodTimer = mode->timePeriod;
-            }
-        }
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            mode = Com_CurrentTxMode(ipdu, ram);
 
-        /* Direct / n-times part */
-        if (ram->txRequest == TRUE) {
-            ram->txRequest  = FALSE;
-            ram->sendDirect = TRUE;
-            if (ram->txRequestRepeat == TRUE) {
-                ram->txRequestRepeat = FALSE;
-                ram->repetitionsLeft = (mode->numberOfRepetitions > 1u)
-                                           ? (uint8)(mode->numberOfRepetitions - 1u) : 0u;
+            notifyAck        = ram->confPending;
+            notifyError      = ram->confError;
+            ram->confPending = FALSE;
+            ram->confError   = FALSE;
+
+            if (ram->mdtTimer > 0u) {
+                ram->mdtTimer--;
             }
-            ram->repetitionTimer = mode->repetitionPeriod;
-        } else if (ram->repetitionsLeft > 0u) {
-            if (ram->repetitionTimer > 0u) {
-                ram->repetitionTimer--;
+
+            /* Transmission deadline monitoring */
+            if (ram->txTimeoutTimer > 0u) {
+                ram->txTimeoutTimer--;
+                if (ram->txTimeoutTimer == 0u) {
+                    timedOut             = TRUE;
+                    ram->awaitingConf    = FALSE;
+                    ram->repetitionsLeft = 0u;
+                    ram->mdtTimer        = 0u;              /* SWS_Com_00812 */
+                }
             }
-            if (ram->repetitionTimer == 0u) {
-                ram->repetitionsLeft--;
-                ram->sendDirect      = TRUE;
+
+            /* Periodic part */
+            if ((mode->mode == COM_TX_MODE_PERIODIC) || (mode->mode == COM_TX_MODE_MIXED)) {
+                if (ram->periodTimer > 0u) {
+                    ram->periodTimer--;
+                }
+                if (ram->periodTimer == 0u) {
+                    ram->sendCyclic  = TRUE;
+                    ram->periodTimer = mode->timePeriod;
+                }
+            }
+
+            /* Direct / n-times part */
+            if (ram->txRequest == TRUE) {
+                ram->txRequest  = FALSE;
+                ram->sendDirect = TRUE;
+                if (ram->txRequestRepeat == TRUE) {
+                    ram->txRequestRepeat = FALSE;
+                    ram->repetitionsLeft = (mode->numberOfRepetitions > 1u)
+                                               ? (uint8)(mode->numberOfRepetitions - 1u) : 0u;
+                }
                 ram->repetitionTimer = mode->repetitionPeriod;
+            } else if (ram->repetitionsLeft > 0u) {
+                if (ram->repetitionTimer > 0u) {
+                    ram->repetitionTimer--;
+                }
+                if (ram->repetitionTimer == 0u) {
+                    ram->repetitionsLeft--;
+                    ram->sendDirect      = TRUE;
+                    ram->repetitionTimer = mode->repetitionPeriod;
+                }
+            } else {
+                /* nothing requested */
             }
-        } else {
-            /* nothing requested */
-        }
 
-        /* A direct transmission also satisfies a cyclic one that is due. */
-        if ((ram->sendDirect == TRUE) && (ram->mdtTimer == 0u)) {
-            ram->sendDirect = FALSE;
-            ram->sendCyclic = FALSE;
-            transmit        = TRUE;
-        } else if ((ram->sendCyclic == TRUE) &&
-                   ((ram->mdtTimer == 0u) || (Com_ConfigPtr->enableMdtForCyclicTransmission == FALSE))) {
-            ram->sendCyclic = FALSE;
-            transmit        = TRUE;
-            cyclic          = TRUE;
-        } else {
-            /* nothing due or delayed by the minimum delay time */
-        }
-        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+            /* A direct transmission also satisfies a cyclic one that is due. */
+            if ((ram->sendDirect == TRUE) && (ram->mdtTimer == 0u)) {
+                ram->sendDirect = FALSE;
+                ram->sendCyclic = FALSE;
+                transmit        = TRUE;
+            } else if ((ram->sendCyclic == TRUE) &&
+                       ((ram->mdtTimer == 0u) || (Com_ConfigPtr->enableMdtForCyclicTransmission == FALSE))) {
+                ram->sendCyclic = FALSE;
+                transmit        = TRUE;
+                cyclic          = TRUE;
+            } else {
+                /* nothing due or delayed by the minimum delay time */
+            }
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-        if (notifyAck == TRUE) {
-            Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ACK);
-        }
-        if (notifyError == TRUE) {
-            Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ERROR);
-        }
-        if (timedOut == TRUE) {
-            Com_NotifyTxIpdu(ipdu, COM_NOTIFY_TIMEOUT);
-        }
-        if (transmit == TRUE) {
-            Com_TransmitIpdu(i, cyclic);
+            if (notifyAck == TRUE) {
+                Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ACK);
+            }
+            if (notifyError == TRUE) {
+                Com_NotifyTxIpdu(ipdu, COM_NOTIFY_ERROR);
+            }
+            if (timedOut == TRUE) {
+                Com_NotifyTxIpdu(ipdu, COM_NOTIFY_TIMEOUT);
+            }
+            if (transmit == TRUE) {
+                Com_TransmitIpdu(i, cyclic);
+            }
         }
     }
 }
@@ -1765,34 +1816,35 @@ void Com_MainFunctionRouteSignals(void)
     uint16 i;
 
     if (Com_Status != COM_INIT) {
-        return;
-    }
-    for (i = 0u; i < Com_ConfigPtr->numGwMappings; i++) {
-        Com_SignalIdType      srcId = Com_ConfigPtr->gwMappings[i].source;
-        Com_SignalIdType      dstId = Com_ConfigPtr->gwMappings[i].destination;
-        const Com_SignalType* src   = &Com_ConfigPtr->signals[srcId];
-        const Com_SignalType* dst   = &Com_ConfigPtr->signals[dstId];
-        boolean               updated;
-        uint64                raw = 0u;
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < Com_ConfigPtr->numGwMappings; i++) {
+            Com_SignalIdType      srcId = Com_ConfigPtr->gwMappings[i].source;
+            Com_SignalIdType      dstId = Com_ConfigPtr->gwMappings[i].destination;
+            const Com_SignalType* src   = &Com_ConfigPtr->signals[srcId];
+            const Com_SignalType* dst   = &Com_ConfigPtr->signals[dstId];
+            boolean               updated;
+            uint64                raw = 0u;
 
-        if ((src->type == COM_UINT8_N) || (dst->type == COM_UINT8_N) ||
-            (Com_ConfigPtr->ipdus[src->ipduId].direction != COM_RECEIVE) ||
-            (Com_ConfigPtr->ipdus[dst->ipduId].direction != COM_SEND)) {
-            continue;
-        }
-        SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
-        updated = (boolean)((Com_SignalRam[srcId].flags & COM_FLAG_GW_UPDATED) != 0u);
-        if (updated == TRUE) {
-            Com_SignalRam[srcId].flags &= (uint8)~COM_FLAG_GW_UPDATED;
-            raw = Com_ReadSignalRaw(src, Com_ConfigPtr->ipdus[src->ipduId].buffer);
-            if (Com_IsSigned(src->type) == TRUE) {
-                raw = (uint64)Com_SignExtend(raw, src->bitSize);
+            if ((src->type == COM_UINT8_N) || (dst->type == COM_UINT8_N) ||
+                (Com_ConfigPtr->ipdus[src->ipduId].direction != COM_RECEIVE) ||
+                (Com_ConfigPtr->ipdus[dst->ipduId].direction != COM_SEND)) {
+                continue;
             }
-        }
-        SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
+            SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
+            updated = (boolean)((Com_SignalRam[srcId].flags & COM_FLAG_GW_UPDATED) != 0u);
+            if (updated == TRUE) {
+                Com_SignalRam[srcId].flags &= (uint8)~COM_FLAG_GW_UPDATED;
+                raw = Com_ReadSignalRaw(src, Com_ConfigPtr->ipdus[src->ipduId].buffer);
+                if (Com_IsSigned(src->type) == TRUE) {
+                    raw = (uint64)Com_SignExtend(raw, src->bitSize);
+                }
+            }
+            SchM_Exit_Com_COM_EXCLUSIVE_AREA_0();
 
-        if (updated == TRUE) {
-            (void)Com_SendInternal(dstId, dst, raw, NULL_PTR);
+            if (updated == TRUE) {
+                (void)Com_SendInternal(dstId, dst, raw, NULL_PTR);
+            }
         }
     }
 }

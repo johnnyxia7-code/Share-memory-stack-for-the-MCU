@@ -40,12 +40,16 @@ static void EcuM_EnterState(EcuM_StateType state)
 
 static boolean EcuM_CheckInit(uint8 apiId)
 {
+    boolean retVal;
     if (EcuM_Initialized == FALSE) {
         ECUM_DET_REPORT(apiId, ECUM_E_UNINIT);
         (void)apiId;
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        retVal = TRUE;
     }
-    return TRUE;
+
+    return retVal;
 }
 
 void EcuM_Init(void)
@@ -76,52 +80,57 @@ void EcuM_Init(void)
 void EcuM_StartupTwo(void)
 {
     if (EcuM_CheckInit(ECUM_SID_STARTUP_TWO) == FALSE) {
-        return;
+        /* nothing to do */
+    } else {
+        SchM_Init();
+        if (EcuM_Config.driverInitTwo != NULL_PTR) {
+            EcuM_Config.driverInitTwo();            /* BswM_Init and whatever must precede the BSW tasks */
+        }
+        SchM_Start();
+        EcuM_EnterState(ECUM_STATE_STARTUP_TWO);
     }
-    SchM_Init();
-    if (EcuM_Config.driverInitTwo != NULL_PTR) {
-        EcuM_Config.driverInitTwo();            /* BswM_Init and whatever must precede the BSW tasks */
-    }
-    SchM_Start();
-    EcuM_EnterState(ECUM_STATE_STARTUP_TWO);
 }
 
 Std_ReturnType EcuM_GoDownHaltPoll(EcuM_UserType UserID)
 {
+    Std_ReturnType retVal;
     (void)UserID;
     if (EcuM_CheckInit(ECUM_SID_GO_DOWN_HALT_POLL) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (EcuM_Target == ECUM_SHUTDOWN_TARGET_SLEEP) {
+        retVal = E_NOT_OK;                        /* no sleep modes */
+    } else {
+        EcuM_EnterState(ECUM_STATE_GO_OFF_ONE);
+        if (EcuM_Config.onGoOffOne != NULL_PTR) {
+            EcuM_Config.onGoOffOne();
+        }
+        SchM_Deinit();
+        ShutdownOS(E_OK);                           /* the shutdown hook calls EcuM_Shutdown */
+        retVal = E_OK;
     }
-    if (EcuM_Target == ECUM_SHUTDOWN_TARGET_SLEEP) {
-        return E_NOT_OK;                        /* no sleep modes */
-    }
-    EcuM_EnterState(ECUM_STATE_GO_OFF_ONE);
-    if (EcuM_Config.onGoOffOne != NULL_PTR) {
-        EcuM_Config.onGoOffOne();
-    }
-    SchM_Deinit();
-    ShutdownOS(E_OK);                           /* the shutdown hook calls EcuM_Shutdown */
-    return E_OK;
+
+    return retVal;
 }
 
 void EcuM_Shutdown(void)
 {
     if (EcuM_CheckInit(ECUM_SID_SHUTDOWN) == FALSE) {
-        return;
-    }
-    EcuM_State = ECUM_STATE_GO_OFF_TWO;
-    if (EcuM_Config.onGoOffTwo != NULL_PTR) {
-        EcuM_Config.onGoOffTwo();
-    }
-    if (EcuM_Target == ECUM_SHUTDOWN_TARGET_RESET) {
-        EcuM_State = ECUM_STATE_RESET;
-        if (EcuM_Config.reset != NULL_PTR) {
-            EcuM_Config.reset(EcuM_Mode);
-        }
+        /* nothing to do */
     } else {
-        EcuM_State = ECUM_STATE_OFF;
-        if (EcuM_Config.switchOff != NULL_PTR) {
-            EcuM_Config.switchOff();
+        EcuM_State = ECUM_STATE_GO_OFF_TWO;
+        if (EcuM_Config.onGoOffTwo != NULL_PTR) {
+            EcuM_Config.onGoOffTwo();
+        }
+        if (EcuM_Target == ECUM_SHUTDOWN_TARGET_RESET) {
+            EcuM_State = ECUM_STATE_RESET;
+            if (EcuM_Config.reset != NULL_PTR) {
+                EcuM_Config.reset(EcuM_Mode);
+            }
+        } else {
+            EcuM_State = ECUM_STATE_OFF;
+            if (EcuM_Config.switchOff != NULL_PTR) {
+                EcuM_Config.switchOff();
+            }
         }
     }
 }
@@ -129,15 +138,14 @@ void EcuM_Shutdown(void)
 void EcuM_SetState(EcuM_StateType state)
 {
     if (EcuM_CheckInit(ECUM_SID_SET_STATE) == FALSE) {
-        return;
-    }
-    if ((state != ECUM_STATE_STARTUP) && (state != ECUM_STATE_RUN) && (state != ECUM_STATE_APP_RUN) &&
+        /* nothing to do */
+    } else if ((state != ECUM_STATE_STARTUP) && (state != ECUM_STATE_RUN) && (state != ECUM_STATE_APP_RUN) &&
         (state != ECUM_STATE_APP_POST_RUN) && (state != ECUM_STATE_POST_RUN_ALIAS) &&
         (state != ECUM_STATE_SHUTDOWN) && (state != ECUM_STATE_SLEEP)) {
         ECUM_DET_REPORT(ECUM_SID_SET_STATE, ECUM_E_STATE_PAR_OUT_OF_RANGE);
-        return;
+    } else {
+        EcuM_State = state;                         /* set by the BswM: no indication back to it */
     }
-    EcuM_State = state;                         /* set by the BswM: no indication back to it */
 }
 
 EcuM_StateType EcuM_GetState(void)
@@ -150,30 +158,32 @@ void EcuM_MainFunction(void)
     EcuM_WakeupSourceType expired;
 
     if ((EcuM_Initialized == FALSE) || (EcuM_Pending == 0u)) {
-        return;
-    }
-    if (EcuM_Config.checkValidation != NULL_PTR) {
-        EcuM_Config.checkValidation(EcuM_Pending);
-    }
-    if (EcuM_Pending == 0u) {
-        return;                                 /* validated by the callout */
-    }
-    /* EcuM_SetWakeupEvent() may be called from an interrupt: the timer and the
-     * pending set are evaluated in one piece, so that a source which becomes
-     * pending now is neither expired with the old timer nor dropped.         */
-    expired = 0u;
-    SchM_EnterCritical();
-    if (EcuM_ValidationTimer > 0u) {
-        EcuM_ValidationTimer--;
-    }
-    if (EcuM_ValidationTimer == 0u) {
-        expired       = EcuM_Pending;
-        EcuM_Pending  = 0u;
-        EcuM_Expired |= expired;
-    }
-    SchM_ExitCritical();
-    if (expired != 0u) {
-        BswM_EcuM_CurrentWakeup(expired, ECUM_WKSTATUS_EXPIRED);
+        /* nothing to do */
+    } else {
+        if (EcuM_Config.checkValidation != NULL_PTR) {
+            EcuM_Config.checkValidation(EcuM_Pending);
+        }
+        if (EcuM_Pending == 0u) {
+            /* validated by the callout */
+        } else {
+            /* EcuM_SetWakeupEvent() may be called from an interrupt: the timer and the
+             * pending set are evaluated in one piece, so that a source which becomes
+             * pending now is neither expired with the old timer nor dropped.         */
+            expired = 0u;
+            SchM_EnterCritical();
+            if (EcuM_ValidationTimer > 0u) {
+                EcuM_ValidationTimer--;
+            }
+            if (EcuM_ValidationTimer == 0u) {
+                expired       = EcuM_Pending;
+                EcuM_Pending  = 0u;
+                EcuM_Expired |= expired;
+            }
+            SchM_ExitCritical();
+            if (expired != 0u) {
+                BswM_EcuM_CurrentWakeup(expired, ECUM_WKSTATUS_EXPIRED);
+            }
+        }
     }
 }
 
@@ -181,99 +191,123 @@ void EcuM_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         ECUM_DET_REPORT(ECUM_SID_GET_VERSION_INFO, ECUM_E_NULL_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = ECUM_VENDOR_ID;
+        versioninfo->moduleID         = ECUM_MODULE_ID;
+        versioninfo->sw_major_version = ECUM_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = ECUM_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = ECUM_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = ECUM_VENDOR_ID;
-    versioninfo->moduleID         = ECUM_MODULE_ID;
-    versioninfo->sw_major_version = ECUM_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = ECUM_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = ECUM_SW_PATCH_VERSION;
 }
 
 /* ---- shutdown and boot targets -------------------------------------------- */
 
 Std_ReturnType EcuM_SelectShutdownTarget(EcuM_ShutdownTargetType shutdownTarget, EcuM_ShutdownModeType shutdownMode)
 {
+    Std_ReturnType retVal;
     if (EcuM_CheckInit(ECUM_SID_SELECT_SHUTDOWN_TARGET) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (shutdownTarget > ECUM_SHUTDOWN_TARGET_OFF) {
+        retVal = E_NOT_OK;
+    } else if (shutdownTarget > ECUM_SHUTDOWN_TARGET_OFF) {
         ECUM_DET_REPORT(ECUM_SID_SELECT_SHUTDOWN_TARGET, ECUM_E_STATE_PAR_OUT_OF_RANGE);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        EcuM_Target = shutdownTarget;
+        EcuM_Mode   = shutdownMode;
+        retVal = E_OK;
     }
-    EcuM_Target = shutdownTarget;
-    EcuM_Mode   = shutdownMode;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType EcuM_GetShutdownTarget(EcuM_ShutdownTargetType* shutdownTarget, EcuM_ShutdownModeType* shutdownMode)
 {
+    Std_ReturnType retVal;
     if (EcuM_CheckInit(ECUM_SID_GET_SHUTDOWN_TARGET) == FALSE) {
-        return E_NOT_OK;
-    }
-    if ((shutdownTarget == NULL_PTR) || (shutdownMode == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((shutdownTarget == NULL_PTR) || (shutdownMode == NULL_PTR)) {
         ECUM_DET_REPORT(ECUM_SID_GET_SHUTDOWN_TARGET, ECUM_E_NULL_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *shutdownTarget = EcuM_Target;
+        *shutdownMode   = EcuM_Mode;
+        retVal = E_OK;
     }
-    *shutdownTarget = EcuM_Target;
-    *shutdownMode   = EcuM_Mode;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType EcuM_GetLastShutdownTarget(EcuM_ShutdownTargetType* shutdownTarget, EcuM_ShutdownModeType* shutdownMode)
 {
+    Std_ReturnType retVal;
     if (EcuM_CheckInit(ECUM_SID_GET_LAST_SHUTDOWN_TARGET) == FALSE) {
-        return E_NOT_OK;
-    }
-    if ((shutdownTarget == NULL_PTR) || (shutdownMode == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((shutdownTarget == NULL_PTR) || (shutdownMode == NULL_PTR)) {
         ECUM_DET_REPORT(ECUM_SID_GET_LAST_SHUTDOWN_TARGET, ECUM_E_NULL_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *shutdownTarget = EcuM_LastTarget;
+        *shutdownMode   = EcuM_LastMode;
+        retVal = E_OK;
     }
-    *shutdownTarget = EcuM_LastTarget;
-    *shutdownMode   = EcuM_LastMode;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType EcuM_SelectShutdownCause(EcuM_ShutdownCauseType target)
 {
+    Std_ReturnType retVal;
     if (EcuM_CheckInit(ECUM_SID_SELECT_SHUTDOWN_CAUSE) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        EcuM_Cause = target;
+        retVal = E_OK;
     }
-    EcuM_Cause = target;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType EcuM_GetShutdownCause(EcuM_ShutdownCauseType* shutdownCause)
 {
+    Std_ReturnType retVal;
     if (EcuM_CheckInit(ECUM_SID_GET_SHUTDOWN_CAUSE) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (shutdownCause == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (shutdownCause == NULL_PTR) {
         ECUM_DET_REPORT(ECUM_SID_GET_SHUTDOWN_CAUSE, ECUM_E_NULL_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *shutdownCause = EcuM_Cause;
+        retVal = E_OK;
     }
-    *shutdownCause = EcuM_Cause;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType EcuM_SelectBootTarget(EcuM_BootTargetType target)
 {
+    Std_ReturnType retVal;
     if (target > ECUM_BOOT_TARGET_SYS_BOOTLOADER) {
         ECUM_DET_REPORT(ECUM_SID_SELECT_BOOT_TARGET, ECUM_E_INVALID_PAR);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        EcuM_BootTarget = target;       /* kept in RAM; a bootloader hand-over needs no-init RAM */
+        retVal = E_OK;
     }
-    EcuM_BootTarget = target;       /* kept in RAM; a bootloader hand-over needs no-init RAM */
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType EcuM_GetBootTarget(EcuM_BootTargetType* target)
 {
+    Std_ReturnType retVal;
     if (target == NULL_PTR) {
         ECUM_DET_REPORT(ECUM_SID_GET_BOOT_TARGET, ECUM_E_NULL_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *target = EcuM_BootTarget;
+        retVal = E_OK;
     }
-    *target = EcuM_BootTarget;
-    return E_OK;
+
+    return retVal;
 }
 
 /* ---- wakeup sources -------------------------------------------------------- */
@@ -285,27 +319,28 @@ void EcuM_SetWakeupEvent(EcuM_WakeupSourceType sources)
     EcuM_WakeupSourceType toValidate;
 
     if (EcuM_CheckInit(ECUM_SID_SET_WAKEUP_EVENT) == FALSE) {
-        return;
-    }
-    SchM_EnterCritical();
-    fresh           = sources & ~(EcuM_Pending | EcuM_Validated);
-    toValidate      = fresh & EcuM_Config.validationRequired;
-    direct          = fresh & ~EcuM_Config.validationRequired;
-    EcuM_Expired   &= ~fresh;
-    EcuM_Pending   |= toValidate;
-    EcuM_Validated |= direct;
-    if (toValidate != 0u) {
-        EcuM_ValidationTimer = EcuM_Config.validationTimeout;
-    }
-    SchM_ExitCritical();
+        /* nothing to do */
+    } else {
+        SchM_EnterCritical();
+        fresh           = sources & ~(EcuM_Pending | EcuM_Validated);
+        toValidate      = fresh & EcuM_Config.validationRequired;
+        direct          = fresh & ~EcuM_Config.validationRequired;
+        EcuM_Expired   &= ~fresh;
+        EcuM_Pending   |= toValidate;
+        EcuM_Validated |= direct;
+        if (toValidate != 0u) {
+            EcuM_ValidationTimer = EcuM_Config.validationTimeout;
+        }
+        SchM_ExitCritical();
 
-    if (toValidate != 0u) {
-        BswM_EcuM_CurrentWakeup(toValidate, ECUM_WKSTATUS_PENDING);
-    }
-    if (direct != 0u) {
-        BswM_EcuM_CurrentWakeup(direct, ECUM_WKSTATUS_VALIDATED);
-        if (EcuM_Config.wakeupValidated != NULL_PTR) {
-            EcuM_Config.wakeupValidated(direct);
+        if (toValidate != 0u) {
+            BswM_EcuM_CurrentWakeup(toValidate, ECUM_WKSTATUS_PENDING);
+        }
+        if (direct != 0u) {
+            BswM_EcuM_CurrentWakeup(direct, ECUM_WKSTATUS_VALIDATED);
+            if (EcuM_Config.wakeupValidated != NULL_PTR) {
+                EcuM_Config.wakeupValidated(direct);
+            }
         }
     }
 }
@@ -315,18 +350,19 @@ void EcuM_ValidateWakeupEvent(EcuM_WakeupSourceType sources)
     EcuM_WakeupSourceType validated;
 
     if (EcuM_CheckInit(ECUM_SID_VALIDATE_WAKEUP_EVENT) == FALSE) {
-        return;
-    }
-    SchM_EnterCritical();
-    validated       = sources & EcuM_Pending;
-    EcuM_Pending   &= ~validated;
-    EcuM_Validated |= validated;
-    SchM_ExitCritical();
+        /* nothing to do */
+    } else {
+        SchM_EnterCritical();
+        validated       = sources & EcuM_Pending;
+        EcuM_Pending   &= ~validated;
+        EcuM_Validated |= validated;
+        SchM_ExitCritical();
 
-    if (validated != 0u) {
-        BswM_EcuM_CurrentWakeup(validated, ECUM_WKSTATUS_VALIDATED);
-        if (EcuM_Config.wakeupValidated != NULL_PTR) {
-            EcuM_Config.wakeupValidated(validated);
+        if (validated != 0u) {
+            BswM_EcuM_CurrentWakeup(validated, ECUM_WKSTATUS_VALIDATED);
+            if (EcuM_Config.wakeupValidated != NULL_PTR) {
+                EcuM_Config.wakeupValidated(validated);
+            }
         }
     }
 }
@@ -334,14 +370,15 @@ void EcuM_ValidateWakeupEvent(EcuM_WakeupSourceType sources)
 void EcuM_ClearWakeupEvent(EcuM_WakeupSourceType sources)
 {
     if (EcuM_CheckInit(ECUM_SID_CLEAR_WAKEUP_EVENT) == FALSE) {
-        return;
+        /* nothing to do */
+    } else {
+        SchM_EnterCritical();
+        EcuM_Pending   &= ~sources;
+        EcuM_Validated &= ~sources;
+        EcuM_Expired   &= ~sources;
+        SchM_ExitCritical();
+        BswM_EcuM_CurrentWakeup(sources, ECUM_WKSTATUS_NONE);
     }
-    SchM_EnterCritical();
-    EcuM_Pending   &= ~sources;
-    EcuM_Validated &= ~sources;
-    EcuM_Expired   &= ~sources;
-    SchM_ExitCritical();
-    BswM_EcuM_CurrentWakeup(sources, ECUM_WKSTATUS_NONE);
 }
 
 EcuM_WakeupSourceType EcuM_GetPendingWakeupEvents(void)

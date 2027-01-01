@@ -83,41 +83,51 @@ static uint8 E2E_P11_ComputeCrc(const E2E_P11ConfigType* Config, const uint8* Da
 
 Std_ReturnType E2E_P11ProtectInit(E2E_P11ProtectStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0u;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0u;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P11Protect(const E2E_P11ConfigType* ConfigPtr, E2E_P11ProtectStateType* StatePtr,
                               uint8* DataPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR) || (DataPtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if ((E2E_P11_InputValid(ConfigPtr, Length) == FALSE) || (StatePtr->Counter > E2E_P11_MAX_COUNTER)) {
-        return E2E_E_INPUTERR_WRONG;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if ((E2E_P11_InputValid(ConfigPtr, Length) == FALSE) || (StatePtr->Counter > E2E_P11_MAX_COUNTER)) {
+        retVal = E2E_E_INPUTERR_WRONG;
+    } else {
+        if (ConfigPtr->DataIDMode == E2E_P11_DATAID_NIBBLE) {
+            E2E_P11_WriteNibble(DataPtr, ConfigPtr->DataIDNibbleOffset, (uint8)((ConfigPtr->DataID >> 8) & 0x0Fu));
+        }
+        E2E_P11_WriteNibble(DataPtr, ConfigPtr->CounterOffset, StatePtr->Counter);
+        DataPtr[ConfigPtr->CRCOffset / 8u] = E2E_P11_ComputeCrc(ConfigPtr, DataPtr, Length);
+
+        StatePtr->Counter = (uint8)((StatePtr->Counter + 1u) % E2E_P11_COUNTER_MODULO);
+        retVal = E2E_E_OK;
     }
 
-    if (ConfigPtr->DataIDMode == E2E_P11_DATAID_NIBBLE) {
-        E2E_P11_WriteNibble(DataPtr, ConfigPtr->DataIDNibbleOffset, (uint8)((ConfigPtr->DataID >> 8) & 0x0Fu));
-    }
-    E2E_P11_WriteNibble(DataPtr, ConfigPtr->CounterOffset, StatePtr->Counter);
-    DataPtr[ConfigPtr->CRCOffset / 8u] = E2E_P11_ComputeCrc(ConfigPtr, DataPtr, Length);
-
-    StatePtr->Counter = (uint8)((StatePtr->Counter + 1u) % E2E_P11_COUNTER_MODULO);
-    return E2E_E_OK;
+    return retVal;
 }
 
 Std_ReturnType E2E_P11CheckInit(E2E_P11CheckStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0x0Eu;
+        StatePtr->Status  = E2E_P11STATUS_ERROR;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0x0Eu;
-    StatePtr->Status  = E2E_P11STATUS_ERROR;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P11Check(const E2E_P11ConfigType* ConfigPtr, E2E_P11CheckStateType* StatePtr,

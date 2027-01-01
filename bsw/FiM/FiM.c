@@ -32,35 +32,39 @@ static uint8                 FiM_FidFlags[FIM_MAX_NUMBER_OF_FIDS];
 
 static boolean FiM_InhibitionActive(const FiM_InhibitionCfgType* inhibition)
 {
+    boolean retVal;
     Dem_MonitorStatusType status = 0u;
     boolean failed;
     boolean notTested;
     boolean active;
 
     if (Dem_GetMonitorStatus(inhibition->EventId, &status) != E_OK) {
-        return FALSE;       /* event not available: not considered */
-    }
-    failed    = (boolean)((status & DEM_MONITOR_STATUS_TF) != 0u);
-    notTested = (boolean)((status & DEM_MONITOR_STATUS_TNCTOC) != 0u);
+        retVal = FALSE;       /* event not available: not considered */
+    } else {
+        failed    = (boolean)((status & DEM_MONITOR_STATUS_TF) != 0u);
+        notTested = (boolean)((status & DEM_MONITOR_STATUS_TNCTOC) != 0u);
 
-    switch (inhibition->Mask) {
-    case FIM_LAST_FAILED:
-        active = failed;
-        break;
-    case FIM_NOT_TESTED:
-        active = notTested;
-        break;
-    case FIM_TESTED:
-        active = (boolean)(notTested == FALSE);
-        break;
-    case FIM_TESTED_AND_FAILED:
-        active = (boolean)((failed == TRUE) && (notTested == FALSE));
-        break;
-    default:
-        active = FALSE;
-        break;
+        switch (inhibition->Mask) {
+        case FIM_LAST_FAILED:
+            active = failed;
+            break;
+        case FIM_NOT_TESTED:
+            active = notTested;
+            break;
+        case FIM_TESTED:
+            active = (boolean)(notTested == FALSE);
+            break;
+        case FIM_TESTED_AND_FAILED:
+            active = (boolean)((failed == TRUE) && (notTested == FALSE));
+            break;
+        default:
+            active = FALSE;
+            break;
+        }
+        retVal = active;
     }
-    return active;
+
+    return retVal;
 }
 
 static void FiM_CalculateFid(FiM_FunctionIdType fid)
@@ -98,69 +102,74 @@ void FiM_Init(const FiM_ConfigType* FiMConfigPtr)
     FiM_State = FIM_STATE_UNINIT;
     if (FiMConfigPtr == NULL_PTR) {
         FIM_DET(FIM_SID_INIT, FIM_E_PARAM_POINTER);
-        return;
-    }
-    if ((FiMConfigPtr->NumFids > FIM_MAX_NUMBER_OF_FIDS) ||
+    } else if ((FiMConfigPtr->NumFids > FIM_MAX_NUMBER_OF_FIDS) ||
         ((FiMConfigPtr->NumFids > 0u) && (FiMConfigPtr->Fids == NULL_PTR))) {
         FIM_DET(FIM_SID_INIT, FIM_E_INIT_FAILED);
-        return;
+    } else {
+        FiM_Cfg = FiMConfigPtr;
+        for (fid = 0u; fid < FIM_MAX_NUMBER_OF_FIDS; fid++) {
+            FiM_FidFlags[fid] = 0u;
+        }
+        FiM_State = FIM_STATE_INIT;
     }
-    FiM_Cfg = FiMConfigPtr;
-    for (fid = 0u; fid < FIM_MAX_NUMBER_OF_FIDS; fid++) {
-        FiM_FidFlags[fid] = 0u;
-    }
-    FiM_State = FIM_STATE_INIT;
 }
 
 void FiM_DemInit(void)
 {
     if (FiM_State == FIM_STATE_UNINIT) {
         FIM_DET(FIM_SID_DEMINIT, FIM_E_UNINIT);
-        return;
+    } else {
+        FiM_CalculateAll();
+        FiM_State = FIM_STATE_READY;
     }
-    FiM_CalculateAll();
-    FiM_State = FIM_STATE_READY;
 }
 
 Std_ReturnType FiM_GetFunctionPermission(FiM_FunctionIdType FID, boolean* Permission)
 {
+    Std_ReturnType retVal;
     if (Permission == NULL_PTR) {
         FIM_DET(FIM_SID_GETFUNCTIONPERMISSION, FIM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    *Permission = FALSE;
-    if (FiM_State != FIM_STATE_READY) {
-        if (FiM_State == FIM_STATE_UNINIT) {
-            FIM_DET(FIM_SID_GETFUNCTIONPERMISSION, FIM_E_UNINIT);
+        retVal = E_NOT_OK;
+    } else {
+        *Permission = FALSE;
+        if (FiM_State != FIM_STATE_READY) {
+            if (FiM_State == FIM_STATE_UNINIT) {
+                FIM_DET(FIM_SID_GETFUNCTIONPERMISSION, FIM_E_UNINIT);
+            }
+            retVal = E_NOT_OK;
+        } else if (FID >= FiM_Cfg->NumFids) {
+            FIM_DET(FIM_SID_GETFUNCTIONPERMISSION, FIM_E_FID_OUT_OF_RANGE);
+            retVal = E_NOT_OK;
+        } else {
+            *Permission = (boolean)(FiM_FidFlags[FID] == 0u);
+            retVal = E_OK;
         }
-        return E_NOT_OK;
     }
-    if (FID >= FiM_Cfg->NumFids) {
-        FIM_DET(FIM_SID_GETFUNCTIONPERMISSION, FIM_E_FID_OUT_OF_RANGE);
-        return E_NOT_OK;
-    }
-    *Permission = (boolean)(FiM_FidFlags[FID] == 0u);
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType FiM_SetFunctionAvailable(FiM_FunctionIdType FID, boolean Availability)
 {
+    Std_ReturnType retVal;
     if (FiM_State == FIM_STATE_UNINIT) {
         FIM_DET(FIM_SID_SETFUNCTIONAVAILABLE, FIM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (FID >= FiM_Cfg->NumFids) {
+        retVal = E_NOT_OK;
+    } else if (FID >= FiM_Cfg->NumFids) {
         FIM_DET(FIM_SID_SETFUNCTIONAVAILABLE, FIM_E_FID_OUT_OF_RANGE);
-        return E_NOT_OK;
-    }
-    SchM_Enter_FiM_FIM_EXCLUSIVE_AREA_0();
-    if (Availability) {
-        FiM_FidFlags[FID] &= (uint8)~FIM_FLAG_UNAVAILABLE;
+        retVal = E_NOT_OK;
     } else {
-        FiM_FidFlags[FID] |= FIM_FLAG_UNAVAILABLE;
+        SchM_Enter_FiM_FIM_EXCLUSIVE_AREA_0();
+        if (Availability) {
+            FiM_FidFlags[FID] &= (uint8)~FIM_FLAG_UNAVAILABLE;
+        } else {
+            FiM_FidFlags[FID] |= FIM_FLAG_UNAVAILABLE;
+        }
+        SchM_Exit_FiM_FIM_EXCLUSIVE_AREA_0();
+        retVal = E_OK;
     }
-    SchM_Exit_FiM_FIM_EXCLUSIVE_AREA_0();
-    return E_OK;
+
+    return retVal;
 }
 
 void FiM_DemTriggerOnMonitorStatus(Dem_EventIdType EventId)
@@ -169,23 +178,20 @@ void FiM_DemTriggerOnMonitorStatus(Dem_EventIdType EventId)
 
     if (FiM_State == FIM_STATE_UNINIT) {
         FIM_DET(FIM_SID_DEMTRIGGERONMONITORSTATUS, FIM_E_UNINIT);
-        return;
-    }
-    if (EventId == DEM_EVENT_ID_INVALID) {
+    } else if (EventId == DEM_EVENT_ID_INVALID) {
         FIM_DET(FIM_SID_DEMTRIGGERONMONITORSTATUS, FIM_E_EVENTID_OUT_OF_RANGE);
-        return;
-    }
-    if ((FiM_State != FIM_STATE_READY) || (!FiM_Cfg->EventUpdateTriggeredByDem)) {
-        return;     /* FiM_DemInit() or FiM_MainFunction() evaluates the complete status */
-    }
-    for (fid = 0u; fid < FiM_Cfg->NumFids; fid++) {
-        const FiM_FidCfgType* cfg = &FiM_Cfg->Fids[fid];
-        uint16 i;
+    } else if ((FiM_State != FIM_STATE_READY) || (!FiM_Cfg->EventUpdateTriggeredByDem)) {
+        /* FiM_DemInit() or FiM_MainFunction() evaluates the complete status */
+    } else {
+        for (fid = 0u; fid < FiM_Cfg->NumFids; fid++) {
+            const FiM_FidCfgType* cfg = &FiM_Cfg->Fids[fid];
+            uint16 i;
 
-        for (i = 0u; i < cfg->NumInhibitions; i++) {
-            if (cfg->Inhibitions[i].EventId == EventId) {
-                FiM_CalculateFid(fid);
-                break;
+            for (i = 0u; i < cfg->NumInhibitions; i++) {
+                if (cfg->Inhibitions[i].EventId == EventId) {
+                    FiM_CalculateFid(fid);
+                    break;
+                }
             }
         }
     }
@@ -202,11 +208,11 @@ void FiM_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         FIM_DET(FIM_SID_GETVERSIONINFO, FIM_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = FIM_VENDOR_ID;
+        versioninfo->moduleID         = FIM_MODULE_ID;
+        versioninfo->sw_major_version = FIM_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = FIM_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = FIM_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = FIM_VENDOR_ID;
-    versioninfo->moduleID         = FIM_MODULE_ID;
-    versioninfo->sw_major_version = FIM_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = FIM_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = FIM_SW_PATCH_VERSION;
 }

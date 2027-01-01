@@ -92,17 +92,20 @@ static void Dsp_UpdateCallbackOp(Dcm_ExtendedOpStatusType OpStatus)
  */
 static Std_ReturnType Dsp_CallbackResult(Std_ReturnType result, Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     if (result == E_OK) {
-        return E_OK;
-    }
-    if ((result == DCM_E_PENDING) || (result == DCM_E_FORCE_RCRRP)) {
+        retVal = E_OK;
+    } else if ((result == DCM_E_PENDING) || (result == DCM_E_FORCE_RCRRP)) {
         Dsp_Ctx.CbOp = DCM_PENDING;
-        return result;
+        retVal = result;
+    } else {
+        if (*ErrorCode == DCM_POS_RESP) {
+            *ErrorCode = DCM_E_CONDITIONSNOTCORRECT;
+        }
+        retVal = E_NOT_OK;
     }
-    if (*ErrorCode == DCM_POS_RESP) {
-        *ErrorCode = DCM_E_CONDITIONSNOTCORRECT;
-    }
-    return E_NOT_OK;
+
+    return retVal;
 }
 
 static uint16 Dsp_GetU16(const uint8* data)
@@ -176,25 +179,26 @@ void Dcm_Dsp_OnSessionChange(boolean ToDefaultSession)
 
     Dsp_SeedRow = DSP_ROW_NONE;
     if (!ToDefaultSession) {
-        return;
-    }
-    /* The default session restores normal operation. */
-    if (Dsp_DtcSettingDisabled) {
-        Dsp_DtcSettingDisabled = FALSE;
-        (void)Dem_EnableDTCSetting(cfg->DemClientId);
-        if (cfg->ControlDtcSettingFnc != NULL_PTR) {
-            cfg->ControlDtcSettingFnc(TRUE);
-        }
-    }
-    if (Dsp_ComCtrlActive) {
-        Dsp_ComCtrlActive = FALSE;
-        if (cfg->NumComCtrlAllChannels > 0u) {
-            for (i = 0u; i < cfg->NumComCtrlAllChannels; i++) {
-                Dsp_ApplyCommunicationMode(cfg->ComCtrlAllChannels[i], DCM_ENABLE_RX_TX_NORM_NM);
+        /* nothing to do */
+    } else {
+        /* The default session restores normal operation. */
+        if (Dsp_DtcSettingDisabled) {
+            Dsp_DtcSettingDisabled = FALSE;
+            (void)Dem_EnableDTCSetting(cfg->DemClientId);
+            if (cfg->ControlDtcSettingFnc != NULL_PTR) {
+                cfg->ControlDtcSettingFnc(TRUE);
             }
-        } else {
-            for (i = 0u; i < cfg->NumConnections; i++) {
-                Dsp_ApplyCommunicationMode(cfg->Connections[i].ComMChannel, DCM_ENABLE_RX_TX_NORM_NM);
+        }
+        if (Dsp_ComCtrlActive) {
+            Dsp_ComCtrlActive = FALSE;
+            if (cfg->NumComCtrlAllChannels > 0u) {
+                for (i = 0u; i < cfg->NumComCtrlAllChannels; i++) {
+                    Dsp_ApplyCommunicationMode(cfg->ComCtrlAllChannels[i], DCM_ENABLE_RX_TX_NORM_NM);
+                }
+            } else {
+                for (i = 0u; i < cfg->NumConnections; i++) {
+                    Dsp_ApplyCommunicationMode(cfg->Connections[i].ComMChannel, DCM_ENABLE_RX_TX_NORM_NM);
+                }
             }
         }
     }
@@ -206,34 +210,37 @@ void Dcm_Dsp_OnSessionChange(boolean ToDefaultSession)
 Std_ReturnType Dcm_Dsp_DiagnosticSessionControl(Dcm_ExtendedOpStatusType OpStatus, Dcm_MsgContextType* pMsgContext,
                                                 Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     const Dcm_ConfigType* cfg = Dcm_Int_Config;
     uint8 row;
 
     if (OpStatus == DCM_POS_RESPONSE_SENT) {
         /* The tester has the response: now switch the session. */
         Dcm_Int_SetSession(Dsp_PendingSessionRow);
-        return E_OK;
-    }
-    if (OpStatus != DCM_INITIAL) {
-        return E_OK;
-    }
-    for (row = 0u; row < cfg->NumSessions; row++) {
-        if (cfg->Sessions[row].Level == pMsgContext->reqData[0]) {
-            break;
+        retVal = E_OK;
+    } else if (OpStatus != DCM_INITIAL) {
+        retVal = E_OK;
+    } else {
+        for (row = 0u; row < cfg->NumSessions; row++) {
+            if (cfg->Sessions[row].Level == pMsgContext->reqData[0]) {
+                break;
+            }
+        }
+        if (row >= cfg->NumSessions) {
+            retVal = Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
+        } else if (pMsgContext->reqDataLen != 1u) {
+            retVal = Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
+        } else {
+            Dsp_PendingSessionRow   = row;
+            pMsgContext->resData[0] = cfg->Sessions[row].Level;
+            Dsp_PutU16(&pMsgContext->resData[1], cfg->Sessions[row].P2ServerMaxMs);
+            Dsp_PutU16(&pMsgContext->resData[3], cfg->Sessions[row].P2StarServerMax10Ms);
+            pMsgContext->resDataLen = 5u;
+            retVal = E_OK;
         }
     }
-    if (row >= cfg->NumSessions) {
-        return Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
-    }
-    if (pMsgContext->reqDataLen != 1u) {
-        return Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
-    }
-    Dsp_PendingSessionRow   = row;
-    pMsgContext->resData[0] = cfg->Sessions[row].Level;
-    Dsp_PutU16(&pMsgContext->resData[1], cfg->Sessions[row].P2ServerMaxMs);
-    Dsp_PutU16(&pMsgContext->resData[3], cfg->Sessions[row].P2StarServerMax10Ms);
-    pMsgContext->resDataLen = 5u;
-    return E_OK;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -441,10 +448,14 @@ static Std_ReturnType Dsp_RecordsFail(Dcm_NegativeResponseCodeType* ErrorCode, D
 
 static Dcm_NegativeResponseCodeType Dsp_DemSelectionNrc(Std_ReturnType result)
 {
+    Dcm_NegativeResponseCodeType retVal;
     if ((result == DEM_WRONG_DTC) || (result == DEM_WRONG_DTCORIGIN) || (result == DEM_NO_SUCH_ELEMENT)) {
-        return DCM_E_REQUESTOUTOFRANGE;
+        retVal = DCM_E_REQUESTOUTOFRANGE;
+    } else {
+        retVal = DCM_E_CONDITIONSNOTCORRECT;
     }
-    return DCM_E_CONDITIONSNOTCORRECT;
+
+    return retVal;
 }
 
 /** Sub-functions 0x04 and 0x06: freeze frames / extended data of one DTC. */
@@ -856,6 +867,7 @@ Std_ReturnType Dcm_Dsp_SecurityAccess(Dcm_ExtendedOpStatusType OpStatus, Dcm_Msg
 Std_ReturnType Dcm_Dsp_CommunicationControl(Dcm_ExtendedOpStatusType OpStatus, Dcm_MsgContextType* pMsgContext,
                                             Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     const Dcm_ConfigType* cfg = Dcm_Int_Config;
     uint8 controlType;
     uint8 communicationType;
@@ -872,32 +884,35 @@ Std_ReturnType Dcm_Dsp_CommunicationControl(Dcm_ExtendedOpStatusType OpStatus, D
             Dsp_ApplyCommunicationMode(Dcm_Int_GetRequestChannel(), Dsp_PendingComMode);
         }
         Dsp_ComCtrlActive = TRUE;
-        return E_OK;
+        retVal = E_OK;
+    } else if (OpStatus != DCM_INITIAL) {
+        retVal = E_OK;
+    } else {
+        controlType = pMsgContext->reqData[0];
+        if (controlType > 0x03u) {
+            retVal = Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
+        } else if (pMsgContext->reqDataLen != 2u) {
+            retVal = Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
+        } else {
+            communicationType = (uint8)(pMsgContext->reqData[1] & 0x03u);
+            subnet            = (uint8)(pMsgContext->reqData[1] >> 4);
+            /* Bits 2..3 are reserved; subnet 0 = all networks, 0xF = the receiving one. */
+            if ((communicationType == 0u) || ((pMsgContext->reqData[1] & 0x0Cu) != 0u) ||
+                ((subnet != 0x0u) && (subnet != 0xFu))) {
+                retVal = Dsp_Reject(ErrorCode, DCM_E_REQUESTOUTOFRANGE);
+            } else {
+                /* The Dcm_CommunicationModeType values are ordered by type (normal, NM,
+                 * both) and within a type by control type.                              */
+                Dsp_PendingComMode      = (uint8)(controlType + (4u * (communicationType - 1u)));
+                Dsp_PendingComSubnet    = subnet;
+                pMsgContext->resData[0] = controlType;
+                pMsgContext->resDataLen = 1u;
+                retVal = E_OK;
+            }
+        }
     }
-    if (OpStatus != DCM_INITIAL) {
-        return E_OK;
-    }
-    controlType = pMsgContext->reqData[0];
-    if (controlType > 0x03u) {
-        return Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
-    }
-    if (pMsgContext->reqDataLen != 2u) {
-        return Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
-    }
-    communicationType = (uint8)(pMsgContext->reqData[1] & 0x03u);
-    subnet            = (uint8)(pMsgContext->reqData[1] >> 4);
-    /* Bits 2..3 are reserved; subnet 0 = all networks, 0xF = the receiving one. */
-    if ((communicationType == 0u) || ((pMsgContext->reqData[1] & 0x0Cu) != 0u) ||
-        ((subnet != 0x0u) && (subnet != 0xFu))) {
-        return Dsp_Reject(ErrorCode, DCM_E_REQUESTOUTOFRANGE);
-    }
-    /* The Dcm_CommunicationModeType values are ordered by type (normal, NM,
-     * both) and within a type by control type.                              */
-    Dsp_PendingComMode      = (uint8)(controlType + (4u * (communicationType - 1u)));
-    Dsp_PendingComSubnet    = subnet;
-    pMsgContext->resData[0] = controlType;
-    pMsgContext->resDataLen = 1u;
-    return E_OK;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -990,18 +1005,20 @@ Std_ReturnType Dcm_Dsp_RoutineControl(Dcm_ExtendedOpStatusType OpStatus, Dcm_Msg
 Std_ReturnType Dcm_Dsp_TesterPresent(Dcm_ExtendedOpStatusType OpStatus, Dcm_MsgContextType* pMsgContext,
                                      Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     if (OpStatus != DCM_INITIAL) {
-        return E_OK;
+        retVal = E_OK;
+    } else if (pMsgContext->reqData[0] != 0x00u) {
+        retVal = Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
+    } else if (pMsgContext->reqDataLen != 1u) {
+        retVal = Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
+    } else {
+        pMsgContext->resData[0] = 0x00u;
+        pMsgContext->resDataLen = 1u;
+        retVal = E_OK;
     }
-    if (pMsgContext->reqData[0] != 0x00u) {
-        return Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
-    }
-    if (pMsgContext->reqDataLen != 1u) {
-        return Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
-    }
-    pMsgContext->resData[0] = 0x00u;
-    pMsgContext->resDataLen = 1u;
-    return E_OK;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1010,32 +1027,34 @@ Std_ReturnType Dcm_Dsp_TesterPresent(Dcm_ExtendedOpStatusType OpStatus, Dcm_MsgC
 Std_ReturnType Dcm_Dsp_ControlDTCSetting(Dcm_ExtendedOpStatusType OpStatus, Dcm_MsgContextType* pMsgContext,
                                          Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     const Dcm_ConfigType* cfg = Dcm_Int_Config;
     uint8          subFunction = pMsgContext->reqData[0];
     Std_ReturnType result;
 
     if (Dsp_IsConfirmation(OpStatus) || (OpStatus == DCM_CANCEL)) {
-        return E_OK;
+        retVal = E_OK;
+    } else if ((subFunction != DSP_DTC_SETTING_ON) && (subFunction != DSP_DTC_SETTING_OFF)) {
+        retVal = Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
+    } else if (pMsgContext->reqDataLen != 1u) {
+        retVal = Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
+    } else {
+        result = (subFunction == DSP_DTC_SETTING_ON) ? Dem_EnableDTCSetting(cfg->DemClientId)
+                                                     : Dem_DisableDTCSetting(cfg->DemClientId);
+        if (result == DEM_PENDING) {
+            retVal = DCM_E_PENDING;
+        } else if (result != E_OK) {
+            retVal = Dsp_Reject(ErrorCode, DCM_E_CONDITIONSNOTCORRECT);
+        } else {
+            Dsp_DtcSettingDisabled = (boolean)(subFunction == DSP_DTC_SETTING_OFF);
+            if (cfg->ControlDtcSettingFnc != NULL_PTR) {
+                cfg->ControlDtcSettingFnc((boolean)(subFunction == DSP_DTC_SETTING_ON));
+            }
+            pMsgContext->resData[0] = subFunction;
+            pMsgContext->resDataLen = 1u;
+            retVal = E_OK;
+        }
     }
-    if ((subFunction != DSP_DTC_SETTING_ON) && (subFunction != DSP_DTC_SETTING_OFF)) {
-        return Dsp_Reject(ErrorCode, DCM_E_SUBFUNCTIONNOTSUPPORTED);
-    }
-    if (pMsgContext->reqDataLen != 1u) {
-        return Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
-    }
-    result = (subFunction == DSP_DTC_SETTING_ON) ? Dem_EnableDTCSetting(cfg->DemClientId)
-                                                 : Dem_DisableDTCSetting(cfg->DemClientId);
-    if (result == DEM_PENDING) {
-        return DCM_E_PENDING;
-    }
-    if (result != E_OK) {
-        return Dsp_Reject(ErrorCode, DCM_E_CONDITIONSNOTCORRECT);
-    }
-    Dsp_DtcSettingDisabled = (boolean)(subFunction == DSP_DTC_SETTING_OFF);
-    if (cfg->ControlDtcSettingFnc != NULL_PTR) {
-        cfg->ControlDtcSettingFnc((boolean)(subFunction == DSP_DTC_SETTING_ON));
-    }
-    pMsgContext->resData[0] = subFunction;
-    pMsgContext->resDataLen = 1u;
-    return E_OK;
+
+    return retVal;
 }

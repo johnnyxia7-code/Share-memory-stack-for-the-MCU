@@ -125,16 +125,21 @@ LOCAL_INLINE void Bsw_WriteBits(uint8* buf, uint32 bitPos, uint16 bitSize, boole
 /* Index of the last byte a bit field touches. */
 LOCAL_INLINE uint32 Bsw_LastByteOf(uint32 bitPos, uint16 bitSize, boolean bigEndian)
 {
+    uint32 retVal;
     if (bigEndian != FALSE) {
         uint32 firstByte   = bitPos >> 3;
         uint32 bitsInFirst = (bitPos & 7u) + 1u;
 
         if (bitSize <= bitsInFirst) {
-            return firstByte;
+            retVal = firstByte;
+        } else {
+            retVal = firstByte + ((bitSize - bitsInFirst + 7u) >> 3);
         }
-        return firstByte + ((bitSize - bitsInFirst + 7u) >> 3);
+    } else {
+        retVal = (bitPos + bitSize - 1u) >> 3;
     }
-    return (bitPos + bitSize - 1u) >> 3;
+
+    return retVal;
 }
 
 #endif /* BSW_BITACCESS_H */

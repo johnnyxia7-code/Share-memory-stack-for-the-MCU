@@ -67,11 +67,12 @@ static void BswM_RunActionList(const BswM_ActionListType* list, boolean changed)
     uint8 i;
 
     if ((list == NULL_PTR) || ((list->execution == BSWM_ON_TRIGGER) && (changed == FALSE))) {
-        return;
-    }
-    for (i = 0u; i < list->numActions; i++) {
-        if (list->actions[i] != NULL_PTR) {
-            list->actions[i]();
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < list->numActions; i++) {
+            if (list->actions[i] != NULL_PTR) {
+                list->actions[i]();
+            }
         }
     }
 }
@@ -107,32 +108,33 @@ static void BswM_Process(boolean* flags)
     SchM_EnterCritical();
     if ((BswM_Evaluating == TRUE) || (config == NULL_PTR)) {
         SchM_ExitCritical();
-        return;                     /* the running evaluation picks the flag up */
-    }
-    BswM_Evaluating = TRUE;
-    SchM_ExitCritical();
+        /* the running evaluation picks the flag up */
+    } else {
+        BswM_Evaluating = TRUE;
+        SchM_ExitCritical();
 
-    while ((again == TRUE) && (pass < BSWM_MAX_PASSES)) {
-        again = FALSE;
-        pass++;
-        for (p = 0u; (config == BswM_ConfigPtr) && (p < config->numPorts); p++) {
-            boolean pending;
+        while ((again == TRUE) && (pass < BSWM_MAX_PASSES)) {
+            again = FALSE;
+            pass++;
+            for (p = 0u; (config == BswM_ConfigPtr) && (p < config->numPorts); p++) {
+                boolean pending;
 
-            SchM_EnterCritical();
-            pending = (boolean)((flags[p] == TRUE) || (BswM_PortPending[p] == TRUE));
-            flags[p]            = FALSE;
-            BswM_PortPending[p] = FALSE;
-            SchM_ExitCritical();
-            if (pending == TRUE) {
-                BswM_EvaluatePort(p);
-                again = TRUE;
+                SchM_EnterCritical();
+                pending = (boolean)((flags[p] == TRUE) || (BswM_PortPending[p] == TRUE));
+                flags[p]            = FALSE;
+                BswM_PortPending[p] = FALSE;
+                SchM_ExitCritical();
+                if (pending == TRUE) {
+                    BswM_EvaluatePort(p);
+                    again = TRUE;
+                }
+            }
+            if (config != BswM_ConfigPtr) {
+                again = FALSE;          /* de-initialised by an action */
             }
         }
-        if (config != BswM_ConfigPtr) {
-            again = FALSE;          /* de-initialised by an action */
-        }
+        BswM_Evaluating = FALSE;
     }
-    BswM_Evaluating = FALSE;
 }
 
 /* Stores a new value in every port fed by (source, id). */
@@ -144,26 +146,26 @@ static void BswM_SetPorts(BswM_SourceType source, uint32 id, boolean idIsMask, B
     if (BswM_ConfigPtr == NULL_PTR) {
         BSWM_DET_REPORT(apiId, BSWM_E_NO_INIT);
         (void)apiId;
-        return;
-    }
-    for (p = 0u; p < BswM_ConfigPtr->numPorts; p++) {
-        const BswM_PortType* port = &BswM_ConfigPtr->ports[p];
+    } else {
+        for (p = 0u; p < BswM_ConfigPtr->numPorts; p++) {
+            const BswM_PortType* port = &BswM_ConfigPtr->ports[p];
 
-        if ((port->source == source) &&
-            (((idIsMask == TRUE) && ((port->id & id) != 0u)) || ((idIsMask == FALSE) && (port->id == id)))) {
-            SchM_EnterCritical();
-            BswM_PortValue[p] = value;
-            if (port->processing == BSWM_IMMEDIATE) {
-                BswM_PortPending[p] = TRUE;
-                immediate = TRUE;
-            } else {
-                BswM_PortDeferred[p] = TRUE;
+            if ((port->source == source) &&
+                (((idIsMask == TRUE) && ((port->id & id) != 0u)) || ((idIsMask == FALSE) && (port->id == id)))) {
+                SchM_EnterCritical();
+                BswM_PortValue[p] = value;
+                if (port->processing == BSWM_IMMEDIATE) {
+                    BswM_PortPending[p] = TRUE;
+                    immediate = TRUE;
+                } else {
+                    BswM_PortDeferred[p] = TRUE;
+                }
+                SchM_ExitCritical();
             }
-            SchM_ExitCritical();
         }
-    }
-    if (immediate == TRUE) {
-        BswM_Process(BswM_PortPending);
+        if (immediate == TRUE) {
+            BswM_Process(BswM_PortPending);
+        }
     }
 }
 
@@ -209,13 +211,13 @@ void BswM_GetVersionInfo(Std_VersionInfoType* VersionInfo)
 {
     if (VersionInfo == NULL_PTR) {
         BSWM_DET_REPORT(BSWM_SID_GET_VERSION_INFO, BSWM_E_NULL_POINTER);
-        return;
+    } else {
+        VersionInfo->vendorID         = BSWM_VENDOR_ID;
+        VersionInfo->moduleID         = BSWM_MODULE_ID;
+        VersionInfo->sw_major_version = BSWM_SW_MAJOR_VERSION;
+        VersionInfo->sw_minor_version = BSWM_SW_MINOR_VERSION;
+        VersionInfo->sw_patch_version = BSWM_SW_PATCH_VERSION;
     }
-    VersionInfo->vendorID         = BSWM_VENDOR_ID;
-    VersionInfo->moduleID         = BSWM_MODULE_ID;
-    VersionInfo->sw_major_version = BSWM_SW_MAJOR_VERSION;
-    VersionInfo->sw_minor_version = BSWM_SW_MINOR_VERSION;
-    VersionInfo->sw_patch_version = BSWM_SW_PATCH_VERSION;
 }
 
 void BswM_MainFunction(void)
@@ -227,10 +229,14 @@ void BswM_MainFunction(void)
 
 BswM_ModeType BswM_GetPortValue(uint16 port)
 {
+    BswM_ModeType retVal;
     if ((BswM_ConfigPtr == NULL_PTR) || (port >= BswM_ConfigPtr->numPorts)) {
-        return 0u;
+        retVal = 0u;
+    } else {
+        retVal = BswM_PortValue[port];
     }
-    return BswM_PortValue[port];
+
+    return retVal;
 }
 
 /* ---- mode requests and indications ------------------------------------------ */

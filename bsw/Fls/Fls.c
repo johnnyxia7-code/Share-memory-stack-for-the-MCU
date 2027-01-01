@@ -78,10 +78,14 @@ static boolean Fls_IsSectorStart(Fls_AddressType Address)
 /* TRUE if Address is the address directly behind the last byte of a sector. */
 static boolean Fls_IsSectorEnd(Fls_AddressType Address)
 {
+    boolean retVal;
     if (Address == Fls_TotalEnd) {
-        return TRUE;
+        retVal = TRUE;
+    } else {
+        retVal = Fls_IsSectorStart(Address);
     }
-    return Fls_IsSectorStart(Address);
+
+    return retVal;
 }
 
 static boolean Fls_IsPageStart(Fls_AddressType Address)
@@ -94,10 +98,14 @@ static boolean Fls_IsPageStart(Fls_AddressType Address)
 /* TRUE if Address is the address directly behind the last byte of a page. */
 static boolean Fls_IsPageEnd(Fls_AddressType Address)
 {
+    boolean retVal;
     if (Address == Fls_TotalEnd) {
-        return TRUE;
+        retVal = TRUE;
+    } else {
+        retVal = Fls_IsPageStart(Address);
     }
-    return Fls_IsPageStart(Address);
+
+    return retVal;
 }
 
 static boolean Fls_IsRangeValid(Fls_AddressType Address, Fls_LengthType Length)
@@ -375,119 +383,125 @@ void Fls_Init(const Fls_ConfigType* ConfigPtr)
 
     if ((Fls_Hw_Init() != E_OK) || (Fls_IsConfigValid(ConfigPtr) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_INIT, FLS_E_PARAM_CONFIG);
-        return;
+    } else {
+        Fls_ConfigPtr    = ConfigPtr;
+        Fls_TotalStart   = ConfigPtr->SectorList[0].StartAddress;
+        Fls_TotalEnd     = ConfigPtr->SectorList[ConfigPtr->SectorListSize - 1u].StartAddress +
+                           ((Fls_LengthType)ConfigPtr->SectorList[ConfigPtr->SectorListSize - 1u].NumberOfSectors *
+                            ConfigPtr->SectorList[ConfigPtr->SectorListSize - 1u].SectorSize);
+        Fls_Mode         = ConfigPtr->DefaultMode;
+        Fls_JobRemaining = 0u;
+        Fls_JobSource    = NULL_PTR;
+        Fls_JobTarget    = NULL_PTR;
+        Fls_JobResult    = MEMIF_JOB_OK;
+        Fls_Status       = MEMIF_IDLE;
     }
-
-    Fls_ConfigPtr    = ConfigPtr;
-    Fls_TotalStart   = ConfigPtr->SectorList[0].StartAddress;
-    Fls_TotalEnd     = ConfigPtr->SectorList[ConfigPtr->SectorListSize - 1u].StartAddress +
-                       ((Fls_LengthType)ConfigPtr->SectorList[ConfigPtr->SectorListSize - 1u].NumberOfSectors *
-                        ConfigPtr->SectorList[ConfigPtr->SectorListSize - 1u].SectorSize);
-    Fls_Mode         = ConfigPtr->DefaultMode;
-    Fls_JobRemaining = 0u;
-    Fls_JobSource    = NULL_PTR;
-    Fls_JobTarget    = NULL_PTR;
-    Fls_JobResult    = MEMIF_JOB_OK;
-    Fls_Status       = MEMIF_IDLE;
 }
 
 Std_ReturnType Fls_Erase(Fls_AddressType TargetAddress, Fls_LengthType Length)
 {
+    Std_ReturnType retVal;
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_ERASE, FLS_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if ((Fls_IsRangeValid(TargetAddress, 0u) == FALSE) || (Fls_IsSectorStart(TargetAddress) == FALSE)) {
+        retVal = E_NOT_OK;
+    } else if ((Fls_IsRangeValid(TargetAddress, 0u) == FALSE) || (Fls_IsSectorStart(TargetAddress) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_ERASE, FLS_E_PARAM_ADDRESS);
-        return E_NOT_OK;
-    }
-    if ((Length == 0u) || (Fls_IsRangeValid(TargetAddress, Length) == FALSE) ||
+        retVal = E_NOT_OK;
+    } else if ((Length == 0u) || (Fls_IsRangeValid(TargetAddress, Length) == FALSE) ||
         (Fls_IsSectorEnd(TargetAddress + Length) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_ERASE, FLS_E_PARAM_LENGTH);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Fls_StartJob(FLS_SID_ERASE, FLS_JOB_ERASE, TargetAddress, Length, NULL_PTR, NULL_PTR);
     }
-    return Fls_StartJob(FLS_SID_ERASE, FLS_JOB_ERASE, TargetAddress, Length, NULL_PTR, NULL_PTR);
+
+    return retVal;
 }
 
 Std_ReturnType Fls_Write(Fls_AddressType TargetAddress, const uint8* SourceAddressPtr, Fls_LengthType Length)
 {
+    Std_ReturnType retVal;
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_WRITE, FLS_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if ((Fls_IsRangeValid(TargetAddress, 0u) == FALSE) || (Fls_IsPageStart(TargetAddress) == FALSE)) {
+        retVal = E_NOT_OK;
+    } else if ((Fls_IsRangeValid(TargetAddress, 0u) == FALSE) || (Fls_IsPageStart(TargetAddress) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_WRITE, FLS_E_PARAM_ADDRESS);
-        return E_NOT_OK;
-    }
-    if ((Length == 0u) || (Fls_IsRangeValid(TargetAddress, Length) == FALSE) ||
+        retVal = E_NOT_OK;
+    } else if ((Length == 0u) || (Fls_IsRangeValid(TargetAddress, Length) == FALSE) ||
         (Fls_IsPageEnd(TargetAddress + Length) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_WRITE, FLS_E_PARAM_LENGTH);
-        return E_NOT_OK;
-    }
-    if (SourceAddressPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (SourceAddressPtr == NULL_PTR) {
         FLS_DET_REPORT(FLS_SID_WRITE, FLS_E_PARAM_DATA);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Fls_StartJob(FLS_SID_WRITE, FLS_JOB_WRITE, TargetAddress, Length, SourceAddressPtr, NULL_PTR);
     }
-    return Fls_StartJob(FLS_SID_WRITE, FLS_JOB_WRITE, TargetAddress, Length, SourceAddressPtr, NULL_PTR);
+
+    return retVal;
 }
 
 Std_ReturnType Fls_Read(Fls_AddressType SourceAddress, uint8* TargetAddressPtr, Fls_LengthType Length)
 {
+    Std_ReturnType retVal;
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_READ, FLS_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (Fls_IsRangeValid(SourceAddress, 0u) == FALSE) {
+        retVal = E_NOT_OK;
+    } else if (Fls_IsRangeValid(SourceAddress, 0u) == FALSE) {
         FLS_DET_REPORT(FLS_SID_READ, FLS_E_PARAM_ADDRESS);
-        return E_NOT_OK;
-    }
-    if ((Length == 0u) || (Fls_IsRangeValid(SourceAddress, Length) == FALSE)) {
+        retVal = E_NOT_OK;
+    } else if ((Length == 0u) || (Fls_IsRangeValid(SourceAddress, Length) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_READ, FLS_E_PARAM_LENGTH);
-        return E_NOT_OK;
-    }
-    if (TargetAddressPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (TargetAddressPtr == NULL_PTR) {
         FLS_DET_REPORT(FLS_SID_READ, FLS_E_PARAM_DATA);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Fls_StartJob(FLS_SID_READ, FLS_JOB_READ, SourceAddress, Length, NULL_PTR, TargetAddressPtr);
     }
-    return Fls_StartJob(FLS_SID_READ, FLS_JOB_READ, SourceAddress, Length, NULL_PTR, TargetAddressPtr);
+
+    return retVal;
 }
 
 Std_ReturnType Fls_Compare(Fls_AddressType SourceAddress, const uint8* TargetAddressPtr, Fls_LengthType Length)
 {
+    Std_ReturnType retVal;
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_COMPARE, FLS_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (Fls_IsRangeValid(SourceAddress, 0u) == FALSE) {
+        retVal = E_NOT_OK;
+    } else if (Fls_IsRangeValid(SourceAddress, 0u) == FALSE) {
         FLS_DET_REPORT(FLS_SID_COMPARE, FLS_E_PARAM_ADDRESS);
-        return E_NOT_OK;
-    }
-    if ((Length == 0u) || (Fls_IsRangeValid(SourceAddress, Length) == FALSE)) {
+        retVal = E_NOT_OK;
+    } else if ((Length == 0u) || (Fls_IsRangeValid(SourceAddress, Length) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_COMPARE, FLS_E_PARAM_LENGTH);
-        return E_NOT_OK;
-    }
-    if (TargetAddressPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (TargetAddressPtr == NULL_PTR) {
         FLS_DET_REPORT(FLS_SID_COMPARE, FLS_E_PARAM_DATA);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Fls_StartJob(FLS_SID_COMPARE, FLS_JOB_COMPARE, SourceAddress, Length, TargetAddressPtr, NULL_PTR);
     }
-    return Fls_StartJob(FLS_SID_COMPARE, FLS_JOB_COMPARE, SourceAddress, Length, TargetAddressPtr, NULL_PTR);
+
+    return retVal;
 }
 
 Std_ReturnType Fls_BlankCheck(Fls_AddressType TargetAddress, Fls_LengthType Length)
 {
+    Std_ReturnType retVal;
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_BLANK_CHECK, FLS_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (Fls_IsRangeValid(TargetAddress, 0u) == FALSE) {
+        retVal = E_NOT_OK;
+    } else if (Fls_IsRangeValid(TargetAddress, 0u) == FALSE) {
         FLS_DET_REPORT(FLS_SID_BLANK_CHECK, FLS_E_PARAM_ADDRESS);
-        return E_NOT_OK;
-    }
-    if ((Length == 0u) || (Fls_IsRangeValid(TargetAddress, Length) == FALSE)) {
+        retVal = E_NOT_OK;
+    } else if ((Length == 0u) || (Fls_IsRangeValid(TargetAddress, Length) == FALSE)) {
         FLS_DET_REPORT(FLS_SID_BLANK_CHECK, FLS_E_PARAM_LENGTH);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Fls_StartJob(FLS_SID_BLANK_CHECK, FLS_JOB_BLANK_CHECK, TargetAddress, Length, NULL_PTR, NULL_PTR);
     }
-    return Fls_StartJob(FLS_SID_BLANK_CHECK, FLS_JOB_BLANK_CHECK, TargetAddress, Length, NULL_PTR, NULL_PTR);
+
+    return retVal;
 }
 
 void Fls_Cancel(void)
@@ -496,20 +510,19 @@ void Fls_Cancel(void)
 
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_CANCEL, FLS_E_UNINIT);
-        return;
-    }
+    } else {
+        SchM_Enter_Fls_FLS_EXCLUSIVE_AREA_0();
+        if (Fls_Status == MEMIF_BUSY) {
+            Fls_Job       = FLS_JOB_NONE;
+            Fls_JobResult = MEMIF_JOB_CANCELED;
+            Fls_Status    = MEMIF_IDLE;
+            canceled      = TRUE;
+        }
+        SchM_Exit_Fls_FLS_EXCLUSIVE_AREA_0();
 
-    SchM_Enter_Fls_FLS_EXCLUSIVE_AREA_0();
-    if (Fls_Status == MEMIF_BUSY) {
-        Fls_Job       = FLS_JOB_NONE;
-        Fls_JobResult = MEMIF_JOB_CANCELED;
-        Fls_Status    = MEMIF_IDLE;
-        canceled      = TRUE;
-    }
-    SchM_Exit_Fls_FLS_EXCLUSIVE_AREA_0();
-
-    if ((canceled == TRUE) && (Fls_ConfigPtr->JobErrorNotification != NULL_PTR)) {
-        Fls_ConfigPtr->JobErrorNotification();
+        if ((canceled == TRUE) && (Fls_ConfigPtr->JobErrorNotification != NULL_PTR)) {
+            Fls_ConfigPtr->JobErrorNotification();
+        }
     }
 }
 
@@ -520,46 +533,49 @@ MemIf_StatusType Fls_GetStatus(void)
 
 MemIf_JobResultType Fls_GetJobResult(void)
 {
+    MemIf_JobResultType retVal;
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_GET_JOB_RESULT, FLS_E_UNINIT);
-        return MEMIF_JOB_FAILED;
+        retVal = MEMIF_JOB_FAILED;
+    } else {
+        retVal = Fls_JobResult;
     }
-    return Fls_JobResult;
+
+    return retVal;
 }
 
 void Fls_SetMode(MemIf_ModeType Mode)
 {
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_SET_MODE, FLS_E_UNINIT);
-        return;
-    }
-    if (Fls_Status == MEMIF_BUSY) {
+    } else if (Fls_Status == MEMIF_BUSY) {
         FLS_RUNTIME_ERROR(FLS_SID_SET_MODE, FLS_E_BUSY);
-        return;
+    } else {
+        Fls_Mode = Mode;
     }
-    Fls_Mode = Mode;
 }
 
 void Fls_MainFunction(void)
 {
     if (Fls_Status != MEMIF_BUSY) {
-        return;
-    }
-    switch (Fls_Job) {
-    case FLS_JOB_ERASE:
-        Fls_ProcessErase();
-        break;
-    case FLS_JOB_WRITE:
-        Fls_ProcessWrite();
-        break;
-    case FLS_JOB_READ:
-    case FLS_JOB_COMPARE:
-    case FLS_JOB_BLANK_CHECK:
-        Fls_ProcessReadLike();
-        break;
-    default:
-        Fls_FinishJob(MEMIF_JOB_FAILED);
-        break;
+        /* nothing to do */
+    } else {
+        switch (Fls_Job) {
+        case FLS_JOB_ERASE:
+            Fls_ProcessErase();
+            break;
+        case FLS_JOB_WRITE:
+            Fls_ProcessWrite();
+            break;
+        case FLS_JOB_READ:
+        case FLS_JOB_COMPARE:
+        case FLS_JOB_BLANK_CHECK:
+            Fls_ProcessReadLike();
+            break;
+        default:
+            Fls_FinishJob(MEMIF_JOB_FAILED);
+            break;
+        }
     }
 }
 
@@ -567,11 +583,11 @@ void Fls_GetVersionInfo(Std_VersionInfoType* VersioninfoPtr)
 {
     if (VersioninfoPtr == NULL_PTR) {
         FLS_DET_REPORT(FLS_SID_GET_VERSION_INFO, FLS_E_PARAM_POINTER);
-        return;
+    } else {
+        VersioninfoPtr->vendorID         = FLS_VENDOR_ID;
+        VersioninfoPtr->moduleID         = FLS_MODULE_ID;
+        VersioninfoPtr->sw_major_version = FLS_SW_MAJOR_VERSION;
+        VersioninfoPtr->sw_minor_version = FLS_SW_MINOR_VERSION;
+        VersioninfoPtr->sw_patch_version = FLS_SW_PATCH_VERSION;
     }
-    VersioninfoPtr->vendorID         = FLS_VENDOR_ID;
-    VersioninfoPtr->moduleID         = FLS_MODULE_ID;
-    VersioninfoPtr->sw_major_version = FLS_SW_MAJOR_VERSION;
-    VersioninfoPtr->sw_minor_version = FLS_SW_MINOR_VERSION;
-    VersioninfoPtr->sw_patch_version = FLS_SW_PATCH_VERSION;
 }

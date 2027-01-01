@@ -272,29 +272,34 @@ void Dcm_Int_SetSession(uint8 Row)
 /** Requests transmission of NRC 0x78 from its own buffer. */
 static boolean Dcm_SendRcrrp(void)
 {
+    boolean retVal;
     const Dcm_ConnectionCfgType* conn = &Dcm_Int_Config->Connections[Dcm_Msg.ConnIdx];
     PduInfoType info;
 
     if ((Dcm_ComMode[Dcm_Msg.ConnIdx] != DCM_COM_FULL) || Dcm_Msg.RcrrpTxActive) {
-        return FALSE;
-    }
-    Dcm_Msg.RcrrpBuffer[0] = DCM_NEGATIVE_RESPONSE_SID;
-    Dcm_Msg.RcrrpBuffer[1] = Dcm_Msg.Sid;
-    Dcm_Msg.RcrrpBuffer[2] = DCM_E_REQUESTCORRECTLYRECEIVEDRESPONSEPENDING;
-    Dcm_Msg.RcrrpPos       = 0u;
-    Dcm_Msg.RcrrpTxActive  = TRUE;
-    Dcm_Msg.RcrrpSent      = TRUE;
-    /* Once "response pending" was sent the final response is always sent. */
-    Dcm_Msg.Context.msgAddInfo.suppressPosResponse = 0u;
+        retVal = FALSE;
+    } else {
+        Dcm_Msg.RcrrpBuffer[0] = DCM_NEGATIVE_RESPONSE_SID;
+        Dcm_Msg.RcrrpBuffer[1] = Dcm_Msg.Sid;
+        Dcm_Msg.RcrrpBuffer[2] = DCM_E_REQUESTCORRECTLYRECEIVEDRESPONSEPENDING;
+        Dcm_Msg.RcrrpPos       = 0u;
+        Dcm_Msg.RcrrpTxActive  = TRUE;
+        Dcm_Msg.RcrrpSent      = TRUE;
+        /* Once "response pending" was sent the final response is always sent. */
+        Dcm_Msg.Context.msgAddInfo.suppressPosResponse = 0u;
 
-    info.SduDataPtr  = Dcm_Msg.RcrrpBuffer;
-    info.MetaDataPtr = NULL_PTR;
-    info.SduLength   = DCM_RCRRP_LENGTH;
-    if (PduR_DcmTransmit(conn->TxPduId, &info) != E_OK) {
-        Dcm_Msg.RcrrpTxActive = FALSE;
-        return FALSE;
+        info.SduDataPtr  = Dcm_Msg.RcrrpBuffer;
+        info.MetaDataPtr = NULL_PTR;
+        info.SduLength   = DCM_RCRRP_LENGTH;
+        if (PduR_DcmTransmit(conn->TxPduId, &info) != E_OK) {
+            Dcm_Msg.RcrrpTxActive = FALSE;
+            retVal = FALSE;
+        } else {
+            retVal = TRUE;
+        }
     }
-    return TRUE;
+
+    return retVal;
 }
 
 static boolean Dcm_NrcSuppressedOnFunctional(Dcm_NegativeResponseCodeType nrc)
@@ -310,13 +315,13 @@ static void Dcm_SetNegativeResponse(Dcm_NegativeResponseCodeType nrc)
     if (Dcm_Msg.Functional && Dcm_NrcSuppressedOnFunctional(nrc) && (!Dcm_Msg.RcrrpSent)) {
         Dcm_Msg.TxOk  = TRUE;
         Dcm_Msg.State = DCM_MSG_TX_DONE;
-        return;
+    } else {
+        Dcm_TxBuffer[0]  = DCM_NEGATIVE_RESPONSE_SID;
+        Dcm_TxBuffer[1]  = Dcm_Msg.Sid;
+        Dcm_TxBuffer[2]  = nrc;
+        Dcm_Msg.TxLength = 3u;
+        Dcm_Msg.State    = DCM_MSG_RESPONSE_READY;
     }
-    Dcm_TxBuffer[0]  = DCM_NEGATIVE_RESPONSE_SID;
-    Dcm_TxBuffer[1]  = Dcm_Msg.Sid;
-    Dcm_TxBuffer[2]  = nrc;
-    Dcm_Msg.TxLength = 3u;
-    Dcm_Msg.State    = DCM_MSG_RESPONSE_READY;
 }
 
 static void Dcm_SetPositiveResponse(void)
@@ -324,17 +329,17 @@ static void Dcm_SetPositiveResponse(void)
     if (Dcm_Msg.Context.resDataLen > Dcm_Msg.Context.resMaxDataLen) {
         (void)Det_ReportRuntimeError(DCM_MODULE_ID, 0u, DCM_SID_MAINFUNCTION, DCM_E_INTERFACE_BUFFER_OVERFLOW);
         Dcm_SetNegativeResponse(DCM_E_RESPONSETOOLONG);
-        return;
+    } else {
+        Dcm_Msg.Negative = FALSE;
+        if ((Dcm_Msg.Context.msgAddInfo.suppressPosResponse != 0u) && (!Dcm_Msg.RcrrpSent)) {
+            Dcm_Msg.TxOk  = TRUE;
+            Dcm_Msg.State = DCM_MSG_TX_DONE;
+        } else {
+            Dcm_TxBuffer[0]  = (uint8)(Dcm_Msg.Sid + 0x40u);
+            Dcm_Msg.TxLength = (PduLengthType)(1u + Dcm_Msg.Context.resDataLen);
+            Dcm_Msg.State    = DCM_MSG_RESPONSE_READY;
+        }
     }
-    Dcm_Msg.Negative = FALSE;
-    if ((Dcm_Msg.Context.msgAddInfo.suppressPosResponse != 0u) && (!Dcm_Msg.RcrrpSent)) {
-        Dcm_Msg.TxOk  = TRUE;
-        Dcm_Msg.State = DCM_MSG_TX_DONE;
-        return;
-    }
-    Dcm_TxBuffer[0]  = (uint8)(Dcm_Msg.Sid + 0x40u);
-    Dcm_Msg.TxLength = (PduLengthType)(1u + Dcm_Msg.Context.resDataLen);
-    Dcm_Msg.State    = DCM_MSG_RESPONSE_READY;
 }
 
 static void Dcm_TryTransmit(void)
@@ -344,18 +349,19 @@ static void Dcm_TryTransmit(void)
 
     /* Wait for a running 0x78 and for full communication (bounded by P2). */
     if (Dcm_Msg.RcrrpTxActive || (Dcm_ComMode[Dcm_Msg.ConnIdx] != DCM_COM_FULL)) {
-        return;
-    }
-    Dcm_Msg.TxPos = 0u;
-    Dcm_Msg.TxOk  = FALSE;
-    Dcm_Msg.State = DCM_MSG_TX;
-
-    info.SduDataPtr  = Dcm_TxBuffer;
-    info.MetaDataPtr = NULL_PTR;
-    info.SduLength   = Dcm_Msg.TxLength;
-    if (PduR_DcmTransmit(conn->TxPduId, &info) != E_OK) {
+        /* nothing to do */
+    } else {
+        Dcm_Msg.TxPos = 0u;
         Dcm_Msg.TxOk  = FALSE;
-        Dcm_Msg.State = DCM_MSG_TX_DONE;
+        Dcm_Msg.State = DCM_MSG_TX;
+
+        info.SduDataPtr  = Dcm_TxBuffer;
+        info.MetaDataPtr = NULL_PTR;
+        info.SduLength   = Dcm_Msg.TxLength;
+        if (PduR_DcmTransmit(conn->TxPduId, &info) != E_OK) {
+            Dcm_Msg.TxOk  = FALSE;
+            Dcm_Msg.State = DCM_MSG_TX_DONE;
+        }
     }
 }
 
@@ -554,10 +560,7 @@ static void Dcm_P2Timeout(void)
         Dcm_Msg.RcrrpTxActive = FALSE;
         Dcm_Msg.TxOk          = FALSE;
         Dcm_Msg.State         = DCM_MSG_TX_DONE;
-        return;
-    }
-
-    if ((Dcm_Int_Config->MaxNumRespPend != DCM_MAX_RESP_PEND_UNLIMITED) &&
+    } else if ((Dcm_Int_Config->MaxNumRespPend != DCM_MAX_RESP_PEND_UNLIMITED) &&
         (Dcm_Msg.RcrrpCount >= Dcm_Int_Config->MaxNumRespPend)) {
         Dcm_NegativeResponseCodeType unused = DCM_POS_RESP;
 
@@ -567,19 +570,18 @@ static void Dcm_P2Timeout(void)
         Dcm_Msg.WaitForceRcrrp = FALSE;
         Dcm_SetNegativeResponse(DCM_E_GENERALREJECT);
         Dcm_Msg.P2Timer = Dcm_P2StarTicks();
-        return;
+    } else {
+        if (Dcm_Msg.RcrrpTxActive) {
+            /* The transport never confirmed the previous NRC 0x78: do not wait for it any longer. */
+            Dcm_Msg.RcrrpTxActive  = FALSE;
+            Dcm_Msg.WaitForceRcrrp = FALSE;
+        }
+        (void)Dcm_SendRcrrp();
+        if (Dcm_Msg.RcrrpCount < 0xFFu) {
+            Dcm_Msg.RcrrpCount++;
+        }
+        Dcm_Msg.P2Timer = Dcm_P2StarTicks();
     }
-
-    if (Dcm_Msg.RcrrpTxActive) {
-        /* The transport never confirmed the previous NRC 0x78: do not wait for it any longer. */
-        Dcm_Msg.RcrrpTxActive  = FALSE;
-        Dcm_Msg.WaitForceRcrrp = FALSE;
-    }
-    (void)Dcm_SendRcrrp();
-    if (Dcm_Msg.RcrrpCount < 0xFFu) {
-        Dcm_Msg.RcrrpCount++;
-    }
-    Dcm_Msg.P2Timer = Dcm_P2StarTicks();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -592,9 +594,7 @@ void Dcm_Init(const Dcm_ConfigType* ConfigPtr)
     Dcm_Initialized = FALSE;
     if (ConfigPtr == NULL_PTR) {
         DCM_DET(DCM_SID_INIT, DCM_E_PARAM_POINTER);
-        return;
-    }
-    if ((ConfigPtr->NumConnections == 0u) || (ConfigPtr->NumConnections > DCM_MAX_NUMBER_OF_CONNECTIONS) ||
+    } else if ((ConfigPtr->NumConnections == 0u) || (ConfigPtr->NumConnections > DCM_MAX_NUMBER_OF_CONNECTIONS) ||
         (ConfigPtr->Connections == NULL_PTR) ||
         (ConfigPtr->NumSessions == 0u) || (ConfigPtr->NumSessions > 32u) || (ConfigPtr->Sessions == NULL_PTR) ||
         (ConfigPtr->Sessions[0].Level != DCM_DEFAULT_SESSION) ||
@@ -604,64 +604,65 @@ void Dcm_Init(const Dcm_ConfigType* ConfigPtr)
         ((ConfigPtr->NumDids > 0u) && (ConfigPtr->Dids == NULL_PTR)) ||
         ((ConfigPtr->NumRoutines > 0u) && (ConfigPtr->Routines == NULL_PTR))) {
         DCM_DET(DCM_SID_INIT, DCM_E_INIT_FAILED);
-        return;
-    }
-    Dcm_Int_Config = ConfigPtr;
+    } else {
+        Dcm_Int_Config = ConfigPtr;
 
-    (void)memset(&Dcm_Msg, 0, sizeof(Dcm_Msg));
-    Dcm_Msg.State         = DCM_MSG_IDLE;
-    Dcm_KeepAlive.Active  = FALSE;
-    Dcm_SessionRow        = 0u;
-    Dcm_SessionConn       = DCM_CONN_NONE;
-    Dcm_SecurityLevel     = DCM_SEC_LEV_LOCKED;
-    Dcm_S3Timer           = 0u;
-    Dcm_ActiveDiagnosticAllowed = TRUE;
-    for (i = 0u; i < DCM_MAX_NUMBER_OF_CONNECTIONS; i++) {
-        Dcm_ComMode[i]    = DCM_COM_NO_COM;
-        Dcm_DiagActive[i] = FALSE;
+        (void)memset(&Dcm_Msg, 0, sizeof(Dcm_Msg));
+        Dcm_Msg.State         = DCM_MSG_IDLE;
+        Dcm_KeepAlive.Active  = FALSE;
+        Dcm_SessionRow        = 0u;
+        Dcm_SessionConn       = DCM_CONN_NONE;
+        Dcm_SecurityLevel     = DCM_SEC_LEV_LOCKED;
+        Dcm_S3Timer           = 0u;
+        Dcm_ActiveDiagnosticAllowed = TRUE;
+        for (i = 0u; i < DCM_MAX_NUMBER_OF_CONNECTIONS; i++) {
+            Dcm_ComMode[i]    = DCM_COM_NO_COM;
+            Dcm_DiagActive[i] = FALSE;
+        }
+        Dcm_Dsp_Init();
+        Dcm_Initialized = TRUE;
     }
-    Dcm_Dsp_Init();
-    Dcm_Initialized = TRUE;
 }
 
 void Dcm_MainFunction(void)
 {
     if (!Dcm_Initialized) {
-        return;
-    }
-    Dcm_Dsp_MainFunction();
-
-    if (Dcm_Msg.State == DCM_MSG_RECEIVED) {
-        Dcm_Dispatch();
-    } else if ((Dcm_Msg.State == DCM_MSG_PROCESSING) && (!Dcm_Msg.WaitForceRcrrp)) {
-        Dcm_CallHandler(Dcm_Msg.NextOpStatus);
+        /* nothing to do */
     } else {
-        /* nothing to process */
-    }
+        Dcm_Dsp_MainFunction();
 
-    if (Dcm_Msg.State == DCM_MSG_RESPONSE_READY) {
-        Dcm_TryTransmit();
-    }
-
-    /* Response time supervision */
-    if ((Dcm_Msg.State == DCM_MSG_PROCESSING) || (Dcm_Msg.State == DCM_MSG_RESPONSE_READY)) {
-        if (Dcm_Msg.P2Timer > 0u) {
-            Dcm_Msg.P2Timer--;
+        if (Dcm_Msg.State == DCM_MSG_RECEIVED) {
+            Dcm_Dispatch();
+        } else if ((Dcm_Msg.State == DCM_MSG_PROCESSING) && (!Dcm_Msg.WaitForceRcrrp)) {
+            Dcm_CallHandler(Dcm_Msg.NextOpStatus);
+        } else {
+            /* nothing to process */
         }
-        if (Dcm_Msg.P2Timer == 0u) {
-            Dcm_P2Timeout();
+
+        if (Dcm_Msg.State == DCM_MSG_RESPONSE_READY) {
+            Dcm_TryTransmit();
         }
-    }
 
-    if (Dcm_Msg.State == DCM_MSG_TX_DONE) {
-        Dcm_FinishRequest();
-    }
+        /* Response time supervision */
+        if ((Dcm_Msg.State == DCM_MSG_PROCESSING) || (Dcm_Msg.State == DCM_MSG_RESPONSE_READY)) {
+            if (Dcm_Msg.P2Timer > 0u) {
+                Dcm_Msg.P2Timer--;
+            }
+            if (Dcm_Msg.P2Timer == 0u) {
+                Dcm_P2Timeout();
+            }
+        }
 
-    /* Session timeout: only counts while no request is in progress. */
-    if ((Dcm_Msg.State == DCM_MSG_IDLE) && (Dcm_S3Timer > 0u)) {
-        Dcm_S3Timer--;
-        if (Dcm_S3Timer == 0u) {
-            Dcm_Int_SetSession(0u);
+        if (Dcm_Msg.State == DCM_MSG_TX_DONE) {
+            Dcm_FinishRequest();
+        }
+
+        /* Session timeout: only counts while no request is in progress. */
+        if ((Dcm_Msg.State == DCM_MSG_IDLE) && (Dcm_S3Timer > 0u)) {
+            Dcm_S3Timer--;
+            if (Dcm_S3Timer == 0u) {
+                Dcm_Int_SetSession(0u);
+            }
         }
     }
 }
@@ -670,95 +671,113 @@ void Dcm_GetVersionInfo(Std_VersionInfoType* versionInfo)
 {
     if (versionInfo == NULL_PTR) {
         DCM_DET(DCM_SID_GETVERSIONINFO, DCM_E_PARAM_POINTER);
-        return;
+    } else {
+        versionInfo->vendorID         = DCM_VENDOR_ID;
+        versionInfo->moduleID         = DCM_MODULE_ID;
+        versionInfo->sw_major_version = DCM_SW_MAJOR_VERSION;
+        versionInfo->sw_minor_version = DCM_SW_MINOR_VERSION;
+        versionInfo->sw_patch_version = DCM_SW_PATCH_VERSION;
     }
-    versionInfo->vendorID         = DCM_VENDOR_ID;
-    versionInfo->moduleID         = DCM_MODULE_ID;
-    versionInfo->sw_major_version = DCM_SW_MAJOR_VERSION;
-    versionInfo->sw_minor_version = DCM_SW_MINOR_VERSION;
-    versionInfo->sw_patch_version = DCM_SW_PATCH_VERSION;
 }
 
 Std_ReturnType Dcm_GetSecurityLevel(Dcm_SecLevelType* SecLevel)
 {
+    Std_ReturnType retVal;
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_GETSECURITYLEVEL, DCM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (SecLevel == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (SecLevel == NULL_PTR) {
         DCM_DET(DCM_SID_GETSECURITYLEVEL, DCM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *SecLevel = Dcm_SecurityLevel;
+        retVal = E_OK;
     }
-    *SecLevel = Dcm_SecurityLevel;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dcm_GetSesCtrlType(Dcm_SesCtrlType* SesCtrlType)
 {
+    Std_ReturnType retVal;
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_GETSESCTRLTYPE, DCM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (SesCtrlType == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (SesCtrlType == NULL_PTR) {
         DCM_DET(DCM_SID_GETSESCTRLTYPE, DCM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *SesCtrlType = Dcm_Int_Config->Sessions[Dcm_SessionRow].Level;
+        retVal = E_OK;
     }
-    *SesCtrlType = Dcm_Int_Config->Sessions[Dcm_SessionRow].Level;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dcm_GetActiveProtocol(Dcm_ProtocolType* ActiveProtocolType, uint16* ConnectionId,
                                      uint16* TesterSourceAddress)
 {
+    Std_ReturnType retVal;
     uint8 connIdx = DCM_CONN_NONE;
 
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_GETACTIVEPROTOCOL, DCM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ActiveProtocolType == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ActiveProtocolType == NULL_PTR) {
         DCM_DET(DCM_SID_GETACTIVEPROTOCOL, DCM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    if (Dcm_Msg.State != DCM_MSG_IDLE) {
-        connIdx = Dcm_Msg.ConnIdx;
-    } else if (Dcm_SessionConn != DCM_CONN_NONE) {
-        connIdx = Dcm_SessionConn;
+        retVal = E_NOT_OK;
     } else {
-        /* no protocol active */
+        if (Dcm_Msg.State != DCM_MSG_IDLE) {
+            connIdx = Dcm_Msg.ConnIdx;
+        } else if (Dcm_SessionConn != DCM_CONN_NONE) {
+            connIdx = Dcm_SessionConn;
+        } else {
+            /* no protocol active */
+        }
+        if (connIdx == DCM_CONN_NONE) {
+            *ActiveProtocolType = DCM_NO_ACTIVE_PROTOCOL;
+            retVal = E_OK;
+        } else {
+            *ActiveProtocolType = DCM_UDS_ON_CAN;
+            if (ConnectionId != NULL_PTR) {
+                *ConnectionId = connIdx;
+            }
+            if (TesterSourceAddress != NULL_PTR) {
+                *TesterSourceAddress = Dcm_Int_Config->Connections[connIdx].TesterSourceAddress;
+            }
+            retVal = E_OK;
+        }
     }
-    if (connIdx == DCM_CONN_NONE) {
-        *ActiveProtocolType = DCM_NO_ACTIVE_PROTOCOL;
-        return E_OK;
-    }
-    *ActiveProtocolType = DCM_UDS_ON_CAN;
-    if (ConnectionId != NULL_PTR) {
-        *ConnectionId = connIdx;
-    }
-    if (TesterSourceAddress != NULL_PTR) {
-        *TesterSourceAddress = Dcm_Int_Config->Connections[connIdx].TesterSourceAddress;
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dcm_ResetToDefaultSession(void)
 {
+    Std_ReturnType retVal;
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_RESETTODEFAULTSESSION, DCM_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        Dcm_Int_SetSession(0u);
+        retVal = E_OK;
     }
-    Dcm_Int_SetSession(0u);
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dcm_SetActiveDiagnostic(boolean active)
 {
+    Std_ReturnType retVal;
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_SETACTIVEDIAGNOSTIC, DCM_E_UNINIT);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        Dcm_ActiveDiagnosticAllowed = active;
+        retVal = E_OK;
     }
-    Dcm_ActiveDiagnosticAllowed = active;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dcm_DemTriggerOnDTCStatus(uint32 DTC, uint8 DTCStatusOld, uint8 DTCStatusNew)
@@ -776,6 +795,7 @@ Std_ReturnType Dcm_DemTriggerOnDTCStatus(uint32 DTC, uint8 DTCStatusOld, uint8 D
 BufReq_ReturnType Dcm_StartOfReception(PduIdType id, const PduInfoType* info, PduLengthType TpSduLength,
                                        PduLengthType* bufferSizePtr)
 {
+    BufReq_ReturnType retVal;
     BufReq_ReturnType result  = BUFREQ_E_NOT_OK;
     boolean           claimed = FALSE;
     boolean           functional = FALSE;
@@ -784,53 +804,52 @@ BufReq_ReturnType Dcm_StartOfReception(PduIdType id, const PduInfoType* info, Pd
     (void)info;     /* the first bytes are delivered again through Dcm_CopyRxData() */
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_STARTOFRECEPTION, DCM_E_UNINIT);
-        return BUFREQ_E_NOT_OK;
-    }
-    if (bufferSizePtr == NULL_PTR) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if (bufferSizePtr == NULL_PTR) {
         DCM_DET(DCM_SID_STARTOFRECEPTION, DCM_E_PARAM_POINTER);
-        return BUFREQ_E_NOT_OK;
-    }
-    if (!Dcm_FindRxPdu(id, &connIdx, &functional)) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if (!Dcm_FindRxPdu(id, &connIdx, &functional)) {
         DCM_DET(DCM_SID_STARTOFRECEPTION, DCM_E_PARAM);
-        return BUFREQ_E_NOT_OK;
-    }
-    if ((TpSduLength == 0u) || (Dcm_ComMode[connIdx] == DCM_COM_NO_COM)) {
-        return BUFREQ_E_NOT_OK;
-    }
-
-    SchM_Enter_Dcm_DCM_EXCLUSIVE_AREA_0();
-    if (Dcm_Msg.State == DCM_MSG_IDLE) {
-        if (TpSduLength > DCM_RX_BUFFER_SIZE) {
-            result = BUFREQ_E_OVFL;
-        } else {
-            Dcm_Msg.State      = DCM_MSG_RX;
-            Dcm_Msg.ConnIdx    = connIdx;
-            Dcm_Msg.Functional = functional;
-            Dcm_Msg.RxPduId    = id;
-            Dcm_Msg.RxLength   = TpSduLength;
-            Dcm_Msg.RxPos      = 0u;
-            *bufferSizePtr     = DCM_RX_BUFFER_SIZE;
-            claimed = TRUE;
-            result  = BUFREQ_OK;
-        }
-    } else if (functional && (TpSduLength == DCM_KEEP_ALIVE_LENGTH) && (!Dcm_KeepAlive.Active) &&
-               (!((Dcm_Msg.State == DCM_MSG_RX) && (Dcm_Msg.RxPduId == id)))) {
-        /* Concurrent TesterPresent: received in parallel to the running request. */
-        Dcm_KeepAlive.Active  = TRUE;
-        Dcm_KeepAlive.RxPduId = id;
-        Dcm_KeepAlive.Pos     = 0u;
-        *bufferSizePtr        = DCM_KEEP_ALIVE_LENGTH;
-        result = BUFREQ_OK;
+        retVal = BUFREQ_E_NOT_OK;
+    } else if ((TpSduLength == 0u) || (Dcm_ComMode[connIdx] == DCM_COM_NO_COM)) {
+        retVal = BUFREQ_E_NOT_OK;
     } else {
-        /* busy: the request is rejected */
-    }
-    SchM_Exit_Dcm_DCM_EXCLUSIVE_AREA_0();
+        SchM_Enter_Dcm_DCM_EXCLUSIVE_AREA_0();
+        if (Dcm_Msg.State == DCM_MSG_IDLE) {
+            if (TpSduLength > DCM_RX_BUFFER_SIZE) {
+                result = BUFREQ_E_OVFL;
+            } else {
+                Dcm_Msg.State      = DCM_MSG_RX;
+                Dcm_Msg.ConnIdx    = connIdx;
+                Dcm_Msg.Functional = functional;
+                Dcm_Msg.RxPduId    = id;
+                Dcm_Msg.RxLength   = TpSduLength;
+                Dcm_Msg.RxPos      = 0u;
+                *bufferSizePtr     = DCM_RX_BUFFER_SIZE;
+                claimed = TRUE;
+                result  = BUFREQ_OK;
+            }
+        } else if (functional && (TpSduLength == DCM_KEEP_ALIVE_LENGTH) && (!Dcm_KeepAlive.Active) &&
+                   (!((Dcm_Msg.State == DCM_MSG_RX) && (Dcm_Msg.RxPduId == id)))) {
+            /* Concurrent TesterPresent: received in parallel to the running request. */
+            Dcm_KeepAlive.Active  = TRUE;
+            Dcm_KeepAlive.RxPduId = id;
+            Dcm_KeepAlive.Pos     = 0u;
+            *bufferSizePtr        = DCM_KEEP_ALIVE_LENGTH;
+            result = BUFREQ_OK;
+        } else {
+            /* busy: the request is rejected */
+        }
+        SchM_Exit_Dcm_DCM_EXCLUSIVE_AREA_0();
 
-    if (claimed) {
-        Dcm_S3Timer = 0u;
-        Dcm_SetDiagActive(connIdx, TRUE);
+        if (claimed) {
+            Dcm_S3Timer = 0u;
+            Dcm_SetDiagActive(connIdx, TRUE);
+        }
+        retVal = result;
     }
-    return result;
+
+    return retVal;
 }
 
 BufReq_ReturnType Dcm_CopyRxData(PduIdType id, const PduInfoType* info, PduLengthType* bufferSizePtr)
@@ -881,30 +900,24 @@ void Dcm_TpRxIndication(PduIdType id, Std_ReturnType result)
 {
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_TPRXINDICATION, DCM_E_UNINIT);
-        return;
-    }
-    if ((Dcm_Msg.State == DCM_MSG_RX) && (Dcm_Msg.RxPduId == id)) {
+    } else if ((Dcm_Msg.State == DCM_MSG_RX) && (Dcm_Msg.RxPduId == id)) {
         if ((result != E_OK) || (Dcm_Msg.RxPos != Dcm_Msg.RxLength)) {
             /* Reception failed: nothing to process. */
             Dcm_CloseRequest();
-            return;
-        }
-        if ((Dcm_Msg.RxLength == DCM_KEEP_ALIVE_LENGTH) && (Dcm_RxBuffer[0] == DCM_SID_TESTER_PRESENT) &&
+        } else if ((Dcm_Msg.RxLength == DCM_KEEP_ALIVE_LENGTH) && (Dcm_RxBuffer[0] == DCM_SID_TESTER_PRESENT) &&
             (Dcm_RxBuffer[1] == DCM_SUPPRESS_POS_RSP_BIT)) {
             /* TesterPresent without response only keeps the session alive
              * and is not forwarded to the DSD.                              */
             Dcm_CloseRequest();
-            return;
+        } else {
+            Dcm_Msg.P2Timer = Dcm_Int_Config->Sessions[Dcm_SessionRow].P2ServerMaxTicks;
+            if (Dcm_Msg.P2Timer == 0u) {
+                Dcm_Msg.P2Timer = 1u;
+            }
+            Dcm_Msg.RcrrpTxActive = FALSE;
+            Dcm_Msg.State         = DCM_MSG_RECEIVED;
         }
-        Dcm_Msg.P2Timer = Dcm_Int_Config->Sessions[Dcm_SessionRow].P2ServerMaxTicks;
-        if (Dcm_Msg.P2Timer == 0u) {
-            Dcm_Msg.P2Timer = 1u;
-        }
-        Dcm_Msg.RcrrpTxActive = FALSE;
-        Dcm_Msg.State         = DCM_MSG_RECEIVED;
-        return;
-    }
-    if (Dcm_KeepAlive.Active && (Dcm_KeepAlive.RxPduId == id)) {
+    } else if (Dcm_KeepAlive.Active && (Dcm_KeepAlive.RxPduId == id)) {
         /* The running request already keeps the session alive. */
         Dcm_KeepAlive.Active = FALSE;
     }
@@ -965,23 +978,22 @@ void Dcm_TpTxConfirmation(PduIdType id, Std_ReturnType result)
 {
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_TPTXCONFIRMATION, DCM_E_UNINIT);
-        return;
-    }
-    if (!Dcm_IsActiveTxPdu(id)) {
-        return;
-    }
-    SchM_Enter_Dcm_DCM_EXCLUSIVE_AREA_0();
-    if (Dcm_Msg.RcrrpTxActive) {
-        /* NRC 0x78 is out: a handler waiting for it may continue. */
-        Dcm_Msg.RcrrpTxActive  = FALSE;
-        Dcm_Msg.WaitForceRcrrp = FALSE;
-    } else if (Dcm_Msg.State == DCM_MSG_TX) {
-        Dcm_Msg.TxOk  = (boolean)(result == E_OK);
-        Dcm_Msg.State = DCM_MSG_TX_DONE;
+    } else if (!Dcm_IsActiveTxPdu(id)) {
+        /* nothing to do */
     } else {
-        /* unexpected confirmation */
+        SchM_Enter_Dcm_DCM_EXCLUSIVE_AREA_0();
+        if (Dcm_Msg.RcrrpTxActive) {
+            /* NRC 0x78 is out: a handler waiting for it may continue. */
+            Dcm_Msg.RcrrpTxActive  = FALSE;
+            Dcm_Msg.WaitForceRcrrp = FALSE;
+        } else if (Dcm_Msg.State == DCM_MSG_TX) {
+            Dcm_Msg.TxOk  = (boolean)(result == E_OK);
+            Dcm_Msg.State = DCM_MSG_TX_DONE;
+        } else {
+            /* unexpected confirmation */
+        }
+        SchM_Exit_Dcm_DCM_EXCLUSIVE_AREA_0();
     }
-    SchM_Exit_Dcm_DCM_EXCLUSIVE_AREA_0();
 }
 
 void Dcm_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)
@@ -1000,12 +1012,12 @@ static void Dcm_SetComMode(uint8 NetworkId, Dcm_ComModeType mode, uint8 sid)
 
     if (!Dcm_Initialized) {
         DCM_DET(sid, DCM_E_UNINIT);
-        return;
-    }
-    (void)sid;
-    for (i = 0u; i < Dcm_Int_Config->NumConnections; i++) {
-        if (Dcm_Int_Config->Connections[i].ComMChannel == NetworkId) {
-            Dcm_ComMode[i] = mode;
+    } else {
+        (void)sid;
+        for (i = 0u; i < Dcm_Int_Config->NumConnections; i++) {
+            if (Dcm_Int_Config->Connections[i].ComMChannel == NetworkId) {
+                Dcm_ComMode[i] = mode;
+            }
         }
     }
 }

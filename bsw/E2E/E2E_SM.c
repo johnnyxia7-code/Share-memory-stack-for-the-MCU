@@ -148,93 +148,96 @@ static boolean E2E_SM_InitTooFewOk(const E2E_SMCheckStateType* State, const E2E_
 
 Std_ReturnType E2E_SMCheckInit(E2E_SMCheckStateType* StatePtr, const E2E_SMConfigType* ConfigPtr)
 {
+    Std_ReturnType retVal;
     if ((StatePtr == NULL_PTR) || (ConfigPtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (StatePtr->ProfileStatusWindow == NULL_PTR) {
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        E2E_SM_ClearStatus(StatePtr, ConfigPtr);
+        StatePtr->SMState = E2E_SM_NODATA;
+        retVal = E2E_E_OK;
     }
-    if (StatePtr->ProfileStatusWindow == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    E2E_SM_ClearStatus(StatePtr, ConfigPtr);
-    StatePtr->SMState = E2E_SM_NODATA;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_SMCheck(E2E_PCheckStatusType ProfileStatus, const E2E_SMConfigType* ConfigPtr,
                            E2E_SMCheckStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     Std_ReturnType result = E2E_E_OK;
 
     if ((StatePtr == NULL_PTR) || (ConfigPtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if (StatePtr->SMState == E2E_SM_DEINIT) {
-        return E2E_E_WRONGSTATE;
-    }
-    if (StatePtr->ProfileStatusWindow == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if ((E2E_SM_ConfigValid(ConfigPtr) == FALSE) || (StatePtr->WindowTopIndex >= ConfigPtr->WindowSizeValid)) {
-        return E2E_E_INPUTERR_WRONG;
-    }
-
-    switch (StatePtr->SMState) {
-    case E2E_SM_NODATA:
-        E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
-        if ((ConfigPtr->transitToInvalidExtended != FALSE) && (StatePtr->WindowTopIndex == 0u)) {
-            /* a complete window without usable data */
-            E2E_SM_EnterInvalid(StatePtr, ConfigPtr);
-        } else if ((ProfileStatus != E2E_P_ERROR) && (ProfileStatus != E2E_P_NONEWDATA)) {
-            E2E_SM_ClearStatus(StatePtr, ConfigPtr);
-            StatePtr->SMState = E2E_SM_INIT;
-        } else {
-            /* keep waiting for the first data */
-        }
-        break;
-
-    case E2E_SM_INIT:
-        E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
-        if ((StatePtr->ErrorCount <= ConfigPtr->MaxErrorStateInit) &&
-            (StatePtr->OkCount >= ConfigPtr->MinOkStateInit)) {
-            E2E_SM_ClearRemainingStatus(StatePtr, ConfigPtr, E2E_SM_VALID);
-            StatePtr->SMState = E2E_SM_VALID;
-        } else if ((StatePtr->ErrorCount > ConfigPtr->MaxErrorStateInit) ||
-                   ((ConfigPtr->transitToInvalidExtended != FALSE) &&
-                    (E2E_SM_InitTooFewOk(StatePtr, ConfigPtr) != FALSE))) {
-            E2E_SM_EnterInvalid(StatePtr, ConfigPtr);
-        } else {
-            /* stay in INIT */
-        }
-        break;
-
-    case E2E_SM_VALID:
-        E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
-        if ((StatePtr->ErrorCount > ConfigPtr->MaxErrorStateValid) ||
-            (StatePtr->OkCount < ConfigPtr->MinOkStateValid)) {
-            if (ConfigPtr->ClearToInvalid != FALSE) {
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (StatePtr->SMState == E2E_SM_DEINIT) {
+        retVal = E2E_E_WRONGSTATE;
+    } else if (StatePtr->ProfileStatusWindow == NULL_PTR) {
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if ((E2E_SM_ConfigValid(ConfigPtr) == FALSE) || (StatePtr->WindowTopIndex >= ConfigPtr->WindowSizeValid)) {
+        retVal = E2E_E_INPUTERR_WRONG;
+    } else {
+        switch (StatePtr->SMState) {
+        case E2E_SM_NODATA:
+            E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
+            if ((ConfigPtr->transitToInvalidExtended != FALSE) && (StatePtr->WindowTopIndex == 0u)) {
+                /* a complete window without usable data */
+                E2E_SM_EnterInvalid(StatePtr, ConfigPtr);
+            } else if ((ProfileStatus != E2E_P_ERROR) && (ProfileStatus != E2E_P_NONEWDATA)) {
                 E2E_SM_ClearStatus(StatePtr, ConfigPtr);
+                StatePtr->SMState = E2E_SM_INIT;
+            } else {
+                /* keep waiting for the first data */
             }
-            StatePtr->SMState = E2E_SM_INVALID;
-        }
-        break;
+            break;
 
-    case E2E_SM_INVALID:
-        E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
-        if ((StatePtr->ErrorCount <= ConfigPtr->MaxErrorStateInvalid) &&
-            (StatePtr->OkCount >= ConfigPtr->MinOkStateInvalid)) {
-            E2E_SM_ClearRemainingStatus(StatePtr, ConfigPtr, E2E_SM_VALID);
-            StatePtr->SMState = E2E_SM_VALID;
-        } else if (ProfileStatus == E2E_P_ERROR) {
-            /* an error restarts the recovery window */
-            E2E_SM_ClearStatus(StatePtr, ConfigPtr);
-        } else {
-            /* stay in INVALID */
-        }
-        break;
+        case E2E_SM_INIT:
+            E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
+            if ((StatePtr->ErrorCount <= ConfigPtr->MaxErrorStateInit) &&
+                (StatePtr->OkCount >= ConfigPtr->MinOkStateInit)) {
+                E2E_SM_ClearRemainingStatus(StatePtr, ConfigPtr, E2E_SM_VALID);
+                StatePtr->SMState = E2E_SM_VALID;
+            } else if ((StatePtr->ErrorCount > ConfigPtr->MaxErrorStateInit) ||
+                       ((ConfigPtr->transitToInvalidExtended != FALSE) &&
+                        (E2E_SM_InitTooFewOk(StatePtr, ConfigPtr) != FALSE))) {
+                E2E_SM_EnterInvalid(StatePtr, ConfigPtr);
+            } else {
+                /* stay in INIT */
+            }
+            break;
 
-    default:
-        /* corrupted state variable */
-        result = E2E_E_WRONGSTATE;
-        break;
+        case E2E_SM_VALID:
+            E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
+            if ((StatePtr->ErrorCount > ConfigPtr->MaxErrorStateValid) ||
+                (StatePtr->OkCount < ConfigPtr->MinOkStateValid)) {
+                if (ConfigPtr->ClearToInvalid != FALSE) {
+                    E2E_SM_ClearStatus(StatePtr, ConfigPtr);
+                }
+                StatePtr->SMState = E2E_SM_INVALID;
+            }
+            break;
+
+        case E2E_SM_INVALID:
+            E2E_SM_AddStatus(ProfileStatus, ConfigPtr, StatePtr);
+            if ((StatePtr->ErrorCount <= ConfigPtr->MaxErrorStateInvalid) &&
+                (StatePtr->OkCount >= ConfigPtr->MinOkStateInvalid)) {
+                E2E_SM_ClearRemainingStatus(StatePtr, ConfigPtr, E2E_SM_VALID);
+                StatePtr->SMState = E2E_SM_VALID;
+            } else if (ProfileStatus == E2E_P_ERROR) {
+                /* an error restarts the recovery window */
+                E2E_SM_ClearStatus(StatePtr, ConfigPtr);
+            } else {
+                /* stay in INVALID */
+            }
+            break;
+
+        default:
+            /* corrupted state variable */
+            result = E2E_E_WRONGSTATE;
+            break;
+        }
+        retVal = result;
     }
-    return result;
+
+    return retVal;
 }

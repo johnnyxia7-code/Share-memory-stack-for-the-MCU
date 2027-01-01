@@ -78,13 +78,13 @@ void Det_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         (void)Det_ReportError(DET_MODULE_ID, 0u, DET_SID_GET_VERSION_INFO, DET_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = DET_VENDOR_ID;
+        versioninfo->moduleID         = DET_MODULE_ID;
+        versioninfo->sw_major_version = DET_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = DET_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = DET_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = DET_VENDOR_ID;
-    versioninfo->moduleID         = DET_MODULE_ID;
-    versioninfo->sw_major_version = DET_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = DET_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = DET_SW_PATCH_VERSION;
 }
 
 void Det_SetCallout(Det_ErrorKindType Kind, Det_CalloutFnType Callout)
@@ -106,20 +106,28 @@ uint8 Det_GetLogSize(void)
 
 Std_ReturnType Det_GetLogEntry(uint8 Index, Det_LogEntryType* EntryPtr)
 {
+    Std_ReturnType retVal;
     uint8 oldest;
 
     if ((EntryPtr == NULL_PTR) || (Index >= Det_LogCount)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        oldest    = (uint8)((Det_LogHead + DET_LOG_SIZE - Det_LogCount) % DET_LOG_SIZE);
+        *EntryPtr = Det_Log[(uint8)((oldest + Index) % DET_LOG_SIZE)];
+        retVal = E_OK;
     }
-    oldest    = (uint8)((Det_LogHead + DET_LOG_SIZE - Det_LogCount) % DET_LOG_SIZE);
-    *EntryPtr = Det_Log[(uint8)((oldest + Index) % DET_LOG_SIZE)];
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Det_GetLastEntry(Det_LogEntryType* EntryPtr)
 {
+    Std_ReturnType retVal;
     if (Det_LogCount == 0u) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Det_GetLogEntry((uint8)(Det_LogCount - 1u), EntryPtr);
     }
-    return Det_GetLogEntry((uint8)(Det_LogCount - 1u), EntryPtr);
+
+    return retVal;
 }

@@ -56,46 +56,57 @@ static uint64 E2E_P07_ComputeCrc(const uint8* Data, uint32 Length, uint32 Offset
 
 Std_ReturnType E2E_P07ProtectInit(E2E_P07ProtectStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0u;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0u;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P07Protect(const E2E_P07ConfigType* ConfigPtr, E2E_P07ProtectStateType* StatePtr,
                               uint8* DataPtr, uint32 Length)
 {
+    Std_ReturnType retVal;
     uint32 offset;
     uint64 crc;
 
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR) || (DataPtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if (E2E_P07_LengthValid(ConfigPtr, Length) == FALSE) {
-        return E2E_E_INPUTERR_WRONG;
-    }
-    offset = ConfigPtr->Offset / 8u;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (E2E_P07_LengthValid(ConfigPtr, Length) == FALSE) {
+        retVal = E2E_E_INPUTERR_WRONG;
+    } else {
+        offset = ConfigPtr->Offset / 8u;
 
-    E2E_P07_Write32(&DataPtr[offset + E2E_P07_LENGTH_POS], Length);
-    E2E_P07_Write32(&DataPtr[offset + E2E_P07_COUNTER_POS], StatePtr->Counter);
-    E2E_P07_Write32(&DataPtr[offset + E2E_P07_DATAID_POS], ConfigPtr->DataID);
-    crc = E2E_P07_ComputeCrc(DataPtr, Length, offset);
-    E2E_P07_Write32(&DataPtr[offset + E2E_P07_CRC_POS], (uint32)(crc >> 32));
-    E2E_P07_Write32(&DataPtr[offset + E2E_P07_CRC_POS + 4u], (uint32)(crc & 0xFFFFFFFFu));
+        E2E_P07_Write32(&DataPtr[offset + E2E_P07_LENGTH_POS], Length);
+        E2E_P07_Write32(&DataPtr[offset + E2E_P07_COUNTER_POS], StatePtr->Counter);
+        E2E_P07_Write32(&DataPtr[offset + E2E_P07_DATAID_POS], ConfigPtr->DataID);
+        crc = E2E_P07_ComputeCrc(DataPtr, Length, offset);
+        E2E_P07_Write32(&DataPtr[offset + E2E_P07_CRC_POS], (uint32)(crc >> 32));
+        E2E_P07_Write32(&DataPtr[offset + E2E_P07_CRC_POS + 4u], (uint32)(crc & 0xFFFFFFFFu));
 
-    StatePtr->Counter++;    /* wraps from 0xFFFFFFFF to 0 */
-    return E2E_E_OK;
+        StatePtr->Counter++;    /* wraps from 0xFFFFFFFF to 0 */
+        retVal = E2E_E_OK;
+    }
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P07CheckInit(E2E_P07CheckStateType* StatePtr)
 {
+    Std_ReturnType retVal;
     if (StatePtr == NULL_PTR) {
-        return E2E_E_INPUTERR_NULL;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else {
+        StatePtr->Counter = 0xFFFFFFFFu;
+        StatePtr->Status  = E2E_P07STATUS_ERROR;
+        retVal = E2E_E_OK;
     }
-    StatePtr->Counter = 0xFFFFFFFFu;
-    StatePtr->Status  = E2E_P07STATUS_ERROR;
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType E2E_P07Check(const E2E_P07ConfigType* ConfigPtr, E2E_P07CheckStateType* StatePtr,

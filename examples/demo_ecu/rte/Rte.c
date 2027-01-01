@@ -97,18 +97,19 @@ static void Rte_NoteTransformer(uint8 code, Std_TransformerClass transformerClas
                                 Std_TransformerError* transformerError)
 {
     if (code == E_OK) {
-        return;
-    }
-    if ((transformerError != NULL_PTR) && (transformerError->errorCode == E_OK)) {
-        transformerError->errorCode        = code;     /* the first error of the chain is reported */
-        transformerError->transformerClass = transformerClass;
-    }
-    if (XFRM_IS_HARD_ERROR(code)) {
-        *status = RTE_E_HARD_TRANSFORMER_ERROR;
-    } else if (*status == RTE_E_OK) {
-        *status = RTE_E_SOFT_TRANSFORMER_ERROR;
+        /* nothing to do */
     } else {
-        /* keep the more severe status */
+        if ((transformerError != NULL_PTR) && (transformerError->errorCode == E_OK)) {
+            transformerError->errorCode        = code;     /* the first error of the chain is reported */
+            transformerError->transformerClass = transformerClass;
+        }
+        if (XFRM_IS_HARD_ERROR(code)) {
+            *status = RTE_E_HARD_TRANSFORMER_ERROR;
+        } else if (*status == RTE_E_OK) {
+            *status = RTE_E_SOFT_TRANSFORMER_ERROR;
+        } else {
+            /* keep the more severe status */
+        }
     }
 }
 
@@ -172,27 +173,28 @@ static void Rte_Server_SetTorqueLimit(void)
     SuspendOSInterrupts();
     if (Rte_Flag_SetLimit_Pending == FALSE) {
         ResumeOSInterrupts();
-        return;
-    }
-    Rte_Flag_SetLimit_Pending = FALSE;
-    requestLength = Rte_RawLength_SetLimit;
-    (void)memcpy(request, Rte_Raw_SetLimit, (size_t)requestLength);
-    ResumeOSInterrupts();
-
-    if (requestLength < SOMEIPXF_HEADER_LENGTH) {
-        return;                                     /* no request ID: nothing to answer */
-    }
-    xf = SomeIpXf_Inv_LdCom_SetLimitRequest(&handle, request, requestLength, &limit);
-    if (xf == E_OK) {
-        returnValue = SwcController_SetTorqueLimit(limit, &applied);
     } else {
-        returnValue = xf;                           /* autonomous error response of the transformer */
-    }
-    if (SomeIpXf_LdCom_SetLimitResponse(&handle, response, &responseLength, returnValue, applied) == E_OK) {
-        info.SduDataPtr  = response;
-        info.MetaDataPtr = NULL_PTR;
-        info.SduLength   = (PduLengthType)responseLength;
-        (void)LdCom_Transmit(LdComConf_LdComIPdu_SetLimitResponse, &info);
+        Rte_Flag_SetLimit_Pending = FALSE;
+        requestLength = Rte_RawLength_SetLimit;
+        (void)memcpy(request, Rte_Raw_SetLimit, (size_t)requestLength);
+        ResumeOSInterrupts();
+
+        if (requestLength < SOMEIPXF_HEADER_LENGTH) {
+            /* no request ID: nothing to answer */
+        } else {
+            xf = SomeIpXf_Inv_LdCom_SetLimitRequest(&handle, request, requestLength, &limit);
+            if (xf == E_OK) {
+                returnValue = SwcController_SetTorqueLimit(limit, &applied);
+            } else {
+                returnValue = xf;                           /* autonomous error response of the transformer */
+            }
+            if (SomeIpXf_LdCom_SetLimitResponse(&handle, response, &responseLength, returnValue, applied) == E_OK) {
+                info.SduDataPtr  = response;
+                info.MetaDataPtr = NULL_PTR;
+                info.SduLength   = (PduLengthType)responseLength;
+                (void)LdCom_Transmit(LdComConf_LdComIPdu_SetLimitResponse, &info);
+            }
+        }
     }
 }
 
@@ -253,27 +255,29 @@ void Rte_LdComCbkTxConfirmation_VehicleStatus(Std_ReturnType result)
 void Rte_LdComCbkRxIndication_DriverCommand(const PduInfoType* info)
 {
     if ((info == NULL_PTR) || (info->SduLength > RTE_RAW_SIZE_DriverCommand)) {
-        return;         /* does not fit the buffer of the chain: drop */
+        /* does not fit the buffer of the chain: drop */
+    } else {
+        SuspendOSInterrupts();
+        (void)memcpy(Rte_Raw_DriverCommand, info->SduDataPtr, info->SduLength);
+        Rte_RawLength_DriverCommand = info->SduLength;
+        Rte_Flag_DriverCommand_New  = TRUE;
+        ResumeOSInterrupts();
+        (void)SetEvent(OsTask_AppEvent, OsEvent_DriverCommand);
     }
-    SuspendOSInterrupts();
-    (void)memcpy(Rte_Raw_DriverCommand, info->SduDataPtr, info->SduLength);
-    Rte_RawLength_DriverCommand = info->SduLength;
-    Rte_Flag_DriverCommand_New  = TRUE;
-    ResumeOSInterrupts();
-    (void)SetEvent(OsTask_AppEvent, OsEvent_DriverCommand);
 }
 
 void Rte_LdComCbkRxIndication_SetLimitRequest(const PduInfoType* info)
 {
     if ((info == NULL_PTR) || (info->SduLength > RTE_RAW_SIZE_SetLimit)) {
-        return;
+        /* nothing to do */
+    } else {
+        SuspendOSInterrupts();
+        (void)memcpy(Rte_Raw_SetLimit, info->SduDataPtr, info->SduLength);
+        Rte_RawLength_SetLimit    = info->SduLength;
+        Rte_Flag_SetLimit_Pending = TRUE;
+        ResumeOSInterrupts();
+        (void)SetEvent(OsTask_AppEvent, OsEvent_SetLimitRequest);
     }
-    SuspendOSInterrupts();
-    (void)memcpy(Rte_Raw_SetLimit, info->SduDataPtr, info->SduLength);
-    Rte_RawLength_SetLimit    = info->SduLength;
-    Rte_Flag_SetLimit_Pending = TRUE;
-    ResumeOSInterrupts();
-    (void)SetEvent(OsTask_AppEvent, OsEvent_SetLimitRequest);
 }
 
 void Rte_ComMCbk_UserModeNotification(ComM_UserHandleType User, ComM_ModeType ComMode)
@@ -297,6 +301,7 @@ Std_ReturnType Rte_Write_SwcSensor_VehicleSpeed_Value(uint16 data)
 
 Std_ReturnType Rte_Write_SwcSensor_WheelSpeeds_Data(const WheelSpeeds_T* data)
 {
+    Std_ReturnType retVal;
     uint8          buffer[COM_SIGNALGROUP_ARRAY_LENGTH_WheelSpeeds];
     uint32         length = 0u;
     Std_ReturnType status = RTE_E_OK;
@@ -306,12 +311,15 @@ Std_ReturnType Rte_Write_SwcSensor_WheelSpeeds_Data(const WheelSpeeds_T* data)
         Rte_NoteTransformer(E2EXf_Com_WheelSpeeds(buffer, &length, length), STD_TRANSFORMER_SAFETY, &status, NULL_PTR);
     }
     if (status == RTE_E_HARD_TRANSFORMER_ERROR) {
-        return status;                              /* nothing is sent */
+        retVal = status;                              /* nothing is sent */
+    } else {
+        if (Com_SendSignalGroupArray(ComConf_ComSignalGroup_WheelSpeeds, buffer) != E_OK) {
+            status = RTE_E_COM_STOPPED;
+        }
+        retVal = status;
     }
-    if (Com_SendSignalGroupArray(ComConf_ComSignalGroup_WheelSpeeds, buffer) != E_OK) {
-        status = RTE_E_COM_STOPPED;
-    }
-    return status;
+
+    return retVal;
 }
 
 Std_ReturnType Rte_Call_SwcSensor_WheelSensor_Read(uint16* front, uint16* rear)
@@ -442,6 +450,7 @@ Std_ReturnType Rte_Read_SwcController_IgnitionState_Value(uint8* data)
 
 Std_ReturnType Rte_Write_SwcController_VehicleStatus_Status(const VehicleStatus_T* data)
 {
+    Std_ReturnType retVal;
     uint8          serialized[SOMEIPXF_BUFFER_SIZE_VehicleStatus];
     uint8          protectedData[SOMEIPXF_BUFFER_SIZE_VehicleStatus + E2EXF_P04_HEADER_BYTES];
     uint32         serializedLength = 0u;
@@ -456,15 +465,18 @@ Std_ReturnType Rte_Write_SwcController_VehicleStatus_Status(const VehicleStatus_
                             STD_TRANSFORMER_SAFETY, &status, NULL_PTR);
     }
     if (status == RTE_E_HARD_TRANSFORMER_ERROR) {
-        return status;
+        retVal = status;
+    } else {
+        info.SduDataPtr  = protectedData;
+        info.MetaDataPtr = NULL_PTR;
+        info.SduLength   = (PduLengthType)protectedLength;
+        if (LdCom_Transmit(LdComConf_LdComIPdu_VehicleStatus, &info) != E_OK) {
+            status = RTE_E_COM_STOPPED;
+        }
+        retVal = status;
     }
-    info.SduDataPtr  = protectedData;
-    info.MetaDataPtr = NULL_PTR;
-    info.SduLength   = (PduLengthType)protectedLength;
-    if (LdCom_Transmit(LdComConf_LdComIPdu_VehicleStatus, &info) != E_OK) {
-        status = RTE_E_COM_STOPPED;
-    }
-    return status;
+
+    return retVal;
 }
 
 Std_ReturnType Rte_Write_SwcController_EngineRunning_Value(boolean data)

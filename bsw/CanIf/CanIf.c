@@ -52,10 +52,14 @@ static CanIf_TxPduRuntimeType      CanIf_TxPdus[CANIF_MAX_TX_PDUS];
 
 static boolean CanIf_CanIdIsValid(Can_IdType CanId)
 {
+    boolean retVal;
     if ((CanId & CAN_ID_EXTENDED_FLAG) != 0u) {
-        return TRUE;                        /* all 29 identifier bits are usable */
+        retVal = TRUE;                        /* all 29 identifier bits are usable */
+    } else {
+        retVal = (boolean)((CanId & CAN_ID_EXTENDED_MASK) <= CAN_ID_STANDARD_MASK);
     }
-    return (boolean)((CanId & CAN_ID_EXTENDED_MASK) <= CAN_ID_STANDARD_MASK);
+
+    return retVal;
 }
 
 /* Translates a controller id of the CAN driver into the CanIf controller id. */
@@ -81,12 +85,16 @@ static Can_IdType CanIf_TxCanId(PduIdType TxPduId)
 /* Arbitration order of an identifier: a smaller key wins the bus. */
 static uint32 CanIf_PriorityKey(Can_IdType CanId)
 {
+    uint32 retVal;
     if ((CanId & CAN_ID_EXTENDED_FLAG) != 0u) {
         const uint32 id = CanId & CAN_ID_EXTENDED_MASK;
 
-        return ((id >> 18) << 19) | 0x40000u | (id & 0x3FFFFu);
+        retVal = ((id >> 18) << 19) | 0x40000u | (id & 0x3FFFFu);
+    } else {
+        retVal = (CanId & CAN_ID_STANDARD_MASK) << 19;
     }
-    return (CanId & CAN_ID_STANDARD_MASK) << 19;
+
+    return retVal;
 }
 
 /* Caller holds the exclusive area. */
@@ -131,36 +139,36 @@ static void CanIf_FlushTxBuffer(Can_HwHandleType Hth)
     }
     if (found == FALSE) {
         SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
-        return;
-    }
-    /* Take the entry out of the buffer; it is put back if the HTH is still busy. */
-    local = CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex];
-    CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex].Used = FALSE;
-    if (CanIf_TxPdus[best].Outstanding < 0xFFu) {
-        CanIf_TxPdus[best].Outstanding++;
-    }
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
-
-    canPdu.swPduHandle = best;
-    canPdu.length      = local.Length;
-    canPdu.id          = CanIf_TxCanId(best);
-    canPdu.sdu         = (local.HasData != FALSE) ? local.Data : NULL_PTR;
-    result = Can_Write(Hth, &canPdu);
-
-    if (result != E_OK) {
-        CanIf_TxBufferType* slot = &CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex];
-
-        SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-        if (CanIf_TxPdus[best].Outstanding > 0u) {
-            CanIf_TxPdus[best].Outstanding--;
-        }
-        /* Still busy: keep the request unless a newer one was stored meanwhile
-         * or the channel went offline (buffers cleared).                     */
-        if ((result == CAN_BUSY) && (slot->Used == FALSE) &&
-            (CanIf_Controllers[CanIf_ConfigPtr->TxPdus[best].ControllerId].PduMode == CANIF_ONLINE)) {
-            *slot = local;
+    } else {
+        /* Take the entry out of the buffer; it is put back if the HTH is still busy. */
+        local = CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex];
+        CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex].Used = FALSE;
+        if (CanIf_TxPdus[best].Outstanding < 0xFFu) {
+            CanIf_TxPdus[best].Outstanding++;
         }
         SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+
+        canPdu.swPduHandle = best;
+        canPdu.length      = local.Length;
+        canPdu.id          = CanIf_TxCanId(best);
+        canPdu.sdu         = (local.HasData != FALSE) ? local.Data : NULL_PTR;
+        result = Can_Write(Hth, &canPdu);
+
+        if (result != E_OK) {
+            CanIf_TxBufferType* slot = &CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex];
+
+            SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+            if (CanIf_TxPdus[best].Outstanding > 0u) {
+                CanIf_TxPdus[best].Outstanding--;
+            }
+            /* Still busy: keep the request unless a newer one was stored meanwhile
+             * or the channel went offline (buffers cleared).                     */
+            if ((result == CAN_BUSY) && (slot->Used == FALSE) &&
+                (CanIf_Controllers[CanIf_ConfigPtr->TxPdus[best].ControllerId].PduMode == CANIF_ONLINE)) {
+                *slot = local;
+            }
+            SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        }
     }
 }
 #endif /* CANIF_MAX_TX_BUFFERS > 0u */
@@ -250,198 +258,208 @@ void CanIf_Init(const CanIf_ConfigType* ConfigPtr)
     if (CanIf_ConfigIsValid(ConfigPtr) == FALSE) {
         CanIf_ConfigPtr = NULL_PTR;
         CANIF_DET_REPORT(CANIF_SID_INIT, CANIF_E_INIT_FAILED);
-        return;
-    }
-    for (i = 0u; i < ConfigPtr->ControllerCount; i++) {
-        CanIf_Controllers[i].Mode        = CAN_CS_STOPPED;
-        CanIf_Controllers[i].PduMode     = CANIF_OFFLINE;
-        CanIf_Controllers[i].TxConfirmed = CANIF_NO_NOTIFICATION;
-    }
-    for (pdu = 0u; pdu < ConfigPtr->TxPduCount; pdu++) {
-        CanIf_TxPdus[pdu].DynamicCanId = ConfigPtr->TxPdus[pdu].CanId;
-        CanIf_TxPdus[pdu].Outstanding  = 0u;
-    }
+    } else {
+        for (i = 0u; i < ConfigPtr->ControllerCount; i++) {
+            CanIf_Controllers[i].Mode        = CAN_CS_STOPPED;
+            CanIf_Controllers[i].PduMode     = CANIF_OFFLINE;
+            CanIf_Controllers[i].TxConfirmed = CANIF_NO_NOTIFICATION;
+        }
+        for (pdu = 0u; pdu < ConfigPtr->TxPduCount; pdu++) {
+            CanIf_TxPdus[pdu].DynamicCanId = ConfigPtr->TxPdus[pdu].CanId;
+            CanIf_TxPdus[pdu].Outstanding  = 0u;
+        }
 #if (CANIF_MAX_TX_BUFFERS > 0u)
-    (void)memset(CanIf_TxBuffers, 0, sizeof(CanIf_TxBuffers));
+        (void)memset(CanIf_TxBuffers, 0, sizeof(CanIf_TxBuffers));
 #endif
-    CanIf_ConfigPtr = ConfigPtr;
+        CanIf_ConfigPtr = ConfigPtr;
+    }
 }
 
 void CanIf_DeInit(void)
 {
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_DEINIT, CANIF_E_UNINIT);
-        return;
+    } else {
+        CanIf_ConfigPtr = NULL_PTR;
     }
-    CanIf_ConfigPtr = NULL_PTR;
 }
 
 void CanIf_GetVersionInfo(Std_VersionInfoType* VersionInfo)
 {
     if (VersionInfo == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_VERSION_INFO, CANIF_E_PARAM_POINTER);
-        return;
+    } else {
+        VersionInfo->vendorID         = CANIF_VENDOR_ID;
+        VersionInfo->moduleID         = CANIF_MODULE_ID;
+        VersionInfo->sw_major_version = CANIF_SW_MAJOR_VERSION;
+        VersionInfo->sw_minor_version = CANIF_SW_MINOR_VERSION;
+        VersionInfo->sw_patch_version = CANIF_SW_PATCH_VERSION;
     }
-    VersionInfo->vendorID         = CANIF_VENDOR_ID;
-    VersionInfo->moduleID         = CANIF_MODULE_ID;
-    VersionInfo->sw_major_version = CANIF_SW_MAJOR_VERSION;
-    VersionInfo->sw_minor_version = CANIF_SW_MINOR_VERSION;
-    VersionInfo->sw_patch_version = CANIF_SW_PATCH_VERSION;
 }
 
 Std_ReturnType CanIf_SetControllerMode(uint8 ControllerId, Can_ControllerStateType ControllerMode)
 {
+    Std_ReturnType retVal;
     Std_ReturnType result;
 
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_SET_CONTROLLER_MODE, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
         CANIF_DET_REPORT(CANIF_SID_SET_CONTROLLER_MODE, CANIF_E_PARAM_CONTROLLERID);
-        return E_NOT_OK;
-    }
-    if ((ControllerMode != CAN_CS_STARTED) && (ControllerMode != CAN_CS_STOPPED) &&
+        retVal = E_NOT_OK;
+    } else if ((ControllerMode != CAN_CS_STARTED) && (ControllerMode != CAN_CS_STOPPED) &&
         (ControllerMode != CAN_CS_SLEEP)) {
         CANIF_DET_REPORT(CANIF_SID_SET_CONTROLLER_MODE, CANIF_E_PARAM_CTRLMODE);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        result = Can_SetControllerMode(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, ControllerMode);
+        if ((result == E_OK) && (ControllerMode != CAN_CS_STARTED)) {
+            /* An accepted stop / sleep request takes the PDU channel off the bus as well. */
+            SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+            CanIf_Controllers[ControllerId].PduMode =
+                (ControllerMode == CAN_CS_SLEEP) ? CANIF_OFFLINE : CANIF_TX_OFFLINE;
+            CanIf_StopTxPath(ControllerId);
+            SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        }
+        retVal = result;
     }
 
-    result = Can_SetControllerMode(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, ControllerMode);
-    if ((result == E_OK) && (ControllerMode != CAN_CS_STARTED)) {
-        /* An accepted stop / sleep request takes the PDU channel off the bus as well. */
-        SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-        CanIf_Controllers[ControllerId].PduMode =
-            (ControllerMode == CAN_CS_SLEEP) ? CANIF_OFFLINE : CANIF_TX_OFFLINE;
-        CanIf_StopTxPath(ControllerId);
-        SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    }
-    return result;
+    return retVal;
 }
 
 Std_ReturnType CanIf_GetControllerMode(uint8 ControllerId, Can_ControllerStateType* ControllerModePtr)
 {
+    Std_ReturnType retVal;
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_MODE, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_MODE, CANIF_E_PARAM_CONTROLLERID);
-        return E_NOT_OK;
-    }
-    if (ControllerModePtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ControllerModePtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_MODE, CANIF_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Can_GetControllerMode(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, ControllerModePtr);
     }
-    return Can_GetControllerMode(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, ControllerModePtr);
+
+    return retVal;
 }
 
 Std_ReturnType CanIf_GetControllerErrorState(uint8 ControllerId, Can_ErrorStateType* ErrorStatePtr)
 {
+    Std_ReturnType retVal;
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_ERROR_STATE, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_ERROR_STATE, CANIF_E_PARAM_CONTROLLERID);
-        return E_NOT_OK;
-    }
-    if (ErrorStatePtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ErrorStatePtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_ERROR_STATE, CANIF_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Can_GetControllerErrorState(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, ErrorStatePtr);
     }
-    return Can_GetControllerErrorState(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, ErrorStatePtr);
+
+    return retVal;
 }
 
 Std_ReturnType CanIf_SetBaudrate(uint8 ControllerId, uint16 BaudRateConfigID)
 {
+    Std_ReturnType retVal;
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_SET_BAUDRATE, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
         CANIF_DET_REPORT(CANIF_SID_SET_BAUDRATE, CANIF_E_PARAM_CONTROLLERID);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = Can_SetBaudrate(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, BaudRateConfigID);
     }
-    return Can_SetBaudrate(CanIf_ConfigPtr->Controllers[ControllerId].CanControllerId, BaudRateConfigID);
+
+    return retVal;
 }
 
 Std_ReturnType CanIf_SetPduMode(uint8 ControllerId, CanIf_PduModeType PduModeRequest)
 {
+    Std_ReturnType retVal;
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_SET_PDU_MODE, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
         CANIF_DET_REPORT(CANIF_SID_SET_PDU_MODE, CANIF_E_PARAM_CONTROLLERID);
-        return E_NOT_OK;
-    }
-    if ((PduModeRequest != CANIF_OFFLINE) && (PduModeRequest != CANIF_TX_OFFLINE) &&
+        retVal = E_NOT_OK;
+    } else if ((PduModeRequest != CANIF_OFFLINE) && (PduModeRequest != CANIF_TX_OFFLINE) &&
         (PduModeRequest != CANIF_TX_OFFLINE_ACTIVE) && (PduModeRequest != CANIF_ONLINE)) {
         CANIF_DET_REPORT(CANIF_SID_SET_PDU_MODE, CANIF_E_PARAM_PDU_MODE);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (CanIf_Controllers[ControllerId].Mode != CAN_CS_STARTED) {
+        retVal = E_NOT_OK;                    /* PDU modes can only be changed on a started controller */
+    } else {
+        SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        CanIf_Controllers[ControllerId].PduMode = PduModeRequest;
+        if (PduModeRequest != CANIF_ONLINE) {
+            CanIf_StopTxPath(ControllerId);
+        }
+        SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        retVal = E_OK;
     }
-    if (CanIf_Controllers[ControllerId].Mode != CAN_CS_STARTED) {
-        return E_NOT_OK;                    /* PDU modes can only be changed on a started controller */
-    }
-    SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    CanIf_Controllers[ControllerId].PduMode = PduModeRequest;
-    if (PduModeRequest != CANIF_ONLINE) {
-        CanIf_StopTxPath(ControllerId);
-    }
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanIf_GetPduMode(uint8 ControllerId, CanIf_PduModeType* PduModePtr)
 {
+    Std_ReturnType retVal;
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_PDU_MODE, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
+        retVal = E_NOT_OK;
+    } else if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
         CANIF_DET_REPORT(CANIF_SID_GET_PDU_MODE, CANIF_E_PARAM_CONTROLLERID);
-        return E_NOT_OK;
-    }
-    if (PduModePtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (PduModePtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_PDU_MODE, CANIF_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *PduModePtr = CanIf_Controllers[ControllerId].PduMode;
+        retVal = E_OK;
     }
-    *PduModePtr = CanIf_Controllers[ControllerId].PduMode;
-    return E_OK;
+
+    return retVal;
 }
 
 CanIf_NotifStatusType CanIf_GetTxConfirmationState(uint8 ControllerId)
 {
+    CanIf_NotifStatusType retVal;
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_TX_CONFIRMATION_STATE, CANIF_E_UNINIT);
-        return CANIF_NO_NOTIFICATION;
-    }
-    if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
+        retVal = CANIF_NO_NOTIFICATION;
+    } else if (ControllerId >= CanIf_ConfigPtr->ControllerCount) {
         CANIF_DET_REPORT(CANIF_SID_GET_TX_CONFIRMATION_STATE, CANIF_E_PARAM_CONTROLLERID);
-        return CANIF_NO_NOTIFICATION;
+        retVal = CANIF_NO_NOTIFICATION;
+    } else {
+        retVal = CanIf_Controllers[ControllerId].TxConfirmed;
     }
-    return CanIf_Controllers[ControllerId].TxConfirmed;
+
+    return retVal;
 }
 
 void CanIf_SetDynamicTxId(PduIdType CanIfTxSduId, Can_IdType CanId)
 {
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_SET_DYNAMIC_TX_ID, CANIF_E_UNINIT);
-        return;
-    }
-    if ((CanIfTxSduId >= CanIf_ConfigPtr->TxPduCount) ||
+    } else if ((CanIfTxSduId >= CanIf_ConfigPtr->TxPduCount) ||
         (CanIf_ConfigPtr->TxPdus[CanIfTxSduId].DynamicId == FALSE)) {
         CANIF_DET_REPORT(CANIF_SID_SET_DYNAMIC_TX_ID, CANIF_E_INVALID_TXPDUID);
-        return;
-    }
-    if (CanIf_CanIdIsValid(CanId) == FALSE) {
+    } else if (CanIf_CanIdIsValid(CanId) == FALSE) {
         CANIF_DET_REPORT(CANIF_SID_SET_DYNAMIC_TX_ID, CANIF_E_PARAM_CANID);
-        return;
+    } else {
+        SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        CanIf_TxPdus[CanIfTxSduId].DynamicCanId = CanId;
+        SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
     }
-    SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    CanIf_TxPdus[CanIfTxSduId].DynamicCanId = CanId;
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
 }
 
 Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
@@ -587,33 +605,31 @@ void CanIf_TxConfirmation(PduIdType CanTxPduId)
 
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_TX_CONFIRMATION, CANIF_E_UNINIT);
-        return;
-    }
-    if (CanTxPduId >= CanIf_ConfigPtr->TxPduCount) {
+    } else if (CanTxPduId >= CanIf_ConfigPtr->TxPduCount) {
         CANIF_DET_REPORT(CANIF_SID_TX_CONFIRMATION, CANIF_E_PARAM_LPDU);
-        return;
-    }
-    cfg        = &CanIf_ConfigPtr->TxPdus[CanTxPduId];
-    controller = &CanIf_Controllers[cfg->ControllerId];
+    } else {
+        cfg        = &CanIf_ConfigPtr->TxPdus[CanTxPduId];
+        controller = &CanIf_Controllers[cfg->ControllerId];
 
-    SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    if (CanIf_TxPdus[CanTxPduId].Outstanding > 0u) {
-        CanIf_TxPdus[CanTxPduId].Outstanding--;
-    }
-    if (controller->Mode == CAN_CS_STARTED) {
-        controller->TxConfirmed = CANIF_TX_RX_NOTIFICATION;
-    }
-    pduMode = controller->PduMode;
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        if (CanIf_TxPdus[CanTxPduId].Outstanding > 0u) {
+            CanIf_TxPdus[CanTxPduId].Outstanding--;
+        }
+        if (controller->Mode == CAN_CS_STARTED) {
+            controller->TxConfirmed = CANIF_TX_RX_NOTIFICATION;
+        }
+        pduMode = controller->PduMode;
+        SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
 
 #if (CANIF_MAX_TX_BUFFERS > 0u)
-    /* The HTH is free again: buffered requests go out before new ones of the user. */
-    CanIf_FlushTxBuffer(cfg->Hth);
+        /* The HTH is free again: buffered requests go out before new ones of the user. */
+        CanIf_FlushTxBuffer(cfg->Hth);
 #endif
 
-    if (((pduMode == CANIF_ONLINE) || (pduMode == CANIF_TX_OFFLINE_ACTIVE)) &&
-        (cfg->TxConfirmation != NULL_PTR)) {
-        cfg->TxConfirmation(cfg->UpperPduId, E_OK);
+        if (((pduMode == CANIF_ONLINE) || (pduMode == CANIF_TX_OFFLINE_ACTIVE)) &&
+            (cfg->TxConfirmation != NULL_PTR)) {
+            cfg->TxConfirmation(cfg->UpperPduId, E_OK);
+        }
     }
 }
 
@@ -629,65 +645,57 @@ void CanIf_RxIndication(const Can_HwType* Mailbox, const PduInfoType* PduInfoPtr
 
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_RX_INDICATION, CANIF_E_UNINIT);
-        return;
-    }
-    if ((Mailbox == NULL_PTR) || (PduInfoPtr == NULL_PTR) ||
+    } else if ((Mailbox == NULL_PTR) || (PduInfoPtr == NULL_PTR) ||
         ((PduInfoPtr->SduDataPtr == NULL_PTR) && (PduInfoPtr->SduLength > 0u))) {
         CANIF_DET_REPORT(CANIF_SID_RX_INDICATION, CANIF_E_PARAM_POINTER);
-        return;
-    }
-    if (CanIf_CanIdIsValid(Mailbox->CanId) == FALSE) {
+    } else if (CanIf_CanIdIsValid(Mailbox->CanId) == FALSE) {
         CANIF_DET_REPORT(CANIF_SID_RX_INDICATION, CANIF_E_PARAM_CANID);
-        return;
-    }
-    controllerId = CanIf_ControllerOfDriver(Mailbox->ControllerId);
-    if (controllerId == CANIF_INVALID_CONTROLLER) {
-        CANIF_DET_REPORT(CANIF_SID_RX_INDICATION, CANIF_E_PARAM_CONTROLLERID);
-        return;
-    }
-    if ((CanIf_Controllers[controllerId].Mode != CAN_CS_STARTED) ||
-        (CanIf_Controllers[controllerId].PduMode == CANIF_OFFLINE)) {
-        return;                             /* receive path is switched off */
-    }
-
-    id       = Mailbox->CanId & CAN_ID_EXTENDED_MASK;
-    extended = (boolean)((Mailbox->CanId & CAN_ID_EXTENDED_FLAG) != 0u);
-    for (pdu = 0u; (pdu < CanIf_ConfigPtr->RxPduCount) && (cfg == NULL_PTR); pdu++) {
-        const CanIf_RxPduConfigType* candidate = &CanIf_ConfigPtr->RxPdus[pdu];
-        const Can_IdType             code      = candidate->CanId & CAN_ID_EXTENDED_MASK;
-
-        if ((candidate->Hrh != Mailbox->Hoh) ||
-            (extended != (boolean)((candidate->CanId & CAN_ID_EXTENDED_FLAG) != 0u))) {
-            /* other hardware object or identifier type: try the next entry */
-        } else if (candidate->FilterType == CANIF_RX_FILTER_RANGE) {
-            if ((id >= code) && (id <= (candidate->CanIdUpper & CAN_ID_EXTENDED_MASK))) {
-                cfg = candidate;
-            }
-        } else if ((id & candidate->CanIdMask) == (code & candidate->CanIdMask)) {
-            cfg = candidate;
+    } else {
+        controllerId = CanIf_ControllerOfDriver(Mailbox->ControllerId);
+        if (controllerId == CANIF_INVALID_CONTROLLER) {
+            CANIF_DET_REPORT(CANIF_SID_RX_INDICATION, CANIF_E_PARAM_CONTROLLERID);
+        } else if ((CanIf_Controllers[controllerId].Mode != CAN_CS_STARTED) ||
+            (CanIf_Controllers[controllerId].PduMode == CANIF_OFFLINE)) {
+            /* receive path is switched off */
         } else {
-            /* no match: try the next entry */
+            id       = Mailbox->CanId & CAN_ID_EXTENDED_MASK;
+            extended = (boolean)((Mailbox->CanId & CAN_ID_EXTENDED_FLAG) != 0u);
+            for (pdu = 0u; (pdu < CanIf_ConfigPtr->RxPduCount) && (cfg == NULL_PTR); pdu++) {
+                const CanIf_RxPduConfigType* candidate = &CanIf_ConfigPtr->RxPdus[pdu];
+                const Can_IdType             code      = candidate->CanId & CAN_ID_EXTENDED_MASK;
+
+                if ((candidate->Hrh != Mailbox->Hoh) ||
+                    (extended != (boolean)((candidate->CanId & CAN_ID_EXTENDED_FLAG) != 0u))) {
+                    /* other hardware object or identifier type: try the next entry */
+                } else if (candidate->FilterType == CANIF_RX_FILTER_RANGE) {
+                    if ((id >= code) && (id <= (candidate->CanIdUpper & CAN_ID_EXTENDED_MASK))) {
+                        cfg = candidate;
+                    }
+                } else if ((id & candidate->CanIdMask) == (code & candidate->CanIdMask)) {
+                    cfg = candidate;
+                } else {
+                    /* no match: try the next entry */
+                }
+            }
+            if (cfg == NULL_PTR) {
+                /* not for this ECU */
+            } else if ((cfg->DataLengthCheck != FALSE) && (PduInfoPtr->SduLength < cfg->DataLength)) {
+                CANIF_RUNTIME_ERROR(CANIF_SID_RX_INDICATION, CANIF_E_INVALID_DATA_LENGTH);
+            } else {
+                info.SduDataPtr  = PduInfoPtr->SduDataPtr;
+                info.SduLength   = PduInfoPtr->SduLength;
+                info.MetaDataPtr = NULL_PTR;
+                if (cfg->MetaData != FALSE) {
+                    metaData[0] = (uint8)(Mailbox->CanId);
+                    metaData[1] = (uint8)(Mailbox->CanId >> 8);
+                    metaData[2] = (uint8)(Mailbox->CanId >> 16);
+                    metaData[3] = (uint8)(Mailbox->CanId >> 24);
+                    info.MetaDataPtr = metaData;
+                }
+                cfg->RxIndication(cfg->UpperPduId, &info);
+            }
         }
     }
-    if (cfg == NULL_PTR) {
-        return;                             /* not for this ECU */
-    }
-    if ((cfg->DataLengthCheck != FALSE) && (PduInfoPtr->SduLength < cfg->DataLength)) {
-        CANIF_RUNTIME_ERROR(CANIF_SID_RX_INDICATION, CANIF_E_INVALID_DATA_LENGTH);
-        return;
-    }
-
-    info.SduDataPtr  = PduInfoPtr->SduDataPtr;
-    info.SduLength   = PduInfoPtr->SduLength;
-    info.MetaDataPtr = NULL_PTR;
-    if (cfg->MetaData != FALSE) {
-        metaData[0] = (uint8)(Mailbox->CanId);
-        metaData[1] = (uint8)(Mailbox->CanId >> 8);
-        metaData[2] = (uint8)(Mailbox->CanId >> 16);
-        metaData[3] = (uint8)(Mailbox->CanId >> 24);
-        info.MetaDataPtr = metaData;
-    }
-    cfg->RxIndication(cfg->UpperPduId, &info);
 }
 
 void CanIf_ControllerBusOff(uint8 ControllerId)
@@ -696,23 +704,23 @@ void CanIf_ControllerBusOff(uint8 ControllerId)
 
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_CONTROLLER_BUS_OFF, CANIF_E_UNINIT);
-        return;
-    }
-    controllerId = CanIf_ControllerOfDriver(ControllerId);
-    if (controllerId == CANIF_INVALID_CONTROLLER) {
-        CANIF_DET_REPORT(CANIF_SID_CONTROLLER_BUS_OFF, CANIF_E_PARAM_CONTROLLERID);
-        return;
-    }
-    SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    CanIf_Controllers[controllerId].Mode        = CAN_CS_STOPPED;
-    CanIf_Controllers[controllerId].PduMode     = CANIF_TX_OFFLINE;
-    CanIf_Controllers[controllerId].TxConfirmed = CANIF_NO_NOTIFICATION;
-    CanIf_StopTxPath(controllerId);
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+    } else {
+        controllerId = CanIf_ControllerOfDriver(ControllerId);
+        if (controllerId == CANIF_INVALID_CONTROLLER) {
+            CANIF_DET_REPORT(CANIF_SID_CONTROLLER_BUS_OFF, CANIF_E_PARAM_CONTROLLERID);
+        } else {
+            SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+            CanIf_Controllers[controllerId].Mode        = CAN_CS_STOPPED;
+            CanIf_Controllers[controllerId].PduMode     = CANIF_TX_OFFLINE;
+            CanIf_Controllers[controllerId].TxConfirmed = CANIF_NO_NOTIFICATION;
+            CanIf_StopTxPath(controllerId);
+            SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
 
-    CanIf_FailOutstandingTx(controllerId);
-    if (CanIf_ConfigPtr->ControllerBusOff != NULL_PTR) {
-        CanIf_ConfigPtr->ControllerBusOff(controllerId);
+            CanIf_FailOutstandingTx(controllerId);
+            if (CanIf_ConfigPtr->ControllerBusOff != NULL_PTR) {
+                CanIf_ConfigPtr->ControllerBusOff(controllerId);
+            }
+        }
     }
 }
 
@@ -722,49 +730,52 @@ void CanIf_ControllerModeIndication(uint8 ControllerId, Can_ControllerStateType 
 
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_CONTROLLER_MODE_INDICATION, CANIF_E_UNINIT);
-        return;
-    }
-    controllerId = CanIf_ControllerOfDriver(ControllerId);
-    if (controllerId == CANIF_INVALID_CONTROLLER) {
-        CANIF_DET_REPORT(CANIF_SID_CONTROLLER_MODE_INDICATION, CANIF_E_PARAM_CONTROLLERID);
-        return;
-    }
-    SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    CanIf_Controllers[controllerId].Mode = ControllerMode;
-    if (ControllerMode == CAN_CS_STARTED) {
-        CanIf_Controllers[controllerId].TxConfirmed = CANIF_NO_NOTIFICATION;
     } else {
-        CanIf_StopTxPath(controllerId);
-    }
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+        controllerId = CanIf_ControllerOfDriver(ControllerId);
+        if (controllerId == CANIF_INVALID_CONTROLLER) {
+            CANIF_DET_REPORT(CANIF_SID_CONTROLLER_MODE_INDICATION, CANIF_E_PARAM_CONTROLLERID);
+        } else {
+            SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+            CanIf_Controllers[controllerId].Mode = ControllerMode;
+            if (ControllerMode == CAN_CS_STARTED) {
+                CanIf_Controllers[controllerId].TxConfirmed = CANIF_NO_NOTIFICATION;
+            } else {
+                CanIf_StopTxPath(controllerId);
+            }
+            SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
 
-    if (ControllerMode != CAN_CS_STARTED) {
-        CanIf_FailOutstandingTx(controllerId);
-    }
-    if (CanIf_ConfigPtr->ControllerModeIndication != NULL_PTR) {
-        CanIf_ConfigPtr->ControllerModeIndication(controllerId, ControllerMode);
+            if (ControllerMode != CAN_CS_STARTED) {
+                CanIf_FailOutstandingTx(controllerId);
+            }
+            if (CanIf_ConfigPtr->ControllerModeIndication != NULL_PTR) {
+                CanIf_ConfigPtr->ControllerModeIndication(controllerId, ControllerMode);
+            }
+        }
     }
 }
 
 Std_ReturnType CanIf_TriggerTransmit(PduIdType TxPduId, PduInfoType* PduInfoPtr)
 {
+    Std_ReturnType retVal;
     const CanIf_TxPduConfigType* cfg;
 
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_TRIGGER_TRANSMIT, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (TxPduId >= CanIf_ConfigPtr->TxPduCount) {
+        retVal = E_NOT_OK;
+    } else if (TxPduId >= CanIf_ConfigPtr->TxPduCount) {
         CANIF_DET_REPORT(CANIF_SID_TRIGGER_TRANSMIT, CANIF_E_INVALID_TXPDUID);
-        return E_NOT_OK;
-    }
-    if (PduInfoPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (PduInfoPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_TRIGGER_TRANSMIT, CANIF_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        cfg = &CanIf_ConfigPtr->TxPdus[TxPduId];
+        if (cfg->TriggerTransmit == NULL_PTR) {
+            retVal = E_NOT_OK;
+        } else {
+            retVal = cfg->TriggerTransmit(cfg->UpperPduId, PduInfoPtr);
+        }
     }
-    cfg = &CanIf_ConfigPtr->TxPdus[TxPduId];
-    if (cfg->TriggerTransmit == NULL_PTR) {
-        return E_NOT_OK;
-    }
-    return cfg->TriggerTransmit(cfg->UpperPduId, PduInfoPtr);
+
+    return retVal;
 }

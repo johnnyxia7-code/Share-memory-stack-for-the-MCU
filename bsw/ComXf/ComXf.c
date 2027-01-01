@@ -60,34 +60,40 @@ static void ComXf_Store(ComXf_DataTypeType type, uint16 bitSize, uint64 raw, uin
 
 static boolean ComXf_MappingValid(const ComXf_SignalMappingType* m, uint32 bufferLength)
 {
+    boolean retVal;
     if (m->bitSize == 0u) {
-        return FALSE;
-    }
-    if (m->type == COMXF_UINT8_N) {
+        retVal = FALSE;
+    } else if (m->type == COMXF_UINT8_N) {
         if (((m->bitSize & 7u) != 0u) || ((m->bitPosition & 7u) != 0u)) {
-            return FALSE;
+            retVal = FALSE;
+        } else {
+            retVal = (boolean)(((m->bitPosition + m->bitSize) >> 3) <= bufferLength);
         }
-        return (boolean)(((m->bitPosition + m->bitSize) >> 3) <= bufferLength);
+    } else if (m->bitSize > 64u) {
+        retVal = FALSE;
+    } else {
+        retVal = (boolean)(Bsw_LastByteOf(m->bitPosition, m->bitSize,
+                                        (boolean)(m->endianness == COMXF_BIG_ENDIAN)) < bufferLength);
     }
-    if (m->bitSize > 64u) {
-        return FALSE;
-    }
-    return (boolean)(Bsw_LastByteOf(m->bitPosition, m->bitSize,
-                                    (boolean)(m->endianness == COMXF_BIG_ENDIAN)) < bufferLength);
+
+    return retVal;
 }
 
 static boolean ComXf_EntryOk(boolean pointersValid, uint8 apiId)
 {
+    boolean retVal;
     if (ComXf_Initialized == FALSE) {
         COMXF_DET_REPORT(apiId, COMXF_E_UNINIT);
-        return FALSE;
-    }
-    if (pointersValid == FALSE) {
+        retVal = FALSE;
+    } else if (pointersValid == FALSE) {
         COMXF_DET_REPORT(apiId, COMXF_E_PARAM_POINTER);
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        (void)apiId;
+        retVal = TRUE;
     }
-    (void)apiId;
-    return TRUE;
+
+    return retVal;
 }
 
 void ComXf_Init(const ComXf_ConfigType* config)
@@ -105,13 +111,13 @@ void ComXf_GetVersionInfo(Std_VersionInfoType* versionInfo)
 {
     if (versionInfo == NULL_PTR) {
         COMXF_DET_REPORT(COMXF_SID_GET_VERSION_INFO, COMXF_E_PARAM_POINTER);
-        return;
+    } else {
+        versionInfo->vendorID         = COMXF_VENDOR_ID;
+        versionInfo->moduleID         = COMXF_MODULE_ID;
+        versionInfo->sw_major_version = COMXF_SW_MAJOR_VERSION;
+        versionInfo->sw_minor_version = COMXF_SW_MINOR_VERSION;
+        versionInfo->sw_patch_version = COMXF_SW_PATCH_VERSION;
     }
-    versionInfo->vendorID         = COMXF_VENDOR_ID;
-    versionInfo->moduleID         = COMXF_MODULE_ID;
-    versionInfo->sw_major_version = COMXF_SW_MAJOR_VERSION;
-    versionInfo->sw_minor_version = COMXF_SW_MINOR_VERSION;
-    versionInfo->sw_patch_version = COMXF_SW_PATCH_VERSION;
 }
 
 uint8 ComXf_Serialize(const ComXf_TransformerConfigType* config, uint8* buffer, uint32* bufferLength,

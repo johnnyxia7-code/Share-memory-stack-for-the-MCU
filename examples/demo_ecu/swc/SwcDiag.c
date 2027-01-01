@@ -58,15 +58,19 @@ Std_ReturnType SwcDiag_ReadTorqueLimit(Dcm_OpStatusType OpStatus, uint8* Data, D
 Std_ReturnType SwcDiag_WriteTorqueLimit(const uint8* Data, uint16 DataLength, Dcm_OpStatusType OpStatus,
                                         Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     uint16 applied = 0u;
 
     (void)DataLength;
     (void)OpStatus;
     if (Rte_Call_Calibration_SetTorqueLimit((uint16)(((uint16)Data[0] << 8) | Data[1]), &applied) != RTE_E_OK) {
         *ErrorCode = DCM_E_REQUESTOUTOFRANGE;
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = E_OK;
     }
-    return E_OK;
+
+    return retVal;
 }
 
 /* ---- DID 0xF186: active diagnostic session ---- */
@@ -93,32 +97,37 @@ Std_ReturnType SwcDiag_ReadVin(Dcm_OpStatusType OpStatus, uint8* Data, Dcm_Negat
 Std_ReturnType SwcDiag_WriteVin(const uint8* Data, uint16 DataLength, Dcm_OpStatusType OpStatus,
                                 Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     NvM_RequestResultType result = NVM_REQ_NOT_OK;
 
     if (OpStatus == DCM_CANCEL) {
-        return E_OK;
-    }
-    if (OpStatus == DCM_INITIAL) {
+        retVal = E_OK;
+    } else if (OpStatus == DCM_INITIAL) {
         if (DataLength != SWCDIAG_VIN_LENGTH) {
             *ErrorCode = DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT;
-            return E_NOT_OK;
+            retVal = E_NOT_OK;
+        } else {
+            (void)memcpy(Rte_Pim_Vin(), Data, SWCDIAG_VIN_LENGTH);
+            if (Rte_Call_VinNv_WriteBlock() != E_OK) {
+                *ErrorCode = DCM_E_GENERALPROGRAMMINGFAILURE;
+                retVal = E_NOT_OK;
+            } else {
+                retVal = DCM_E_PENDING;                       /* the Dcm calls again until the NvM is done */
+            }
         }
-        (void)memcpy(Rte_Pim_Vin(), Data, SWCDIAG_VIN_LENGTH);
-        if (Rte_Call_VinNv_WriteBlock() != E_OK) {
+    } else {
+        (void)Rte_Call_VinNv_GetErrorStatus(&result);
+        if (result == NVM_REQ_PENDING) {
+            retVal = DCM_E_PENDING;
+        } else if (result != NVM_REQ_OK) {
             *ErrorCode = DCM_E_GENERALPROGRAMMINGFAILURE;
-            return E_NOT_OK;
+            retVal = E_NOT_OK;
+        } else {
+            retVal = E_OK;
         }
-        return DCM_E_PENDING;                       /* the Dcm calls again until the NvM is done */
     }
-    (void)Rte_Call_VinNv_GetErrorStatus(&result);
-    if (result == NVM_REQ_PENDING) {
-        return DCM_E_PENDING;
-    }
-    if (result != NVM_REQ_OK) {
-        *ErrorCode = DCM_E_GENERALPROGRAMMINGFAILURE;
-        return E_NOT_OK;
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 /* ---- security access: seed and key ---- */
@@ -177,12 +186,16 @@ Std_ReturnType SwcDiag_SelfTestStart(Dcm_OpStatusType OpStatus, uint8* dataInOut
 Std_ReturnType SwcDiag_SelfTestResults(Dcm_OpStatusType OpStatus, uint8* dataInOut, uint16* currentDataLength,
                                        Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    Std_ReturnType retVal;
     (void)OpStatus;
     if (SwcDiag_SelfTestResult == SWCDIAG_SELFTEST_NOT_RUN) {
         *ErrorCode = DCM_E_REQUESTSEQUENCEERROR;
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        dataInOut[0]       = SwcDiag_SelfTestResult;
+        *currentDataLength = 1u;
+        retVal = E_OK;
     }
-    dataInOut[0]       = SwcDiag_SelfTestResult;
-    *currentDataLength = 1u;
-    return E_OK;
+
+    return retVal;
 }

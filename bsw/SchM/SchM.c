@@ -28,12 +28,13 @@ void SchM_Start(void)
     uint8 i;
 
     if (SchM_Running == TRUE) {
-        return;
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < SchM_Config.numAlarms; i++) {
+            (void)SetRelAlarm(SchM_Config.alarms[i].alarm, SchM_Config.alarms[i].offset, SchM_Config.alarms[i].cycle);
+        }
+        SchM_Running = TRUE;
     }
-    for (i = 0u; i < SchM_Config.numAlarms; i++) {
-        (void)SetRelAlarm(SchM_Config.alarms[i].alarm, SchM_Config.alarms[i].offset, SchM_Config.alarms[i].cycle);
-    }
-    SchM_Running = TRUE;
 }
 
 void SchM_Deinit(void)
@@ -41,10 +42,11 @@ void SchM_Deinit(void)
     uint8 i;
 
     if (SchM_Running == FALSE) {
-        return;
+        /* nothing to do */
+    } else {
+        for (i = 0u; i < SchM_Config.numAlarms; i++) {
+            (void)CancelAlarm(SchM_Config.alarms[i].alarm);
+        }
+        SchM_Running = FALSE;
     }
-    for (i = 0u; i < SchM_Config.numAlarms; i++) {
-        (void)CancelAlarm(SchM_Config.alarms[i].alarm);
-    }
-    SchM_Running = FALSE;
 }

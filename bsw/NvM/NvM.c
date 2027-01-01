@@ -141,18 +141,26 @@ static boolean NvM_IsBlockIdValid(NvM_BlockIdType BlockId)
 
 static uint16 NvM_CrcLength(const NvM_BlockDescriptorType* Desc)
 {
+    uint16 retVal;
     if (Desc->CrcType == NVM_CRC16) {
-        return 2u;
+        retVal = 2u;
+    } else {
+        retVal = (Desc->CrcType == NVM_CRC32) ? 4u : 0u;
     }
-    return (Desc->CrcType == NVM_CRC32) ? 4u : 0u;
+
+    return retVal;
 }
 
 static uint32 NvM_CalcCrc(const NvM_BlockDescriptorType* Desc, const uint8* Data)
 {
+    uint32 retVal;
     if (Desc->CrcType == NVM_CRC16) {
-        return Crc_CalculateCRC16(Data, Desc->NvBlockLength, 0xFFFFu, TRUE);
+        retVal = Crc_CalculateCRC16(Data, Desc->NvBlockLength, 0xFFFFu, TRUE);
+    } else {
+        retVal = Crc_CalculateCRC32(Data, Desc->NvBlockLength, 0xFFFFFFFFu, TRUE);
     }
-    return Crc_CalculateCRC32(Data, Desc->NvBlockLength, 0xFFFFFFFFu, TRUE);
+
+    return retVal;
 }
 
 static void NvM_PutCrc(const NvM_BlockDescriptorType* Desc, uint8* Buffer, uint32 Crc)
@@ -170,10 +178,14 @@ static void NvM_PutCrc(const NvM_BlockDescriptorType* Desc, uint8* Buffer, uint3
 
 static uint32 NvM_GetCrc(const NvM_BlockDescriptorType* Desc, const uint8* Buffer)
 {
+    uint32 retVal;
     if (Desc->CrcType == NVM_CRC16) {
-        return ((uint32)Buffer[0] << 8u) | Buffer[1];
+        retVal = ((uint32)Buffer[0] << 8u) | Buffer[1];
+    } else {
+        retVal = ((uint32)Buffer[0] << 24u) | ((uint32)Buffer[1] << 16u) | ((uint32)Buffer[2] << 8u) | Buffer[3];
     }
-    return ((uint32)Buffer[0] << 24u) | ((uint32)Buffer[1] << 16u) | ((uint32)Buffer[2] << 8u) | Buffer[3];
+
+    return retVal;
 }
 
 static uint16 NvM_MemIfBlockNumber(const NvM_BlockDescriptorType* Desc, uint8 Copy)
@@ -240,18 +252,22 @@ static void NvM_ReportProductionError(NvM_BlockIdType BlockId, NvM_ProductionErr
 static boolean NvM_QueuePush(NvM_QueueType* Queue, NvM_BlockIdType BlockId, NvM_JobKindType Kind, void* DataPtr,
                              const void* SrcPtr)
 {
+    boolean retVal;
     NvM_QueueEntryType* entry;
 
     if (Queue->Count >= Queue->Size) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        entry          = &Queue->Entries[(uint8)((Queue->Head + Queue->Count) % Queue->Size)];
+        entry->BlockId = BlockId;
+        entry->Kind    = Kind;
+        entry->DataPtr = DataPtr;
+        entry->SrcPtr  = SrcPtr;
+        Queue->Count++;
+        retVal = TRUE;
     }
-    entry          = &Queue->Entries[(uint8)((Queue->Head + Queue->Count) % Queue->Size)];
-    entry->BlockId = BlockId;
-    entry->Kind    = Kind;
-    entry->DataPtr = DataPtr;
-    entry->SrcPtr  = SrcPtr;
-    Queue->Count++;
-    return TRUE;
+
+    return retVal;
 }
 
 static boolean NvM_QueuePop(NvM_QueueType* Queue, NvM_QueueEntryType* Entry)
@@ -295,33 +311,39 @@ static boolean NvM_QueueRemove(NvM_QueueType* Queue, NvM_BlockIdType BlockId)
 /* Copies block data to the RAM block of the running job. */
 static Std_ReturnType NvM_CopyToRam(const void* Source)
 {
+    Std_ReturnType retVal;
     const NvM_BlockDescriptorType* desc = NvM_Desc(NvM_CurBlock);
     void* ram = (NvM_CurPtr != NULL_PTR) ? NvM_CurPtr : NvM_PermanentRam(NvM_CurBlock);
 
     if (ram != NULL_PTR) {
         (void)memcpy(ram, Source, desc->NvBlockLength);
-        return E_OK;
+        retVal = E_OK;
+    } else if (desc->ReadRamBlockFromNvCallback != NULL_PTR) {
+        retVal = desc->ReadRamBlockFromNvCallback(Source);
+    } else {
+        retVal = E_NOT_OK;
     }
-    if (desc->ReadRamBlockFromNvCallback != NULL_PTR) {
-        return desc->ReadRamBlockFromNvCallback(Source);
-    }
-    return E_NOT_OK;
+
+    return retVal;
 }
 
 /* Copies the RAM block of the running job into the NvM buffer. */
 static Std_ReturnType NvM_CopyFromRam(void)
 {
+    Std_ReturnType retVal;
     const NvM_BlockDescriptorType* desc = NvM_Desc(NvM_CurBlock);
     const void* ram = (NvM_CurSrc != NULL_PTR) ? NvM_CurSrc : NvM_PermanentRam(NvM_CurBlock);
 
     if (ram != NULL_PTR) {
         (void)memcpy(NvM_Buffer, ram, desc->NvBlockLength);
-        return E_OK;
+        retVal = E_OK;
+    } else if (desc->WriteRamBlockToNvCallback != NULL_PTR) {
+        retVal = desc->WriteRamBlockToNvCallback(NvM_Buffer);
+    } else {
+        retVal = E_NOT_OK;
     }
-    if (desc->WriteRamBlockToNvCallback != NULL_PTR) {
-        return desc->WriteRamBlockToNvCallback(NvM_Buffer);
-    }
-    return E_NOT_OK;
+
+    return retVal;
 }
 
 /* Loads the default data into the RAM block of the running job. */
@@ -444,17 +466,17 @@ static void NvM_OnReadFailure(NvM_FailureType Failure)
     if ((retry == TRUE) && (NvM_CurRetries < desc->MaxNumOfReadRetries)) {
         NvM_CurRetries++;
         NvM_Step = NVM_STEP_READ_START;
-        return;
+    } else {
+        /* Remember the failure per copy of a redundant block ([0] otherwise). */
+        NvM_CurFailure[(desc->ManagementType == NVM_BLOCK_REDUNDANT) ? NvM_CurCopy : 0u] = Failure;
+        if (NvM_CurCopy < NvM_CurLastCopy) {
+            NvM_CurCopy++;                      /* second copy of a redundant block */
+            NvM_CurRetries = 0u;
+            NvM_Step       = NVM_STEP_READ_START;
+        } else {
+            NvM_FinishFailedRead();
+        }
     }
-    /* Remember the failure per copy of a redundant block ([0] otherwise). */
-    NvM_CurFailure[(desc->ManagementType == NVM_BLOCK_REDUNDANT) ? NvM_CurCopy : 0u] = Failure;
-    if (NvM_CurCopy < NvM_CurLastCopy) {
-        NvM_CurCopy++;                      /* second copy of a redundant block */
-        NvM_CurRetries = 0u;
-        NvM_Step       = NVM_STEP_READ_START;
-        return;
-    }
-    NvM_FinishFailedRead();
 }
 
 static void NvM_OnReadDone(MemIf_JobResultType JobResult)
@@ -762,18 +784,18 @@ static void NvM_CheckConfigId(void)
 
     if ((NvM_Admin[NVM_CONFIG_ID_BLOCK].Result == NVM_REQ_OK) && (stored == NvM_ConfigPtr->CompiledConfigId)) {
         NvM_ConfigIdMismatch = FALSE;
-        return;
+    } else {
+        /* Changed or unreadable: store the compiled ID with the next WriteAll. */
+        if (NvM_Admin[NVM_CONFIG_ID_BLOCK].Result == NVM_REQ_OK) {
+            NvM_SetResult(NVM_CONFIG_ID_BLOCK, NVM_REQ_NOT_OK);
+            NvM_MultiFailed = TRUE;
+        }
+        NvM_ConfigIdMismatch = TRUE;
+        NvM_ConfigIdRam[0]   = (uint8)(NvM_ConfigPtr->CompiledConfigId >> 8u);
+        NvM_ConfigIdRam[1]   = (uint8)NvM_ConfigPtr->CompiledConfigId;
+        NvM_SetFlag(NVM_CONFIG_ID_BLOCK, NVM_FLAG_VALID, TRUE);
+        NvM_SetFlag(NVM_CONFIG_ID_BLOCK, NVM_FLAG_CHANGED, TRUE);
     }
-    /* Changed or unreadable: store the compiled ID with the next WriteAll. */
-    if (NvM_Admin[NVM_CONFIG_ID_BLOCK].Result == NVM_REQ_OK) {
-        NvM_SetResult(NVM_CONFIG_ID_BLOCK, NVM_REQ_NOT_OK);
-        NvM_MultiFailed = TRUE;
-    }
-    NvM_ConfigIdMismatch = TRUE;
-    NvM_ConfigIdRam[0]   = (uint8)(NvM_ConfigPtr->CompiledConfigId >> 8u);
-    NvM_ConfigIdRam[1]   = (uint8)NvM_ConfigPtr->CompiledConfigId;
-    NvM_SetFlag(NVM_CONFIG_ID_BLOCK, NVM_FLAG_VALID, TRUE);
-    NvM_SetFlag(NVM_CONFIG_ID_BLOCK, NVM_FLAG_CHANGED, TRUE);
 }
 
 /* Handles the next block of NvM_ReadAll; returns TRUE if a block job was started. */
@@ -871,15 +893,18 @@ static boolean NvM_WriteAllNext(void)
 /* Common checks of the single-block services; reports the DET error itself. */
 static boolean NvM_CheckBlockRequest(uint8 ServiceId, NvM_BlockIdType BlockId)
 {
+    boolean retVal;
     if (NvM_Initialized == FALSE) {
         NVM_DET_REPORT(ServiceId, NVM_E_UNINIT);
-        return FALSE;
-    }
-    if (NvM_IsBlockIdValid(BlockId) == FALSE) {
+        retVal = FALSE;
+    } else if (NvM_IsBlockIdValid(BlockId) == FALSE) {
         NVM_DET_REPORT(ServiceId, NVM_E_PARAM_BLOCK_ID);
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        retVal = TRUE;
     }
-    return TRUE;
+
+    return retVal;
 }
 
 /* Queues a single-block job; the block must not have another request pending. */
@@ -961,234 +986,250 @@ void NvM_Init(const NvM_ConfigType* ConfigPtr)
     NvM_Initialized = FALSE;
     if (ConfigPtr == NULL_PTR) {
         NVM_DET_REPORT(NVM_SID_INIT, NVM_E_PARAM_POINTER);
-        return;
-    }
-    if (NvM_IsConfigValid(ConfigPtr) == FALSE) {
+    } else if (NvM_IsConfigValid(ConfigPtr) == FALSE) {
         NVM_DET_REPORT(NVM_SID_INIT, NVM_E_BLOCK_CONFIG);
-        return;
+    } else {
+        NvM_ConfigPtr = ConfigPtr;
+        NvM_Admin[0].Result    = NVM_REQ_OK;
+        NvM_Admin[0].DataIndex = 0u;
+        NvM_Admin[0].Flags     = 0u;
+        for (blockId = 1u; blockId <= ConfigPtr->NumBlocks; blockId++) {
+            NvM_Admin[blockId].Result    = NVM_REQ_OK;
+            NvM_Admin[blockId].DataIndex = 0u;
+            NvM_Admin[blockId].Flags     = (NvM_Desc(blockId)->BlockWriteProt == TRUE) ? NVM_FLAG_WRITE_PROT : 0u;
+        }
+        NvM_ConfigIdRam[0]   = (uint8)(ConfigPtr->CompiledConfigId >> 8u);
+        NvM_ConfigIdRam[1]   = (uint8)ConfigPtr->CompiledConfigId;
+        NvM_ConfigIdMismatch = FALSE;
+
+        NvM_StandardQueue.Entries  = NvM_StandardEntries;
+        NvM_StandardQueue.Size     = NVM_SIZE_STANDARD_JOB_QUEUE;
+        NvM_StandardQueue.Head     = 0u;
+        NvM_StandardQueue.Count    = 0u;
+        NvM_ImmediateQueue.Entries = NvM_ImmediateEntries;
+        NvM_ImmediateQueue.Size    = NVM_SIZE_IMMEDIATE_JOB_QUEUE;
+        NvM_ImmediateQueue.Head    = 0u;
+        NvM_ImmediateQueue.Count   = 0u;
+
+        NvM_Step         = NVM_STEP_IDLE;
+        NvM_CurKind      = NVM_JOB_NONE;
+        NvM_CurBlock     = NVM_CONFIG_ID_BLOCK;
+        NvM_CurPtr       = NULL_PTR;
+        NvM_CurSrc       = NULL_PTR;
+        NvM_CurMulti     = FALSE;
+        NvM_MultiKind    = NVM_MULTI_NONE;
+        NvM_MultiStarted = FALSE;
+        NvM_MultiFailed  = FALSE;
+        NvM_MultiCancel  = FALSE;
+        NvM_MultiCursor  = 0u;
+        NvM_Initialized  = TRUE;
     }
-
-    NvM_ConfigPtr = ConfigPtr;
-    NvM_Admin[0].Result    = NVM_REQ_OK;
-    NvM_Admin[0].DataIndex = 0u;
-    NvM_Admin[0].Flags     = 0u;
-    for (blockId = 1u; blockId <= ConfigPtr->NumBlocks; blockId++) {
-        NvM_Admin[blockId].Result    = NVM_REQ_OK;
-        NvM_Admin[blockId].DataIndex = 0u;
-        NvM_Admin[blockId].Flags     = (NvM_Desc(blockId)->BlockWriteProt == TRUE) ? NVM_FLAG_WRITE_PROT : 0u;
-    }
-    NvM_ConfigIdRam[0]   = (uint8)(ConfigPtr->CompiledConfigId >> 8u);
-    NvM_ConfigIdRam[1]   = (uint8)ConfigPtr->CompiledConfigId;
-    NvM_ConfigIdMismatch = FALSE;
-
-    NvM_StandardQueue.Entries  = NvM_StandardEntries;
-    NvM_StandardQueue.Size     = NVM_SIZE_STANDARD_JOB_QUEUE;
-    NvM_StandardQueue.Head     = 0u;
-    NvM_StandardQueue.Count    = 0u;
-    NvM_ImmediateQueue.Entries = NvM_ImmediateEntries;
-    NvM_ImmediateQueue.Size    = NVM_SIZE_IMMEDIATE_JOB_QUEUE;
-    NvM_ImmediateQueue.Head    = 0u;
-    NvM_ImmediateQueue.Count   = 0u;
-
-    NvM_Step         = NVM_STEP_IDLE;
-    NvM_CurKind      = NVM_JOB_NONE;
-    NvM_CurBlock     = NVM_CONFIG_ID_BLOCK;
-    NvM_CurPtr       = NULL_PTR;
-    NvM_CurSrc       = NULL_PTR;
-    NvM_CurMulti     = FALSE;
-    NvM_MultiKind    = NVM_MULTI_NONE;
-    NvM_MultiStarted = FALSE;
-    NvM_MultiFailed  = FALSE;
-    NvM_MultiCancel  = FALSE;
-    NvM_MultiCursor  = 0u;
-    NvM_Initialized  = TRUE;
 }
 
 Std_ReturnType NvM_SetDataIndex(NvM_BlockIdType BlockId, uint8 DataIndex)
 {
+    Std_ReturnType retVal;
     const NvM_BlockDescriptorType* desc;
 
     if (NvM_CheckBlockRequest(NVM_SID_SET_DATA_INDEX, BlockId) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        desc = NvM_Desc(BlockId);
+        if (desc->ManagementType != NVM_BLOCK_DATASET) {
+            NVM_DET_REPORT(NVM_SID_SET_DATA_INDEX, NVM_E_BLOCK_CONFIG);
+            retVal = E_NOT_OK;
+        } else if (DataIndex >= (uint8)(desc->NvBlockNum + desc->RomBlockNum)) {
+            NVM_DET_REPORT(NVM_SID_SET_DATA_INDEX, NVM_E_PARAM_BLOCK_DATA_IDX);
+            retVal = E_NOT_OK;
+        } else if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
+            NVM_DET_REPORT(NVM_SID_SET_DATA_INDEX, NVM_E_BLOCK_PENDING);
+            retVal = E_NOT_OK;
+        } else {
+            NvM_Admin[BlockId].DataIndex = DataIndex;
+            retVal = E_OK;
+        }
     }
-    desc = NvM_Desc(BlockId);
-    if (desc->ManagementType != NVM_BLOCK_DATASET) {
-        NVM_DET_REPORT(NVM_SID_SET_DATA_INDEX, NVM_E_BLOCK_CONFIG);
-        return E_NOT_OK;
-    }
-    if (DataIndex >= (uint8)(desc->NvBlockNum + desc->RomBlockNum)) {
-        NVM_DET_REPORT(NVM_SID_SET_DATA_INDEX, NVM_E_PARAM_BLOCK_DATA_IDX);
-        return E_NOT_OK;
-    }
-    if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
-        NVM_DET_REPORT(NVM_SID_SET_DATA_INDEX, NVM_E_BLOCK_PENDING);
-        return E_NOT_OK;
-    }
-    NvM_Admin[BlockId].DataIndex = DataIndex;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType NvM_GetDataIndex(NvM_BlockIdType BlockId, uint8* DataIndexPtr)
 {
+    Std_ReturnType retVal;
     if (NvM_CheckBlockRequest(NVM_SID_GET_DATA_INDEX, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (DataIndexPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (DataIndexPtr == NULL_PTR) {
         NVM_DET_REPORT(NVM_SID_GET_DATA_INDEX, NVM_E_PARAM_DATA);
-        return E_NOT_OK;
-    }
-    if (NvM_Desc(BlockId)->ManagementType != NVM_BLOCK_DATASET) {
+        retVal = E_NOT_OK;
+    } else if (NvM_Desc(BlockId)->ManagementType != NVM_BLOCK_DATASET) {
         *DataIndexPtr = 0u;
         NVM_DET_REPORT(NVM_SID_GET_DATA_INDEX, NVM_E_BLOCK_CONFIG);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *DataIndexPtr = NvM_Admin[BlockId].DataIndex;
+        retVal = E_OK;
     }
-    *DataIndexPtr = NvM_Admin[BlockId].DataIndex;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType NvM_SetBlockProtection(NvM_BlockIdType BlockId, boolean ProtectionEnabled)
 {
+    Std_ReturnType retVal;
     if (NvM_CheckBlockRequest(NVM_SID_SET_BLOCK_PROTECTION, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (NvM_Desc(BlockId)->WriteBlockOnce == TRUE) {
+        retVal = E_NOT_OK;
+    } else if (NvM_Desc(BlockId)->WriteBlockOnce == TRUE) {
         NVM_DET_REPORT(NVM_SID_SET_BLOCK_PROTECTION, NVM_E_BLOCK_CONFIG);
-        return E_NOT_OK;
-    }
-    if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
+        retVal = E_NOT_OK;
+    } else if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
         NVM_DET_REPORT(NVM_SID_SET_BLOCK_PROTECTION, NVM_E_BLOCK_PENDING);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        NvM_SetFlag(BlockId, NVM_FLAG_WRITE_PROT, ProtectionEnabled);
+        retVal = E_OK;
     }
-    NvM_SetFlag(BlockId, NVM_FLAG_WRITE_PROT, ProtectionEnabled);
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType NvM_GetErrorStatus(NvM_BlockIdType BlockId, NvM_RequestResultType* RequestResultPtr)
 {
+    Std_ReturnType retVal;
     if (NvM_Initialized == FALSE) {
         NVM_DET_REPORT(NVM_SID_GET_ERROR_STATUS, NVM_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (BlockId > NvM_ConfigPtr->NumBlocks) {
+        retVal = E_NOT_OK;
+    } else if (BlockId > NvM_ConfigPtr->NumBlocks) {
         NVM_DET_REPORT(NVM_SID_GET_ERROR_STATUS, NVM_E_PARAM_BLOCK_ID);
-        return E_NOT_OK;
-    }
-    if (RequestResultPtr == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (RequestResultPtr == NULL_PTR) {
         NVM_DET_REPORT(NVM_SID_GET_ERROR_STATUS, NVM_E_PARAM_DATA);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *RequestResultPtr = NvM_Admin[BlockId].Result;
+        retVal = E_OK;
     }
-    *RequestResultPtr = NvM_Admin[BlockId].Result;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType NvM_SetRamBlockStatus(NvM_BlockIdType BlockId, boolean BlockChanged)
 {
+    Std_ReturnType retVal;
     if (NvM_CheckBlockRequest(NVM_SID_SET_RAM_BLOCK_STATUS, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (NvM_HasOwnRam(BlockId) == FALSE) {
-        return E_NOT_OK;                    /* no RAM block the status could refer to */
-    }
-    if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
+        retVal = E_NOT_OK;
+    } else if (NvM_HasOwnRam(BlockId) == FALSE) {
+        retVal = E_NOT_OK;                    /* no RAM block the status could refer to */
+    } else if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
         NVM_DET_REPORT(NVM_SID_SET_RAM_BLOCK_STATUS, NVM_E_BLOCK_PENDING);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
+        NvM_SetFlag(BlockId, NVM_FLAG_VALID, BlockChanged);
+        NvM_SetFlag(BlockId, NVM_FLAG_CHANGED, BlockChanged);
+        SchM_Exit_NvM_NVM_EXCLUSIVE_AREA_0();
+        retVal = E_OK;
     }
-    SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
-    NvM_SetFlag(BlockId, NVM_FLAG_VALID, BlockChanged);
-    NvM_SetFlag(BlockId, NVM_FLAG_CHANGED, BlockChanged);
-    SchM_Exit_NvM_NVM_EXCLUSIVE_AREA_0();
-    return E_OK;
+
+    return retVal;
 }
 
 void NvM_SetBlockLockStatus(NvM_BlockIdType BlockId, boolean BlockLocked)
 {
     if (NvM_CheckBlockRequest(NVM_SID_SET_BLOCK_LOCK_STATUS, BlockId) == FALSE) {
-        return;
-    }
-    if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
+        /* nothing to do */
+    } else if (NvM_Admin[BlockId].Result == NVM_REQ_PENDING) {
         NVM_DET_REPORT(NVM_SID_SET_BLOCK_LOCK_STATUS, NVM_E_BLOCK_PENDING);
-        return;
-    }
-    if (NvM_Desc(BlockId)->WriteBlockOnce == TRUE) {
+    } else if (NvM_Desc(BlockId)->WriteBlockOnce == TRUE) {
         NVM_DET_REPORT(NVM_SID_SET_BLOCK_LOCK_STATUS, NVM_E_BLOCK_CONFIG);
-        return;
+    } else {
+        NvM_SetFlag(BlockId, NVM_FLAG_LOCKED, BlockLocked);
     }
-    NvM_SetFlag(BlockId, NVM_FLAG_LOCKED, BlockLocked);
 }
 
 static Std_ReturnType NvM_RequestRead(uint8 ServiceId, NvM_BlockIdType BlockId, void* DstPtr)
 {
+    Std_ReturnType retVal;
     if (NvM_CheckBlockRequest(ServiceId, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    if ((DstPtr == NULL_PTR) && (NvM_HasOwnRam(BlockId) == FALSE)) {
+        retVal = E_NOT_OK;
+    } else if ((DstPtr == NULL_PTR) && (NvM_HasOwnRam(BlockId) == FALSE)) {
         NVM_DET_REPORT(ServiceId, NVM_E_PARAM_ADDRESS);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        retVal = NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_READ, DstPtr, NULL_PTR, FALSE, TRUE);
     }
-    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_READ, DstPtr, NULL_PTR, FALSE, TRUE);
+
+    return retVal;
 }
 
 /* Refuses to modify the NV data of a protected block. */
 static boolean NvM_CheckWritable(uint8 ServiceId, NvM_BlockIdType BlockId)
 {
+    boolean retVal;
     if (NvM_IsFlagSet(BlockId, NVM_FLAG_LOCKED) == TRUE) {
         NVM_DET_REPORT(ServiceId, NVM_E_BLOCK_LOCKED);
-        return FALSE;
-    }
-    if ((NvM_Desc(BlockId)->WriteBlockOnce == TRUE) && (NvM_IsFlagSet(BlockId, NVM_FLAG_READ_DONE) == FALSE)) {
+        retVal = FALSE;
+    } else if ((NvM_Desc(BlockId)->WriteBlockOnce == TRUE) && (NvM_IsFlagSet(BlockId, NVM_FLAG_READ_DONE) == FALSE)) {
         NVM_DET_REPORT(ServiceId, NVM_E_WRITE_ONCE_STATUS_UNKNOWN);
-        return FALSE;
-    }
-    if (NvM_IsFlagSet(BlockId, NVM_FLAG_WRITE_PROT) == TRUE) {
+        retVal = FALSE;
+    } else if (NvM_IsFlagSet(BlockId, NVM_FLAG_WRITE_PROT) == TRUE) {
         NVM_DET_REPORT(ServiceId, NVM_E_WRITE_PROTECTED);
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        retVal = TRUE;
     }
-    return TRUE;
+
+    return retVal;
 }
 
 static Std_ReturnType NvM_RequestWrite(uint8 ServiceId, NvM_BlockIdType BlockId, const void* SrcPtr)
 {
+    Std_ReturnType retVal;
     const NvM_BlockDescriptorType* desc;
 
     if (NvM_CheckBlockRequest(ServiceId, BlockId) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        desc = NvM_Desc(BlockId);
+        if ((SrcPtr == NULL_PTR) && (NvM_HasOwnRam(BlockId) == FALSE)) {
+            NVM_DET_REPORT(ServiceId, NVM_E_PARAM_ADDRESS);
+            retVal = E_NOT_OK;
+        } else if (NvM_CheckWritable(ServiceId, BlockId) == FALSE) {
+            retVal = E_NOT_OK;
+        } else if ((desc->ManagementType == NVM_BLOCK_DATASET) && (NvM_Admin[BlockId].DataIndex >= desc->NvBlockNum)) {
+            retVal = E_NOT_OK;                    /* ROM data sets cannot be written */
+        } else {
+            retVal = NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_WRITE, NULL_PTR, SrcPtr,
+                                    (boolean)(desc->JobPriority == 0u), FALSE);
+        }
     }
-    desc = NvM_Desc(BlockId);
-    if ((SrcPtr == NULL_PTR) && (NvM_HasOwnRam(BlockId) == FALSE)) {
-        NVM_DET_REPORT(ServiceId, NVM_E_PARAM_ADDRESS);
-        return E_NOT_OK;
-    }
-    if (NvM_CheckWritable(ServiceId, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    if ((desc->ManagementType == NVM_BLOCK_DATASET) && (NvM_Admin[BlockId].DataIndex >= desc->NvBlockNum)) {
-        return E_NOT_OK;                    /* ROM data sets cannot be written */
-    }
-    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_WRITE, NULL_PTR, SrcPtr,
-                            (boolean)(desc->JobPriority == 0u), FALSE);
+
+    return retVal;
 }
 
 static Std_ReturnType NvM_RequestRestore(uint8 ServiceId, NvM_BlockIdType BlockId, void* DestPtr)
 {
+    Std_ReturnType retVal;
     const NvM_BlockDescriptorType* desc;
 
     if (NvM_CheckBlockRequest(ServiceId, BlockId) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        desc = NvM_Desc(BlockId);
+        if (NvM_HasDefaults(BlockId) == FALSE) {
+            NVM_DET_REPORT(ServiceId, NVM_E_BLOCK_WITHOUT_DEFAULTS);
+            retVal = E_NOT_OK;
+        } else if ((DestPtr == NULL_PTR) && (NvM_HasOwnRam(BlockId) == FALSE)) {
+            NVM_DET_REPORT(ServiceId, NVM_E_PARAM_ADDRESS);
+            retVal = E_NOT_OK;
+        } else if ((desc->ManagementType == NVM_BLOCK_DATASET) && (desc->RomBlockNum > 0u) &&
+            (NvM_Admin[BlockId].DataIndex < desc->NvBlockNum)) {
+            retVal = E_NOT_OK;                    /* the data index must select a ROM block */
+        } else {
+            retVal = NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_RESTORE, DestPtr, NULL_PTR, FALSE, TRUE);
+        }
     }
-    desc = NvM_Desc(BlockId);
-    if (NvM_HasDefaults(BlockId) == FALSE) {
-        NVM_DET_REPORT(ServiceId, NVM_E_BLOCK_WITHOUT_DEFAULTS);
-        return E_NOT_OK;
-    }
-    if ((DestPtr == NULL_PTR) && (NvM_HasOwnRam(BlockId) == FALSE)) {
-        NVM_DET_REPORT(ServiceId, NVM_E_PARAM_ADDRESS);
-        return E_NOT_OK;
-    }
-    if ((desc->ManagementType == NVM_BLOCK_DATASET) && (desc->RomBlockNum > 0u) &&
-        (NvM_Admin[BlockId].DataIndex < desc->NvBlockNum)) {
-        return E_NOT_OK;                    /* the data index must select a ROM block */
-    }
-    return NvM_QueueRequest(ServiceId, BlockId, NVM_JOB_RESTORE, DestPtr, NULL_PTR, FALSE, TRUE);
+
+    return retVal;
 }
 
 Std_ReturnType NvM_ReadBlock(NvM_BlockIdType BlockId, void* NvM_DstPtr)
@@ -1223,49 +1264,59 @@ Std_ReturnType NvM_RestorePRAMBlockDefaults(NvM_BlockIdType BlockId)
 
 Std_ReturnType NvM_EraseNvBlock(NvM_BlockIdType BlockId)
 {
+    Std_ReturnType retVal;
     if (NvM_CheckBlockRequest(NVM_SID_ERASE_NV_BLOCK, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (NvM_Desc(BlockId)->JobPriority != 0u) {
+        retVal = E_NOT_OK;
+    } else if (NvM_Desc(BlockId)->JobPriority != 0u) {
         NVM_DET_REPORT(NVM_SID_ERASE_NV_BLOCK, NVM_E_BLOCK_CONFIG);
-        return E_NOT_OK;                    /* only immediate blocks can be erased */
+        retVal = E_NOT_OK;                    /* only immediate blocks can be erased */
+    } else if (NvM_CheckWritable(NVM_SID_ERASE_NV_BLOCK, BlockId) == FALSE) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = NvM_QueueRequest(NVM_SID_ERASE_NV_BLOCK, BlockId, NVM_JOB_ERASE, NULL_PTR, NULL_PTR, FALSE, FALSE);
     }
-    if (NvM_CheckWritable(NVM_SID_ERASE_NV_BLOCK, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    return NvM_QueueRequest(NVM_SID_ERASE_NV_BLOCK, BlockId, NVM_JOB_ERASE, NULL_PTR, NULL_PTR, FALSE, FALSE);
+
+    return retVal;
 }
 
 Std_ReturnType NvM_InvalidateNvBlock(NvM_BlockIdType BlockId)
 {
+    Std_ReturnType retVal;
     if (NvM_CheckBlockRequest(NVM_SID_INVALIDATE_NV_BLOCK, BlockId) == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (NvM_CheckWritable(NVM_SID_INVALIDATE_NV_BLOCK, BlockId) == FALSE) {
+        retVal = E_NOT_OK;
+    } else {
+        retVal = NvM_QueueRequest(NVM_SID_INVALIDATE_NV_BLOCK, BlockId, NVM_JOB_INVALIDATE, NULL_PTR, NULL_PTR, FALSE, FALSE);
     }
-    if (NvM_CheckWritable(NVM_SID_INVALIDATE_NV_BLOCK, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    return NvM_QueueRequest(NVM_SID_INVALIDATE_NV_BLOCK, BlockId, NVM_JOB_INVALIDATE, NULL_PTR, NULL_PTR, FALSE, FALSE);
+
+    return retVal;
 }
 
 Std_ReturnType NvM_CancelJobs(NvM_BlockIdType BlockId)
 {
+    Std_ReturnType retVal;
     boolean removed;
 
     if (NvM_CheckBlockRequest(NVM_SID_CANCEL_JOBS, BlockId) == FALSE) {
-        return E_NOT_OK;
-    }
-    SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
-    removed = NvM_QueueRemove(&NvM_ImmediateQueue, BlockId);
-    if (removed == FALSE) {
-        removed = NvM_QueueRemove(&NvM_StandardQueue, BlockId);
-    }
-    SchM_Exit_NvM_NVM_EXCLUSIVE_AREA_0();
+        retVal = E_NOT_OK;
+    } else {
+        SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
+        removed = NvM_QueueRemove(&NvM_ImmediateQueue, BlockId);
+        if (removed == FALSE) {
+            removed = NvM_QueueRemove(&NvM_StandardQueue, BlockId);
+        }
+        SchM_Exit_NvM_NVM_EXCLUSIVE_AREA_0();
 
-    if (removed == FALSE) {
-        return E_NOT_OK;                    /* nothing queued, or already being processed */
+        if (removed == FALSE) {
+            retVal = E_NOT_OK;                    /* nothing queued, or already being processed */
+        } else {
+            NvM_SetResult(BlockId, NVM_REQ_CANCELED);
+            retVal = E_OK;
+        }
     }
-    NvM_SetResult(BlockId, NVM_REQ_CANCELED);
-    return E_OK;
+
+    return retVal;
 }
 
 static void NvM_RequestMulti(uint8 ServiceId, NvM_MultiKindType Kind, NvM_MultiBlockRequestType Request)
@@ -1274,20 +1325,20 @@ static void NvM_RequestMulti(uint8 ServiceId, NvM_MultiKindType Kind, NvM_MultiB
 
     if (NvM_Initialized == FALSE) {
         NVM_DET_REPORT(ServiceId, NVM_E_UNINIT);
-        return;
-    }
-    SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
-    if (NvM_MultiKind == NVM_MULTI_NONE) {
-        NvM_MultiKind       = Kind;
-        NvM_MultiStarted    = FALSE;
-        NvM_MultiCancel     = FALSE;
-        NvM_Admin[0].Result = NVM_REQ_PENDING;
-        accepted            = TRUE;
-    }
-    SchM_Exit_NvM_NVM_EXCLUSIVE_AREA_0();
+    } else {
+        SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
+        if (NvM_MultiKind == NVM_MULTI_NONE) {
+            NvM_MultiKind       = Kind;
+            NvM_MultiStarted    = FALSE;
+            NvM_MultiCancel     = FALSE;
+            NvM_Admin[0].Result = NVM_REQ_PENDING;
+            accepted            = TRUE;
+        }
+        SchM_Exit_NvM_NVM_EXCLUSIVE_AREA_0();
 
-    if ((accepted == TRUE) && (NvM_ConfigPtr->BswMMultiBlockJobStatusInformation == TRUE)) {
-        BswM_NvM_CurrentJobMode(Request, NVM_REQ_PENDING);
+        if ((accepted == TRUE) && (NvM_ConfigPtr->BswMMultiBlockJobStatusInformation == TRUE)) {
+            BswM_NvM_CurrentJobMode(Request, NVM_REQ_PENDING);
+        }
     }
 }
 
@@ -1310,9 +1361,7 @@ void NvM_CancelWriteAll(void)
 {
     if (NvM_Initialized == FALSE) {
         NVM_DET_REPORT(NVM_SID_CANCEL_WRITE_ALL, NVM_E_UNINIT);
-        return;
-    }
-    if (NvM_MultiKind == NVM_MULTI_WRITE_ALL) {
+    } else if (NvM_MultiKind == NVM_MULTI_WRITE_ALL) {
         NvM_MultiCancel = TRUE;             /* takes effect after the block in progress */
     }
 }
@@ -1323,21 +1372,22 @@ void NvM_MainFunction(void)
     boolean progress = TRUE;
 
     if (NvM_Initialized == FALSE) {
-        return;
-    }
-    while (progress == TRUE) {
-        if (NvM_Step != NVM_STEP_IDLE) {
-            progress = NvM_ProcessBlockJob();
-        } else if (NvM_QueuePop(&NvM_ImmediateQueue, &entry) == TRUE) {
-            NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, entry.SrcPtr, FALSE);
-        } else if ((NvM_MultiKind != NVM_MULTI_NONE) && (NvM_MultiStarted == TRUE)) {
-            progress = (NvM_MultiKind == NVM_MULTI_READ_ALL) ? NvM_ReadAllNext() : NvM_WriteAllNext();
-        } else if (NvM_QueuePop(&NvM_StandardQueue, &entry) == TRUE) {
-            NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, entry.SrcPtr, FALSE);
-        } else if (NvM_MultiKind != NVM_MULTI_NONE) {
-            NvM_StartMulti();
-        } else {
-            progress = FALSE;
+        /* nothing to do */
+    } else {
+        while (progress == TRUE) {
+            if (NvM_Step != NVM_STEP_IDLE) {
+                progress = NvM_ProcessBlockJob();
+            } else if (NvM_QueuePop(&NvM_ImmediateQueue, &entry) == TRUE) {
+                NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, entry.SrcPtr, FALSE);
+            } else if ((NvM_MultiKind != NVM_MULTI_NONE) && (NvM_MultiStarted == TRUE)) {
+                progress = (NvM_MultiKind == NVM_MULTI_READ_ALL) ? NvM_ReadAllNext() : NvM_WriteAllNext();
+            } else if (NvM_QueuePop(&NvM_StandardQueue, &entry) == TRUE) {
+                NvM_StartBlockJob(entry.Kind, entry.BlockId, entry.DataPtr, entry.SrcPtr, FALSE);
+            } else if (NvM_MultiKind != NVM_MULTI_NONE) {
+                NvM_StartMulti();
+            } else {
+                progress = FALSE;
+            }
         }
     }
 }
@@ -1346,13 +1396,13 @@ void NvM_GetVersionInfo(Std_VersionInfoType* versioninfo)
 {
     if (versioninfo == NULL_PTR) {
         NVM_DET_REPORT(NVM_SID_GET_VERSION_INFO, NVM_E_PARAM_POINTER);
-        return;
+    } else {
+        versioninfo->vendorID         = NVM_VENDOR_ID;
+        versioninfo->moduleID         = NVM_MODULE_ID;
+        versioninfo->sw_major_version = NVM_SW_MAJOR_VERSION;
+        versioninfo->sw_minor_version = NVM_SW_MINOR_VERSION;
+        versioninfo->sw_patch_version = NVM_SW_PATCH_VERSION;
     }
-    versioninfo->vendorID         = NVM_VENDOR_ID;
-    versioninfo->moduleID         = NVM_MODULE_ID;
-    versioninfo->sw_major_version = NVM_SW_MAJOR_VERSION;
-    versioninfo->sw_minor_version = NVM_SW_MINOR_VERSION;
-    versioninfo->sw_patch_version = NVM_SW_PATCH_VERSION;
 }
 
 void NvM_JobEndNotification(void)
