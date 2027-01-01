@@ -180,7 +180,7 @@ until the signal has recovered.
 
 | Check | Result |
 |-------|--------|
-| Host tests, GCC 13, `-Wall -Wextra -Wpedantic -Wshadow -Werror` | 38 test programs, 448 test cases, about 35,800 checks, all pass |
+| Host tests, GCC 13, `-Wall -Wextra -Wpedantic -Wshadow -Werror` | 38 test programs, 452 test cases, about 35,900 checks, all pass |
 | The same tests with AddressSanitizer and UBSan | all pass |
 | The same tests with Clang 18, release build | all pass |
 | Cross build for Cortex-M4 with `arm-none-eabi-gcc` 13, `-Werror` | builds without warnings |
