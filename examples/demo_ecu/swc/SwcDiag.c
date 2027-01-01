@@ -125,11 +125,22 @@ Std_ReturnType SwcDiag_WriteVin(const uint8* Data, uint16 DataLength, Dcm_OpStat
 Std_ReturnType SwcDiag_GetSeed(const uint8* SecurityAccessDataRecord, Dcm_OpStatusType OpStatus, uint8* Seed,
                                Dcm_NegativeResponseCodeType* ErrorCode)
 {
+    uint32 entropy = 0u;
+
     (void)SecurityAccessDataRecord;
     (void)OpStatus;
     (void)ErrorCode;
-    /* xorshift32: never zero, different for every request.  A production ECU
-     * derives the seed from a random number generator of the crypto stack.   */
+    /* PLACEHOLDER of the example, not a secure algorithm.  The generator is
+     * stirred with the entropy the platform provides, so the seeds do not
+     * repeat from start to start; a production ECU takes the seed from the
+     * random number generator of its crypto stack and uses a cryptographic
+     * key derivation instead of the XOR in SwcDiag_CompareKey.              */
+    (void)Rte_Call_Entropy_Read(&entropy);
+    SwcDiag_SeedGenerator ^= entropy;
+    if (SwcDiag_SeedGenerator == 0u) {
+        SwcDiag_SeedGenerator = 0x1F2E3D4Cu;        /* xorshift32 must not start from zero */
+    }
+    /* xorshift32: never zero (a seed of zero means "already unlocked"). */
     SwcDiag_SeedGenerator ^= SwcDiag_SeedGenerator << 13;
     SwcDiag_SeedGenerator ^= SwcDiag_SeedGenerator >> 17;
     SwcDiag_SeedGenerator ^= SwcDiag_SeedGenerator << 5;

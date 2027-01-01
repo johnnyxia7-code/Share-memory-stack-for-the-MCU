@@ -17,9 +17,10 @@
  *            shared memory region share one byte order in practice - define
  *            SHMCHANNEL_FRAME_BIG_ENDIAN on both sides for a fixed order)
  *
- * The receiver never trusts the indices or lengths found in the shared region:
- * inconsistent values make it drop the pending data and report an error
- * instead of reading out of bounds.
+ * Neither side trusts what it finds in the shared region: the ring size is
+ * taken from the region size at attach time and kept in private memory, and
+ * inconsistent indices or lengths make a side drop the pending data and report
+ * an error instead of accessing memory outside the region.
  */
 #ifndef SHMCHANNEL_H
 #define SHMCHANNEL_H
@@ -57,6 +58,7 @@ typedef struct {
     ShmChannel_RingHeaderType* rx;
     uint8*                     txData;
     uint8*                     rxData;
+    uint32                     capacity;    /**< data bytes per ring, fixed at attach time */
 } ShmChannel_Type;
 
 /** Formats the region: both rings empty.  Done once by the side that owns the memory. */

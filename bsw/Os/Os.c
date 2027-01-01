@@ -15,6 +15,7 @@ typedef struct {
     EventMaskType events;
     EventMaskType waitMask;         /* events that make a waiting task ready          */
     uint32        sequence;         /* order of becoming ready (FIFO within priority) */
+    boolean       eventWhileRunning;/* an event was set during the current run        */
 } Os_TaskRamType;
 
 typedef struct {
@@ -96,8 +97,11 @@ static StatusType Os_SetEventInternal(TaskType task, EventMaskType mask)
         Os_MakeReady(task);
     } else if ((Os_TaskRam[task].state == WAITING) && ((Os_TaskRam[task].events & Os_TaskRam[task].waitMask) != 0u)) {
         Os_MakeReady(task);
+    } else if (Os_TaskRam[task].state == RUNNING) {
+        /* The task may have read its events already: checked again when it returns. */
+        Os_TaskRam[task].eventWhileRunning = TRUE;
     } else {
-        /* ready or running: the task sees the event when it reads its events */
+        /* ready: the task sees the event when it reads its events */
     }
     Os_Port_RestoreInterrupts(lock);
     return E_OK;
@@ -135,7 +139,8 @@ static boolean Os_DispatchAbove(sint16 floor)
     lock = Os_Port_DisableInterrupts();
     task = Os_SelectTask(floor);
     if (task != INVALID_TASK) {
-        Os_TaskRam[task].state = RUNNING;
+        Os_TaskRam[task].state             = RUNNING;
+        Os_TaskRam[task].eventWhileRunning = FALSE;
     }
     Os_Port_RestoreInterrupts(lock);
     if (task == INVALID_TASK) {
@@ -167,6 +172,11 @@ static boolean Os_DispatchAbove(sint16 floor)
     } else {
         if (Os_TaskRam[task].activations > 0u) {
             Os_TaskRam[task].activations--;
+        }
+        if ((Os_TaskRam[task].activations == 0u) && (Os_TaskRam[task].eventWhileRunning == TRUE) &&
+            (Os_TaskRam[task].events != 0u)) {
+            /* An event arrived after the task had read its events: it runs once more for it. */
+            Os_TaskRam[task].activations = 1u;
         }
         if (Os_TaskRam[task].activations > 0u) {
             Os_TaskRam[task].state    = READY;
@@ -207,6 +217,7 @@ void Os_Init(AppModeType Mode)
         Os_TaskRam[i].events      = 0u;
         Os_TaskRam[i].waitMask    = 0u;
         Os_TaskRam[i].sequence    = 0u;
+        Os_TaskRam[i].eventWhileRunning = FALSE;
     }
     for (i = 0u; i < Os_Config.numAlarms; i++) {
         Os_AlarmRam[i].active = FALSE;
@@ -263,6 +274,16 @@ boolean Os_Dispatch(void)
     sint16 floor = (Os_RunningTask == INVALID_TASK) ? (sint16)-1 : (sint16)Os_Config.tasks[Os_RunningTask].priority;
 
     return Os_DispatchAbove(floor);
+}
+
+boolean Os_IsIdle(void)
+{
+    TaskType task;
+    uint32   lock = Os_Port_DisableInterrupts();
+
+    task = Os_SelectTask((sint16)-1);
+    Os_Port_RestoreInterrupts(lock);
+    return (boolean)(task == INVALID_TASK);
 }
 
 void Os_RunUntilIdle(void)
@@ -502,7 +523,11 @@ StatusType GetAlarm(AlarmType AlarmID, TickRefType Tick)
     return result;
 }
 
-static StatusType Os_SetAlarm(AlarmType AlarmID, TickType expiry, TickType cycle)
+/* Starts an alarm at the absolute counter value `value` or, with `relative`,
+ * `value` ticks from now.  The counter is read inside the interrupt lock: a
+ * tick between reading it and storing the expiry would make the alarm miss
+ * its first expiry by a whole counter cycle.                                 */
+static StatusType Os_SetAlarm(AlarmType AlarmID, TickType value, TickType cycle, boolean relative)
 {
     StatusType result = E_OK;
     uint32     lock;
@@ -512,7 +537,8 @@ static StatusType Os_SetAlarm(AlarmType AlarmID, TickType expiry, TickType cycle
         result = E_OS_STATE;
     } else {
         Os_AlarmRam[AlarmID].active = TRUE;
-        Os_AlarmRam[AlarmID].expiry = expiry;
+        Os_AlarmRam[AlarmID].expiry = (relative == TRUE)
+                                          ? ((Os_Counter + value) % (Os_Config.maxAllowedValue + 1u)) : value;
         Os_AlarmRam[AlarmID].cycle  = cycle;
     }
     Os_Port_RestoreInterrupts(lock);
@@ -533,7 +559,7 @@ StatusType SetRelAlarm(AlarmType AlarmID, TickType increment, TickType cycle)
         Os_Error(E_OS_VALUE);
         return E_OS_VALUE;
     }
-    return Os_SetAlarm(AlarmID, (Os_Counter + increment) % (Os_Config.maxAllowedValue + 1u), cycle);
+    return Os_SetAlarm(AlarmID, increment, cycle, TRUE);
 }
 
 StatusType SetAbsAlarm(AlarmType AlarmID, TickType start, TickType cycle)
@@ -547,7 +573,7 @@ StatusType SetAbsAlarm(AlarmType AlarmID, TickType start, TickType cycle)
         Os_Error(E_OS_VALUE);
         return E_OS_VALUE;
     }
-    return Os_SetAlarm(AlarmID, start, cycle);
+    return Os_SetAlarm(AlarmID, start, cycle, FALSE);
 }
 
 StatusType CancelAlarm(AlarmType AlarmID)

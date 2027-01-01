@@ -101,7 +101,10 @@ address. One side formats it (`formatOnInit`), the other only attaches.
 * **Dem** debounces event reports, maintains the UDS status byte over
   operation cycles, stores events with freeze frames and extended data, ages
   them, and gives the Dcm filtered access to the event memory. Its data is
-  kept in two NvM blocks.
+  kept in two NvM blocks. Configure `Dem_NvM_JobFinished` as the job end
+  callback of both blocks: the NvM refuses to mark a block as changed while a
+  job of that block is running, and the callback sets the mark afterwards, so
+  that the last changes before a shutdown are written by `NvM_WriteAll`.
 * **FiM** derives function permissions from Dem event states, so an
   application can stop a function while a relevant fault is present.
 * **Det** records development, runtime and transient errors of all modules.

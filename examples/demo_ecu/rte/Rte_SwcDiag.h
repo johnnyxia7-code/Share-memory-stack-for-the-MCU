@@ -45,6 +45,7 @@ Std_ReturnType Rte_Call_SwcDiag_Calibration_SetTorqueLimit(uint16 limit, uint16*
 Std_ReturnType Rte_Call_SwcDiag_Calibration_GetTorqueLimit(uint16* limit);
 Std_ReturnType Rte_Call_SwcDiag_VinNv_WriteBlock(void);
 Std_ReturnType Rte_Call_SwcDiag_VinNv_GetErrorStatus(NvM_RequestResultType* result);
+Std_ReturnType Rte_Call_SwcDiag_Entropy_Read(uint32* value);
 uint8* Rte_Pim_SwcDiag_Vin(void);                       /* NvM RAM block, 17 bytes */
 
 /* Port API as seen by the component (the RTE core uses the full names). */
@@ -54,6 +55,7 @@ uint8* Rte_Pim_SwcDiag_Vin(void);                       /* NvM RAM block, 17 byt
 #define Rte_Call_Calibration_GetTorqueLimit     Rte_Call_SwcDiag_Calibration_GetTorqueLimit
 #define Rte_Call_VinNv_WriteBlock               Rte_Call_SwcDiag_VinNv_WriteBlock
 #define Rte_Call_VinNv_GetErrorStatus           Rte_Call_SwcDiag_VinNv_GetErrorStatus
+#define Rte_Call_Entropy_Read                   Rte_Call_SwcDiag_Entropy_Read
 #define Rte_Pim_Vin                             Rte_Pim_SwcDiag_Vin
 #endif /* RTE_CORE */
 

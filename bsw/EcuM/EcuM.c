@@ -158,6 +158,11 @@ void EcuM_MainFunction(void)
     if (EcuM_Pending == 0u) {
         return;                                 /* validated by the callout */
     }
+    /* EcuM_SetWakeupEvent() may be called from an interrupt: the timer and the
+     * pending set are evaluated in one piece, so that a source which becomes
+     * pending now is neither expired with the old timer nor dropped.         */
+    expired = 0u;
+    SchM_EnterCritical();
     if (EcuM_ValidationTimer > 0u) {
         EcuM_ValidationTimer--;
     }
@@ -165,6 +170,9 @@ void EcuM_MainFunction(void)
         expired       = EcuM_Pending;
         EcuM_Pending  = 0u;
         EcuM_Expired |= expired;
+    }
+    SchM_ExitCritical();
+    if (expired != 0u) {
         BswM_EcuM_CurrentWakeup(expired, ECUM_WKSTATUS_EXPIRED);
     }
 }

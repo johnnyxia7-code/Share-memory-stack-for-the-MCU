@@ -1388,7 +1388,9 @@ void Dem_Shutdown(void)
         DEM_DET(DEM_SID_SHUTDOWN, DEM_E_UNINIT);
         return;
     }
-    /* Everything is written by NvM_WriteAll() during shutdown. */
+    /* Everything is written by NvM_WriteAll() during shutdown.  A block with a
+     * pending job cannot be marked now: its flag stays set and the mark follows
+     * from Dem_NvM_JobFinished() or Dem_MainFunction().                       */
     Dem_NvStatusDirty = TRUE;
     Dem_NvMemoryDirty = TRUE;
     Dem_NvFlushDirty();
@@ -1397,8 +1399,25 @@ void Dem_Shutdown(void)
     Dem_State = DEM_STATE_SHUTDOWN;
 }
 
+#if (DEM_NVM_SUPPORT == STD_ON)
+Std_ReturnType Dem_NvM_JobFinished(NvM_BlockRequestType BlockRequest, NvM_RequestResultType JobResult)
+{
+    (void)BlockRequest;
+    (void)JobResult;
+    if ((Dem_State == DEM_STATE_INIT) || (Dem_State == DEM_STATE_SHUTDOWN)) {
+        Dem_NvFlushDirty();         /* the block is idle now: set a mark that had to wait */
+    }
+    return E_OK;
+}
+#endif
+
 void Dem_MainFunction(void)
 {
+    if (Dem_State == DEM_STATE_SHUTDOWN) {
+        /* A block that was busy during Dem_Shutdown() still has to be marked for NvM_WriteAll(). */
+        Dem_NvFlushDirty();
+        return;
+    }
     if (Dem_State != DEM_STATE_INIT) {
         return;
     }

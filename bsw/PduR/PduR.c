@@ -205,10 +205,13 @@ static void PduR_GatewayIf(const PduR_DestPduType* dest, const PduInfoType* info
         ram->busy = TRUE;
         sendNow   = TRUE;
     } else if (PduR_QueuePush(cfg, ram, info) == FALSE) {
-        /* FIFO overrun: drop the backlog, keep the newest instance (SWS_PduR_00255). */
+        /* FIFO overrun (SWS_PduR_00255): drop the backlog and handle the newest
+         * instance as with an empty FIFO, i.e. transmit it.  This is also what
+         * gets the path going again when a confirmation never arrived (bus-off,
+         * stopped controller): it does not stay blocked for good.            */
         PduR_QueueFlush(ram);
-        lost = TRUE;
-        (void)PduR_QueuePush(cfg, ram, info);
+        lost    = TRUE;
+        sendNow = TRUE;
     } else {
         /* queued */
     }
@@ -255,20 +258,23 @@ static void PduR_GatewayConfirmed(const PduR_DestPduType* dest)
             ram->busy = FALSE;
             SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
         } else {
+            Std_ReturnType sent;
+
             PduR_QueueFront(cfg, ram, &next);
             if (dest->dataProvision == PDUR_DIRECT) {
                 PduR_QueuePop(cfg, ram);    /* the lower layer copies during Transmit */
             }
+            /* The exclusive area is kept until the lower layer has taken its
+             * copy: a reception in between could otherwise reuse the entry.  */
+            sent = api->Transmit(dest->destPduId, &next);
+            if ((sent != E_OK) && (dest->dataProvision == PDUR_TRIGGERTRANSMIT)) {
+                PduR_QueuePop(cfg, ram);
+            }
             SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-            if (api->Transmit(dest->destPduId, &next) != E_OK) {
+            if (sent != E_OK) {
                 /* The instance is lost; try the following one. */
                 (void)Det_ReportRuntimeError(PDUR_MODULE_ID, 0u, PDUR_SID_TX_CONFIRMATION,
                                              PDUR_E_PDU_INSTANCES_LOST);
-                if (dest->dataProvision == PDUR_TRIGGERTRANSMIT) {
-                    SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
-                    PduR_QueuePop(cfg, ram);
-                    SchM_Exit_PduR_PDUR_EXCLUSIVE_AREA_0();
-                }
                 more = TRUE;
             }
         }

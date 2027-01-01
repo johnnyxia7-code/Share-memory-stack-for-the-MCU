@@ -166,5 +166,8 @@ boolean Os_Dispatch(void);
 void Os_RunUntilIdle(void);
 /** TRUE after ShutdownOS was called. */
 boolean Os_IsShutdown(void);
+/** TRUE if no task is ready.  For the idle loop of a port: call it with interrupts
+ *  disabled before going to sleep, so that a task activated by an interrupt is not missed. */
+boolean Os_IsIdle(void);
 
 #endif /* OS_H */

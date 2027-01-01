@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(AutosarCpStack VERSION 1.0.0 LANGUAGES C)
 
 option(AUTOSAR_BUILD_TESTS    "Build unit and integration tests (host only)" ON)
-option(AUTOSAR_BUILD_EXAMPLES "Build the demo ECU (host only)"               ON)
+option(AUTOSAR_BUILD_EXAMPLES "Build the demo ECU and its integration tests"  ON)
 option(AUTOSAR_WERROR         "Treat compiler warnings as errors"            ON)
 option(AUTOSAR_SANITIZE       "Instrument host builds with ASan + UBSan"     OFF)
 set(AUTOSAR_UNIT_TEST_DIRS "" CACHE STRING
@@ -42,7 +42,9 @@ else()
   if(AUTOSAR_BUILD_EXAMPLES AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/examples/demo_ecu/CMakeLists.txt)
     add_subdirectory(examples/demo_ecu)
   endif()
-  if(AUTOSAR_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/CMakeLists.txt)
+  # The integration tests run the demo ECU: they need its library.
+  if(AUTOSAR_BUILD_TESTS AND TARGET demo_ecu_bsw
+     AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/CMakeLists.txt)
     add_subdirectory(tests/integration)
   endif()
 endif()

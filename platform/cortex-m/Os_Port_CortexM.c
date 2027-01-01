@@ -35,7 +35,16 @@ void Os_Port_StartScheduler(void)
 #if !defined(OS_PORT_CORTEXM_BENCH)
     while (Os_IsShutdown() == FALSE) {
         if (Os_Dispatch() == FALSE) {
-            __asm volatile ("wfi");         /* sleep until the next interrupt */
+            /* Sleep until the next interrupt.  The last check and WFI are not
+             * separated by an interrupt: WFI also wakes up on an interrupt that
+             * becomes pending while PRIMASK is set, and its handler runs as soon
+             * as the interrupts are enabled again.                            */
+            uint32 state = Os_Port_DisableInterrupts();
+
+            if (Os_IsIdle() == TRUE) {
+                __asm volatile ("wfi");
+            }
+            Os_Port_RestoreInterrupts(state);
         }
     }
 #endif

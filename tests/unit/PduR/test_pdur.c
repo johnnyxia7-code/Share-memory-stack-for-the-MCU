@@ -60,7 +60,7 @@ static Std_ReturnType CanIf_TransmitMock(PduIdType id, const PduInfoType* info)
 
 static Std_ReturnType CddShm_TransmitMock(PduIdType id, const PduInfoType* info)
 {
-    record("CddShm_Transmit", id, info, 0u);
+    record("CddShm_Transmit", id, info, (uint8)utest_schm_depth());     /* result: nesting of exclusive areas */
     if ((shm_tx_result == E_OK) && shm_confirm_in_transmit) {
         PduR_CddShmTxConfirmation((PduIdType)((id == 20u) ? 0u : 2u), E_OK);
     }
@@ -353,19 +353,53 @@ static void test_gateway_fifo(void)
     UT_CHECK_EQ(count_calls("CddShm_Transmit"), 3);
     UT_CHECK_EQ(count_calls("Com_TxConfirmation"), 0);
 
-    /* overrun: p1 in flight, p2+p3 fill the queue, p4 flushes it and is kept */
+    /* overrun: p1 in flight, p2+p3 fill the queue, p4 flushes it and is transmitted */
     ncalls = 0;
     PduR_CanIfRxIndication(1u, &p1);
     PduR_CanIfRxIndication(1u, &p2);
     PduR_CanIfRxIndication(1u, &p3);
     UT_CHECK_EQ(Det_GetCount(DET_KIND_RUNTIME), 0);
+    UT_CHECK_EQ(count_calls("CddShm_Transmit"), 1);
     PduR_CanIfRxIndication(1u, &p4);
     UT_CHECK_EQ(Det_GetCount(DET_KIND_RUNTIME), 1);
-    PduR_CddShmTxConfirmation(1u, E_OK);
     UT_REQUIRE_EQ(count_calls("CddShm_Transmit"), 2);
     UT_CHECK_EQ(find_call("CddShm_Transmit", 1)->data[0], 0x31);
-    PduR_CddShmTxConfirmation(1u, E_OK);
+    PduR_CddShmTxConfirmation(1u, E_OK);             /* nothing queued behind p4 */
     UT_CHECK_EQ(count_calls("CddShm_Transmit"), 2);
+}
+
+/* A confirmation that never arrives (bus-off, stopped controller) does not
+ * block the destination for good: the path restarts with the FIFO overrun.   */
+static void test_gateway_fifo_recovers_from_a_lost_confirmation(void)
+{
+    uint8 b1[8], b2[8], b3[8], b4[8], b5[8];
+    PduInfoType p1 = make_pdu(b1, 0x01u, 2u);
+    PduInfoType p2 = make_pdu(b2, 0x11u, 2u);
+    PduInfoType p3 = make_pdu(b3, 0x21u, 2u);
+    PduInfoType p4 = make_pdu(b4, 0x31u, 2u);
+    PduInfoType p5 = make_pdu(b5, 0x41u, 2u);
+
+    setup();
+    PduR_CanIfRxIndication(1u, &p1);                 /* transmitted, its confirmation is lost */
+    PduR_CanIfRxIndication(1u, &p2);
+    PduR_CanIfRxIndication(1u, &p3);
+    UT_CHECK_EQ(count_calls("CddShm_Transmit"), 1);
+    PduR_CanIfRxIndication(1u, &p4);                 /* overrun: transmitted directly */
+    UT_REQUIRE_EQ(count_calls("CddShm_Transmit"), 2);
+    UT_CHECK_EQ(find_call("CddShm_Transmit", 1)->data[0], 0x31);
+
+    PduR_CanIfRxIndication(1u, &p5);                 /* normal operation again: queued ... */
+    UT_CHECK_EQ(count_calls("CddShm_Transmit"), 2);
+    PduR_CddShmTxConfirmation(1u, E_OK);             /* ... and sent with the confirmation of p4 */
+    UT_REQUIRE_EQ(count_calls("CddShm_Transmit"), 3);
+    UT_CHECK_EQ(find_call("CddShm_Transmit", 2)->data[0], 0x41);
+    /* The lower layer takes its copy of a queued instance inside the exclusive
+     * area, so that no reception can reuse the entry in between.             */
+    UT_CHECK_EQ(find_call("CddShm_Transmit", 0)->result, 0);
+    UT_CHECK(find_call("CddShm_Transmit", 2)->result > 0u);
+    PduR_CddShmTxConfirmation(1u, E_OK);
+    UT_CHECK_EQ(count_calls("CddShm_Transmit"), 3);
+    UT_CHECK_EQ(utest_schm_depth(), 0);
 }
 
 static void test_gateway_trigger_transmit_last_is_best(void)
@@ -478,6 +512,7 @@ int main(void)
     UT_RUN(test_multicast_confirms_once);
     UT_RUN(test_reception_and_trigger_transmit);
     UT_RUN(test_gateway_fifo);
+    UT_RUN(test_gateway_fifo_recovers_from_a_lost_confirmation);
     UT_RUN(test_gateway_trigger_transmit_last_is_best);
     UT_RUN(test_transport_protocol_paths);
     UT_RUN(test_routing_path_groups);

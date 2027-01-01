@@ -26,6 +26,8 @@ typedef char NvM_Cfg_CheckDemStatusFits[(sizeof(Dem_NvStatusDataType) <= NVM_MAX
 typedef char NvM_Cfg_CheckDemMemoryFits[(sizeof(Dem_NvPrimaryMemoryType) <= NVM_MAX_BLOCK_LENGTH) ? 1 : -1];
 
 #define NVM_NO_CALLBACKS    NULL_PTR, NULL_PTR, NULL_PTR, NULL_PTR
+/* Job end callback of the Dem: marks changes that arrived while the block was busy. */
+#define NVM_DEM_CALLBACKS   NULL_PTR, Dem_NvM_JobFinished, NULL_PTR, NULL_PTR
 #define NVM_FEE             MemIfConf_MemIfDevice_Fee
 
 static const NvM_BlockDescriptorType NvM_BlockDescriptors[] = {
@@ -35,11 +37,11 @@ static const NvM_BlockDescriptorType NvM_BlockDescriptors[] = {
       TRUE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE },
     /* 2: Dem status bytes */
     { NVM_BLOCK_NATIVE, NVM_CRC16, (uint16)sizeof(Dem_NvStatusDataType), 2u, NVM_FEE, 0u, 0u, 1u, 1u, 1u,
-      &Dem_NvStatusData, NULL_PTR, NVM_NO_CALLBACKS,
+      &Dem_NvStatusData, NULL_PTR, NVM_DEM_CALLBACKS,
       TRUE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE },
     /* 3: Dem event memory */
     { NVM_BLOCK_NATIVE, NVM_CRC16, (uint16)sizeof(Dem_NvPrimaryMemoryType), 3u, NVM_FEE, 0u, 0u, 1u, 1u, 1u,
-      &Dem_NvPrimaryMemory, NULL_PTR, NVM_NO_CALLBACKS,
+      &Dem_NvPrimaryMemory, NULL_PTR, NVM_DEM_CALLBACKS,
       TRUE, TRUE, FALSE, FALSE, FALSE, TRUE, FALSE },
     /* 4: VIN */
     { NVM_BLOCK_NATIVE, NVM_CRC16, NVM_BLOCK_LENGTH_Vin, 4u, NVM_FEE, 0u, 0u, 1u, 1u, 1u,

@@ -12,6 +12,7 @@ static int  n_callback, n_error, n_startup, n_shutdown;
 static StatusType last_error;
 static EventMaskType seen_events;
 static boolean event_task_waits;
+static boolean event_during_run;        /* an "interrupt" sets an event while the task runs */
 static int  chain_runs;
 
 static void log_char(char c) { if (ntrace < 63) { trace[ntrace++] = c; trace[ntrace] = '\0'; } }
@@ -26,6 +27,10 @@ TASK(Event)
     (void)ClearEvent(ev);
     seen_events |= ev;
     log_char('E');
+    if (event_during_run) {
+        event_during_run = FALSE;
+        (void)SetEvent(TASK_EVENT, EVENT_B);    /* arrives after the task has read its events */
+    }
     if (event_task_waits) { (void)WaitEvent(EVENT_B); } else { (void)TerminateTask(); }
 }
 TASK(Chain)
@@ -77,6 +82,7 @@ static void setup(void)
     n_callback = n_error = n_startup = n_shutdown = 0;
     seen_events = 0u;
     event_task_waits = FALSE;
+    event_during_run = FALSE;
     chain_runs = 0;
     OsSim_Reset();
     StartOS(OSDEFAULTAPPMODE);
@@ -190,6 +196,31 @@ static void test_events(void)
     UT_CHECK_EQ(state, SUSPENDED);
 }
 
+/* An event that is set while the task is running (by an interrupt) must not
+ * wait for the next event: the task runs once more.                          */
+static void test_event_set_while_the_task_runs(void)
+{
+    TaskStateType state = RUNNING;
+
+    setup();
+    UT_CHECK(Os_IsIdle() == TRUE);
+    event_during_run = TRUE;
+    UT_CHECK_EQ(SetEvent(TASK_EVENT, EVENT_A), E_OK);
+    UT_CHECK(Os_IsIdle() == FALSE);
+    Os_RunUntilIdle();
+    UT_CHECK(strcmp(trace, "EE") == 0);
+    UT_CHECK_EQ(seen_events, EVENT_A | EVENT_B);
+    (void)GetTaskState(TASK_EVENT, &state);
+    UT_CHECK_EQ(state, SUSPENDED);
+    UT_CHECK(Os_IsIdle() == TRUE);
+
+    /* An event the task has consumed itself does not cause another run. */
+    UT_CHECK_EQ(SetEvent(TASK_EVENT, EVENT_A), E_OK);
+    Os_RunUntilIdle();
+    UT_CHECK(strcmp(trace, "EEE") == 0);
+    UT_CHECK_EQ(n_error, 0);
+}
+
 static void test_chain_and_schedule(void)
 {
     setup();
@@ -248,6 +279,7 @@ int main(void)
     UT_RUN(test_priority_order_and_queued_activation);
     UT_RUN(test_alarms_and_counter);
     UT_RUN(test_events);
+    UT_RUN(test_event_set_while_the_task_runs);
     UT_RUN(test_chain_and_schedule);
     UT_RUN(test_interrupt_locks_and_schm);
     UT_RUN(test_shutdown);

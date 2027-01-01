@@ -545,6 +545,12 @@ Std_ReturnType Rte_Call_SwcDiag_VinNv_GetErrorStatus(NvM_RequestResultType* resu
     return NvM_GetErrorStatus(NvMConf_NvMBlockDescriptor_Vin, result);
 }
 
+Std_ReturnType Rte_Call_SwcDiag_Entropy_Read(uint32* value)
+{
+    *value = IoHwAb_GetEntropy();
+    return RTE_E_OK;
+}
+
 uint8* Rte_Pim_SwcDiag_Vin(void)
 {
     return NvM_RamBlock_Vin;

@@ -149,6 +149,44 @@ static void test_corrupted_indices_are_contained(void)
     UT_CHECK_EQ(ShmChannel_TxFree(&A), 0);
 }
 
+/* The ring size written in the shared region is not trusted after the attach. */
+static void test_forged_capacity_is_ignored(void)
+{
+    const uint8 m[4] = { 1u, 2u, 3u, 4u };
+    uint8  buf[32];
+    uint16 id = 0u, len = 0u;
+    uint32 capacity;
+
+    setup();
+    capacity = A.tx->capacity;
+    UT_CHECK_EQ(A.capacity, capacity);
+    UT_CHECK_EQ(B.capacity, capacity);
+
+    /* receive side: a head that is only valid for the forged size */
+    A.tx->capacity = 0x00100000u;
+    A.tx->head     = 0x00080000u;
+    UT_CHECK_EQ(ShmChannel_Receive(&B, &id, buf, 32u, &len), SHMCHANNEL_E_CORRUPT);
+    UT_CHECK_EQ(ShmChannel_Receive(&B, &id, buf, 32u, &len), SHMCHANNEL_E_CORRUPT);    /* as long as the head is invalid */
+    A.tx->head = 0u;                                /* the peer is sane again: the channel works */
+    UT_CHECK_EQ(ShmChannel_Send(&A, 7u, m, 4u), SHMCHANNEL_OK);
+    UT_CHECK_EQ(ShmChannel_Receive(&B, &id, buf, 32u, &len), SHMCHANNEL_OK);
+    UT_CHECK_EQ(id, 7);
+
+    /* transmit side: the forged size must not enlarge the ring */
+    setup();
+    B.rx->capacity = 0x00100000u;
+    B.rx->tail     = 0x00080000u;
+    UT_CHECK_EQ(ShmChannel_Send(&A, 1u, m, 4u), SHMCHANNEL_E_CORRUPT);
+    UT_CHECK_EQ(ShmChannel_TxFree(&A), 0);
+    B.rx->tail     = 0u;
+    B.rx->capacity = 0u;                            /* a size of zero does not stop the channel either */
+    UT_CHECK_EQ(ShmChannel_TxFree(&A), capacity - 8u);
+    UT_CHECK_EQ(ShmChannel_Send(&A, 2u, m, 4u), SHMCHANNEL_OK);
+    UT_CHECK_EQ(ShmChannel_Receive(&B, &id, buf, 32u, &len), SHMCHANNEL_OK);
+    UT_CHECK_EQ(id, 2);
+    UT_CHECK_MEM(buf, m, 4u);
+}
+
 int main(void)
 {
     UT_RUN(test_format_and_attach);
@@ -156,5 +194,6 @@ int main(void)
     UT_RUN(test_full_too_long_and_small_buffer);
     UT_RUN(test_wrap_around);
     UT_RUN(test_corrupted_indices_are_contained);
+    UT_RUN(test_forged_capacity_is_ignored);
     return UT_RESULT();
 }

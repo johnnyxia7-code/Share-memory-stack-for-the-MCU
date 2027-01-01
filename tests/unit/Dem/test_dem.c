@@ -1144,6 +1144,40 @@ static void test_nvm_requests_wait_for_pending_jobs(void)
     UT_CHECK_EQ(nvm_write_calls[1], 1);
 }
 
+/* Dem_Shutdown() during a pending NvM job: the mark for NvM_WriteAll() is set
+ * when the job has finished, by the job end callback or the main function.    */
+static void test_shutdown_during_pending_nvm_job(void)
+{
+    cold_start();
+    UT_CHECK_EQ(Dem_SetEventStatus(EV_C1, FAILED), E_OK);
+    Dem_MainFunction();
+    reset_counters();
+
+    nvm_status_result = NVM_REQ_PENDING;
+    nvm_memory_result = NVM_REQ_PENDING;
+    Dem_Shutdown();
+    UT_CHECK_EQ(nvm_set_status_calls[0], 0);
+    UT_CHECK_EQ(nvm_set_status_calls[1], 0);
+
+    nvm_status_result = NVM_REQ_OK;                 /* job of the status block finished */
+    UT_CHECK_EQ(Dem_NvM_JobFinished(NVM_WRITE_BLOCK, NVM_REQ_OK), E_OK);
+    UT_CHECK_EQ(nvm_set_status_calls[0], 1);
+    UT_CHECK_EQ(nvm_set_status_calls[1], 0);
+
+    nvm_memory_result = NVM_REQ_OK;                 /* no callback configured: main function */
+    Dem_MainFunction();
+    UT_CHECK_EQ(nvm_set_status_calls[1], 1);
+    Dem_MainFunction();
+    (void)Dem_NvM_JobFinished(NVM_WRITE_BLOCK, NVM_REQ_OK);
+    UT_CHECK_EQ(nvm_set_status_calls[0], 1);        /* marked once */
+    UT_CHECK_EQ(nvm_set_status_calls[1], 1);
+    UT_CHECK_EQ(nvm_write_calls[0], 0);             /* no single block writes after shutdown */
+    UT_CHECK_EQ(nvm_write_calls[1], 0);
+
+    Dem_PreInit();
+    Dem_Init(&Dem_Config);
+}
+
 static void test_nvm_interaction(void)
 {
     cold_start();
@@ -1371,6 +1405,7 @@ int main(void)
     UT_RUN(test_user_wir_and_availability);
     UT_RUN(test_nvm_interaction);
     UT_RUN(test_nvm_requests_wait_for_pending_jobs);
+    UT_RUN(test_shutdown_during_pending_nvm_job);
     UT_RUN(test_images_restored_independently);
     UT_RUN(test_test_failed_not_stored);
     UT_RUN(test_preinit_queue);

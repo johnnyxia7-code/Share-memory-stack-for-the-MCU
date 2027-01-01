@@ -206,6 +206,11 @@ acceptance tests.
   example: SomeIpXf has no unions or TLV-encoded members, Com has no dynamic
   length signals, the EcuM has no sleep targets, the Dcm implements the eleven
   services listed above and processes one request at a time.
+* The security access of the demo (`examples/demo_ecu/swc/SwcDiag.c`) is a
+  placeholder: the key is the seed XOR a constant, and the seed comes from a
+  simple generator stirred with sensor readings and timing. A real ECU needs a
+  true random number source behind `IoHwAb_GetEntropy` and a cryptographic key
+  algorithm.
 * The hardware ports in this repository are simulations. A real MCU needs its
   own `Can_Hw`, `Fls_Hw` and `Mcu_Hw` implementations, see
   [docs/porting.md](docs/porting.md).

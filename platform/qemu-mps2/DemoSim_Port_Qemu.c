@@ -7,6 +7,7 @@
  * kernel port; the harness sleeps with WFI until the next tick arrived.
  */
 #include "DemoSim_Port.h"
+#include "Os_Port.h"
 #include "Os_Port_CortexM.h"
 
 #define BOARD_CPU_HZ            25000000u
@@ -39,10 +40,18 @@ void DemoSim_Port_WaitTick(void)
         SYST_CVR = 0u;
         SYST_CSR = SYST_CSR_CLKSOURCE | SYST_CSR_TICKINT | SYST_CSR_ENABLE;
     }
-    now = Os_Port_CortexM_GetTickCount();
-    while (now == Qemu_LastTick) {
-        __asm volatile ("wfi");
+    for (;;) {
+        /* Check and sleep without an interrupt in between (see Os_Port_StartScheduler). */
+        uint32 state = Os_Port_DisableInterrupts();
+
         now = Os_Port_CortexM_GetTickCount();
+        if (now == Qemu_LastTick) {
+            __asm volatile ("wfi");
+        }
+        Os_Port_RestoreInterrupts(state);       /* a pending tick interrupt is handled here */
+        if (now != Qemu_LastTick) {
+            break;
+        }
     }
     Qemu_Overruns += (now - Qemu_LastTick) - 1u;    /* more than one tick: the last millisecond took too long */
     Qemu_LastTick = now;

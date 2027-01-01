@@ -125,6 +125,8 @@ ShmChannel_ResultType ShmChannel_Attach(ShmChannel_Type* channel, void* region, 
     channel->rx     = (side == 0u) ? ring1 : ring0;
     channel->txData = (uint8*)channel->tx + sizeof(ShmChannel_RingHeaderType);
     channel->rxData = (uint8*)channel->rx + sizeof(ShmChannel_RingHeaderType);
+    /* Kept in private memory: the copy in the ring header can be overwritten by the peer. */
+    channel->capacity = capacity;
     return SHMCHANNEL_OK;
 }
 
@@ -146,10 +148,10 @@ uint32 ShmChannel_TxFree(const ShmChannel_Type* channel)
     if ((channel == NULL_PTR) || (channel->tx == NULL_PTR)) {
         return 0u;
     }
-    capacity = channel->tx->capacity;
+    capacity = channel->capacity;
     head     = channel->tx->head;                       /* own index */
     tail     = SHM_LOAD(&channel->tx->tail);
-    if ((tail >= capacity) || ((tail & 3u) != 0u)) {
+    if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
         return 0u;                                      /* peer wrote nonsense: refuse to send */
     }
     space = ShmChannel_Free(capacity, head, tail);
@@ -167,13 +169,13 @@ ShmChannel_ResultType ShmChannel_Send(ShmChannel_Type* channel, uint16 id, const
     if ((channel == NULL_PTR) || (channel->tx == NULL_PTR) || ((data == NULL_PTR) && (length > 0u))) {
         return SHMCHANNEL_E_PARAM;
     }
-    capacity = channel->tx->capacity;
+    capacity = channel->capacity;
     if (frameSize > (capacity - 4u)) {
         return SHMCHANNEL_E_TOO_LONG;
     }
     head = channel->tx->head;                           /* only this side writes it */
     tail = SHM_LOAD(&channel->tx->tail);
-    if ((head >= capacity) || (tail >= capacity) || ((tail & 3u) != 0u)) {
+    if ((head >= capacity) || (tail >= capacity) || ((head & 3u) != 0u) || ((tail & 3u) != 0u)) {
         return SHMCHANNEL_E_CORRUPT;
     }
     if (ShmChannel_Free(capacity, head, tail) < frameSize) {
@@ -212,7 +214,7 @@ ShmChannel_ResultType ShmChannel_Receive(ShmChannel_Type* channel, uint16* id, u
         ((buffer == NULL_PTR) && (bufferSize > 0u))) {
         return SHMCHANNEL_E_PARAM;
     }
-    capacity = channel->rx->capacity;
+    capacity = channel->capacity;
     tail     = channel->rx->tail;                       /* only this side writes it */
     head     = SHM_LOAD(&channel->rx->head);
     if (head == tail) {

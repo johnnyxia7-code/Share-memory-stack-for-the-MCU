@@ -22,6 +22,9 @@
 
 #include "Dem_Types.h"
 #include "Dem_Cfg.h"
+#if (DEM_NVM_SUPPORT == STD_ON)
+#include "NvM.h"
+#endif
 
 #if (DEM_MAX_FF_RECORDS_PER_ENTRY < 1u) || (DEM_MAX_FF_RECORDS_PER_ENTRY > 8u)
 #error "DEM_MAX_FF_RECORDS_PER_ENTRY must be in the range 1..8"
@@ -77,5 +80,17 @@ typedef struct {
 
 extern Dem_NvStatusDataType    Dem_NvStatusData;
 extern Dem_NvPrimaryMemoryType Dem_NvPrimaryMemory;
+
+#if (DEM_NVM_SUPPORT == STD_ON)
+/**
+ * NvMSingleBlockCallback for the two Dem blocks.  The NvM refuses to mark a
+ * block as changed while a job of that block is pending; with this callback
+ * the Dem sets the mark as soon as the job has finished, which is what makes
+ * the last changes part of NvM_WriteAll() when Dem_Shutdown() was called
+ * during such a job.  Without the callback the mark is set from
+ * Dem_MainFunction(), which has to be called until NvM_WriteAll() starts.
+ */
+Std_ReturnType Dem_NvM_JobFinished(NvM_BlockRequestType BlockRequest, NvM_RequestResultType JobResult);
+#endif
 
 #endif /* DEM_NVDATA_H */
