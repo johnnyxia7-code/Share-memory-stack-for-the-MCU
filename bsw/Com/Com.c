@@ -348,35 +348,45 @@ static const Com_TxModeType* Com_CurrentTxMode(const Com_IpduType* ipdu, const C
  * (or when no signal of the I-PDU has a filter).                              */
 static boolean Com_EvalTms(const Com_IpduType* ipdu)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     boolean anyFilter = FALSE;
     uint16  i;
     uint16  k;
 
-    for (i = 0u; i < ipdu->numSignals; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < ipdu->numSignals); i++) {
         Com_SignalIdType id = ipdu->signals[i];
 
         if (Com_ConfigPtr->signals[id].filter != NULL_PTR) {
             anyFilter = TRUE;
             if (Com_SignalRam[id].tmc == TRUE) {
-                return TRUE;
+                retVal = TRUE;
+                retDone = TRUE;
             }
         }
     }
-    for (i = 0u; i < ipdu->numSignalGroups; i++) {
-        const Com_SignalGroupType* grp = &Com_ConfigPtr->signalGroups[ipdu->signalGroups[i]];
+    if (retDone == FALSE) {
+        for (i = 0u; (retDone == FALSE) && (i < ipdu->numSignalGroups); i++) {
+            const Com_SignalGroupType* grp = &Com_ConfigPtr->signalGroups[ipdu->signalGroups[i]];
 
-        for (k = 0u; k < grp->numGroupSignals; k++) {
-            Com_SignalIdType id = grp->groupSignals[k];
+            for (k = 0u; (retDone == FALSE) && (k < grp->numGroupSignals); k++) {
+                Com_SignalIdType id = grp->groupSignals[k];
 
-            if (Com_ConfigPtr->signals[id].filter != NULL_PTR) {
-                anyFilter = TRUE;
-                if (Com_SignalRam[id].tmc == TRUE) {
-                    return TRUE;
+                if (Com_ConfigPtr->signals[id].filter != NULL_PTR) {
+                    anyFilter = TRUE;
+                    if (Com_SignalRam[id].tmc == TRUE) {
+                        retVal = TRUE;
+                        retDone = TRUE;
+                    }
                 }
             }
         }
+        if (retDone == FALSE) {
+            retVal = (boolean)(anyFilter == FALSE);
+        }
     }
-    return (boolean)(anyFilter == FALSE);
+
+    return retVal;
 }
 
 /* Applies a new transmission mode selector; the caller holds the exclusive area. */
@@ -545,27 +555,41 @@ static void Com_StartRxDeadlineMonitoring(uint16 ipduIdx)
 
 static boolean Com_IpduInGroup(const Com_IpduType* ipdu, Com_IpduGroupIdType group)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < ipdu->numIpduGroups; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < ipdu->numIpduGroups); i++) {
         if (ipdu->ipduGroups[i] == group) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* TRUE if at least one I-PDU group of the I-PDU has the given state set. */
 static boolean Com_AnyGroupSet(const Com_IpduType* ipdu, const boolean* groupState)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < ipdu->numIpduGroups; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < ipdu->numIpduGroups); i++) {
         if (groupState[ipdu->ipduGroups[i]] == TRUE) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* Hands the I-PDU to the PduR. */
@@ -698,6 +722,8 @@ static const Com_SignalGroupType* Com_GetGroup(Com_SignalGroupIdType id, uint8 a
 /* Structural validation of a configuration before it is accepted. */
 static boolean Com_ConfigIsValid(const Com_ConfigType* config)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint16 i;
     uint16 k;
 
@@ -708,95 +734,128 @@ static boolean Com_ConfigIsValid(const Com_ConfigType* config)
         ((config->numSignals > 0u) && (config->signals == NULL_PTR)) ||
         ((config->numSignalGroups > 0u) && (config->signalGroups == NULL_PTR)) ||
         ((config->numGwMappings > 0u) && (config->gwMappings == NULL_PTR))) {
-        return FALSE;
-    }
-    for (i = 0u; i < config->numSignals; i++) {
-        const Com_SignalType* sig = &config->signals[i];
-        const Com_IpduType*   ipdu;
+        retVal = FALSE;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < config->numSignals); i++) {
+            const Com_SignalType* sig = &config->signals[i];
+            const Com_IpduType*   ipdu;
 
-        if ((sig->ipduId >= config->numIpdus) || (sig->bitSize == 0u)) {
-            return FALSE;
-        }
-        ipdu = &config->ipdus[sig->ipduId];
-        if (sig->type == COM_UINT8_N) {
-            if (((sig->bitSize & 7u) != 0u) || ((sig->bitPosition & 7u) != 0u)) {
-                return FALSE;
+            if ((sig->ipduId >= config->numIpdus) || (sig->bitSize == 0u)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else {
+                ipdu = &config->ipdus[sig->ipduId];
+                if (sig->type == COM_UINT8_N) {
+                    if (((sig->bitSize & 7u) != 0u) || ((sig->bitPosition & 7u) != 0u)) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    }
+                } else if (sig->bitSize > 64u) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                } else {
+                    /* nothing to do */
+                }
+                if (retDone == FALSE) {
+                    if (Com_SignalLastByte(sig) >= ipdu->length) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    } else if ((sig->updateBitPosition != COM_NO_UPDATE_BIT) && ((sig->updateBitPosition >> 3) >= ipdu->length)) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    } else if ((sig->signalGroupId != COM_NO_SIGNAL_GROUP) && (sig->signalGroupId >= config->numSignalGroups)) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    } else if ((sig->filter != NULL_PTR) && (sig->filter->algorithm == COM_FILTER_ONE_EVERY_N) &&
+                        (sig->filter->period == 0u)) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    } else {
+                        /* nothing to do */
+                    }
+                }
             }
-        } else if (sig->bitSize > 64u) {
-            return FALSE;
-        } else {
-            /* scalar signal within range */
         }
-        if (Com_SignalLastByte(sig) >= ipdu->length) {
-            return FALSE;
-        }
-        if ((sig->updateBitPosition != COM_NO_UPDATE_BIT) && ((sig->updateBitPosition >> 3) >= ipdu->length)) {
-            return FALSE;
-        }
-        if ((sig->signalGroupId != COM_NO_SIGNAL_GROUP) && (sig->signalGroupId >= config->numSignalGroups)) {
-            return FALSE;
-        }
-        if ((sig->filter != NULL_PTR) && (sig->filter->algorithm == COM_FILTER_ONE_EVERY_N) &&
-            (sig->filter->period == 0u)) {
-            return FALSE;
-        }
-    }
-    for (i = 0u; i < config->numSignalGroups; i++) {
-        const Com_SignalGroupType* grp = &config->signalGroups[i];
+        if (retDone == FALSE) {
+            for (i = 0u; (retDone == FALSE) && (i < config->numSignalGroups); i++) {
+                const Com_SignalGroupType* grp = &config->signalGroups[i];
 
-        if ((grp->ipduId >= config->numIpdus) || (grp->groupSignals == NULL_PTR)) {
-            return FALSE;
-        }
-        if ((grp->arrayAccess == FALSE) && (grp->shadowBuffer == NULL_PTR)) {
-            return FALSE;
-        }
-        if ((grp->arrayAccess == TRUE) &&
-            (((uint32)grp->arrayStartByte + grp->arrayLength) > config->ipdus[grp->ipduId].length)) {
-            return FALSE;
-        }
-        if ((grp->updateBitPosition != COM_NO_UPDATE_BIT) &&
-            ((grp->updateBitPosition >> 3) >= config->ipdus[grp->ipduId].length)) {
-            return FALSE;
-        }
-        for (k = 0u; k < grp->numGroupSignals; k++) {
-            if ((grp->groupSignals[k] >= config->numSignals) ||
-                (config->signals[grp->groupSignals[k]].signalGroupId != i) ||
-                (config->signals[grp->groupSignals[k]].ipduId != grp->ipduId)) {
-                return FALSE;
+                if ((grp->ipduId >= config->numIpdus) || (grp->groupSignals == NULL_PTR)) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                } else if ((grp->arrayAccess == FALSE) && (grp->shadowBuffer == NULL_PTR)) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                } else if ((grp->arrayAccess == TRUE) &&
+                    (((uint32)grp->arrayStartByte + grp->arrayLength) > config->ipdus[grp->ipduId].length)) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                } else if ((grp->updateBitPosition != COM_NO_UPDATE_BIT) &&
+                    ((grp->updateBitPosition >> 3) >= config->ipdus[grp->ipduId].length)) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                } else {
+                    for (k = 0u; (retDone == FALSE) && (k < grp->numGroupSignals); k++) {
+                        if ((grp->groupSignals[k] >= config->numSignals) ||
+                            (config->signals[grp->groupSignals[k]].signalGroupId != i) ||
+                            (config->signals[grp->groupSignals[k]].ipduId != grp->ipduId)) {
+                            retVal = FALSE;
+                            retDone = TRUE;
+                        }
+                    }
+                }
             }
-        }
-    }
-    for (i = 0u; i < config->numIpdus; i++) {
-        const Com_IpduType* ipdu = &config->ipdus[i];
+            if (retDone == FALSE) {
+                for (i = 0u; (retDone == FALSE) && (i < config->numIpdus); i++) {
+                    const Com_IpduType* ipdu = &config->ipdus[i];
 
-        if ((ipdu->buffer == NULL_PTR) || (ipdu->length == 0u)) {
-            return FALSE;
-        }
-        for (k = 0u; k < ipdu->numSignals; k++) {
-            if ((ipdu->signals[k] >= config->numSignals) || (config->signals[ipdu->signals[k]].ipduId != i) ||
-                (config->signals[ipdu->signals[k]].signalGroupId != COM_NO_SIGNAL_GROUP)) {
-                return FALSE;
-            }
-        }
-        for (k = 0u; k < ipdu->numSignalGroups; k++) {
-            if ((ipdu->signalGroups[k] >= config->numSignalGroups) ||
-                (config->signalGroups[ipdu->signalGroups[k]].ipduId != i)) {
-                return FALSE;
-            }
-        }
-        for (k = 0u; k < ipdu->numIpduGroups; k++) {
-            if (ipdu->ipduGroups[k] >= config->numIpduGroups) {
-                return FALSE;
+                    if ((ipdu->buffer == NULL_PTR) || (ipdu->length == 0u)) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    } else {
+                        for (k = 0u; (retDone == FALSE) && (k < ipdu->numSignals); k++) {
+                            if ((ipdu->signals[k] >= config->numSignals) || (config->signals[ipdu->signals[k]].ipduId != i) ||
+                                (config->signals[ipdu->signals[k]].signalGroupId != COM_NO_SIGNAL_GROUP)) {
+                                retVal = FALSE;
+                                retDone = TRUE;
+                            }
+                        }
+                        if (retDone == FALSE) {
+                            for (k = 0u; (retDone == FALSE) && (k < ipdu->numSignalGroups); k++) {
+                                if ((ipdu->signalGroups[k] >= config->numSignalGroups) ||
+                                    (config->signalGroups[ipdu->signalGroups[k]].ipduId != i)) {
+                                    retVal = FALSE;
+                                    retDone = TRUE;
+                                }
+                            }
+                            if (retDone == FALSE) {
+                                for (k = 0u; (retDone == FALSE) && (k < ipdu->numIpduGroups); k++) {
+                                    if (ipdu->ipduGroups[k] >= config->numIpduGroups) {
+                                        retVal = FALSE;
+                                        retDone = TRUE;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (retDone == FALSE) {
+                    for (i = 0u; (retDone == FALSE) && (i < config->numGwMappings); i++) {
+                        if ((config->gwMappings[i].source >= config->numSignals) ||
+                            (config->gwMappings[i].destination >= config->numSignals)) {
+                            retVal = FALSE;
+                            retDone = TRUE;
+                        }
+                    }
+                    if (retDone == FALSE) {
+                        retVal = TRUE;
+                    }
+                }
             }
         }
     }
-    for (i = 0u; i < config->numGwMappings; i++) {
-        if ((config->gwMappings[i].source >= config->numSignals) ||
-            (config->gwMappings[i].destination >= config->numSignals)) {
-            return FALSE;
-        }
-    }
-    return TRUE;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1367,6 +1426,7 @@ uint8 Com_ReceiveSignalGroupArray(Com_SignalGroupIdType SignalGroupId, uint8* Si
 static boolean Com_RxIsUpdated(uint32 updateBitPosition, const PduInfoType* info)
 {
     boolean retVal;
+
     if ((updateBitPosition == COM_NO_UPDATE_BIT) || ((updateBitPosition >> 3) >= info->SduLength)) {
         retVal = TRUE;
     } else {
@@ -1379,49 +1439,55 @@ static boolean Com_RxIsUpdated(uint32 updateBitPosition, const PduInfoType* info
 /* Takes one plain signal from a received PDU; the caller holds the exclusive area. */
 static void Com_RxProcessSignal(Com_SignalIdType id, const Com_IpduType* ipdu, const PduInfoType* info)
 {
+    boolean retDone = FALSE;
     const Com_SignalType* sig  = &Com_ConfigPtr->signals[id];
     Com_SignalRamType*    sram = &Com_SignalRam[id];
     uint64                raw;
 
     if (Com_SignalLastByte(sig) >= info->SduLength) {
-        return;                                         /* not completely received (SWS_Com_00574) */
-    }
-    if (Com_RxIsUpdated(sig->updateBitPosition, info) == FALSE) {
-        return;
-    }
-    if (sig->timeout > 0u) {
-        sram->dmTimer = sig->timeout;                   /* restart deadline monitoring */
-    }
-    if (sig->type == COM_UINT8_N) {
-        (void)memcpy(&ipdu->buffer[sig->bitPosition >> 3], &info->SduDataPtr[sig->bitPosition >> 3],
-                     (size_t)(sig->bitSize >> 3));
-        sram->flags |= (uint8)(COM_FLAG_RX_UPDATED | COM_FLAG_GW_UPDATED);
-        return;
-    }
-
-    raw = Com_ReadSignalRaw(sig, info->SduDataPtr);
-    if ((sig->invalidValue != NULL_PTR) &&
-        (raw == (Com_LoadValue(sig->type, sig->invalidValue) & Com_MaskOf(sig->bitSize)))) {
-        if (sig->invalidAction == COM_INVALID_ACTION_NOTIFY) {
-            sram->flags |= COM_FLAG_RX_INVALID;         /* SWS_Com_00680: value is not stored */
-            return;
-        }
-        raw = Com_InitRaw(sig);                         /* SWS_Com_00681 */
-    } else if (sig->filter != NULL_PTR) {
-        if (Com_EvalFilter(sig, sram, raw) == FALSE) {
-            return;                                     /* filtered out */
-        }
-        sram->filterOld = raw;
+        /* not completely received (SWS_Com_00574) */
+    } else if (Com_RxIsUpdated(sig->updateBitPosition, info) == FALSE) {
+        /* nothing to do */
     } else {
-        /* no filter */
+        if (sig->timeout > 0u) {
+            sram->dmTimer = sig->timeout;                   /* restart deadline monitoring */
+        }
+        if (sig->type == COM_UINT8_N) {
+            (void)memcpy(&ipdu->buffer[sig->bitPosition >> 3], &info->SduDataPtr[sig->bitPosition >> 3],
+                         (size_t)(sig->bitSize >> 3));
+            sram->flags |= (uint8)(COM_FLAG_RX_UPDATED | COM_FLAG_GW_UPDATED);
+        } else {
+            raw = Com_ReadSignalRaw(sig, info->SduDataPtr);
+            if ((sig->invalidValue != NULL_PTR) &&
+                (raw == (Com_LoadValue(sig->type, sig->invalidValue) & Com_MaskOf(sig->bitSize)))) {
+                if (sig->invalidAction == COM_INVALID_ACTION_NOTIFY) {
+                    sram->flags |= COM_FLAG_RX_INVALID;         /* SWS_Com_00680: value is not stored */
+                    retDone = TRUE;
+                } else {
+                    raw = Com_InitRaw(sig);                         /* SWS_Com_00681 */
+                }
+            } else if (sig->filter != NULL_PTR) {
+                if (Com_EvalFilter(sig, sram, raw) == FALSE) {
+                    /* filtered out */
+                    retDone = TRUE;
+                } else {
+                    sram->filterOld = raw;
+                }
+            } else {
+                /* nothing to do */
+            }
+            if (retDone == FALSE) {
+                Com_WriteSignalRaw(sig, ipdu->buffer, raw);
+                sram->flags |= (uint8)(COM_FLAG_RX_UPDATED | COM_FLAG_GW_UPDATED);
+            }
+        }
     }
-    Com_WriteSignalRaw(sig, ipdu->buffer, raw);
-    sram->flags |= (uint8)(COM_FLAG_RX_UPDATED | COM_FLAG_GW_UPDATED);
 }
 
 /* Takes one signal group from a received PDU; the caller holds the exclusive area. */
 static void Com_RxProcessGroup(Com_SignalGroupIdType id, const Com_IpduType* ipdu, const PduInfoType* info)
 {
+    boolean retDone = FALSE;
     const Com_SignalGroupType* grp  = &Com_ConfigPtr->signalGroups[id];
     Com_GroupRamType*          gram = &Com_GroupRam[id];
     boolean                    invalid = FALSE;
@@ -1431,53 +1497,55 @@ static void Com_RxProcessGroup(Com_SignalGroupIdType id, const Com_IpduType* ipd
     /* A signal group is only taken over as a whole. */
     if (grp->arrayAccess == TRUE) {
         if (((uint32)grp->arrayStartByte + grp->arrayLength) > info->SduLength) {
-            return;
+            retDone = TRUE;
         }
     } else {
-        for (k = 0u; k < grp->numGroupSignals; k++) {
+        for (k = 0u; (retDone == FALSE) && (k < grp->numGroupSignals); k++) {
             if (Com_SignalLastByte(&Com_ConfigPtr->signals[grp->groupSignals[k]]) >= info->SduLength) {
-                return;
+                retDone = TRUE;
             }
         }
     }
-    if (Com_RxIsUpdated(grp->updateBitPosition, info) == FALSE) {
-        return;
-    }
-    if (grp->timeout > 0u) {
-        gram->dmTimer = grp->timeout;
-    }
+    if (retDone == FALSE) {
+        if (Com_RxIsUpdated(grp->updateBitPosition, info) == FALSE) {
+            /* nothing to do */
+        } else {
+            if (grp->timeout > 0u) {
+                gram->dmTimer = grp->timeout;
+            }
 
-    for (k = 0u; k < grp->numGroupSignals; k++) {
-        const Com_SignalType* sig = &Com_ConfigPtr->signals[grp->groupSignals[k]];
+            for (k = 0u; k < grp->numGroupSignals; k++) {
+                const Com_SignalType* sig = &Com_ConfigPtr->signals[grp->groupSignals[k]];
 
-        if ((sig->invalidValue != NULL_PTR) && (sig->type != COM_UINT8_N) &&
-            (Com_ReadSignalRaw(sig, info->SduDataPtr) ==
-             (Com_LoadValue(sig->type, sig->invalidValue) & Com_MaskOf(sig->bitSize)))) {
-            invalid = TRUE;
-            action  = sig->invalidAction;
-            break;
+                if ((sig->invalidValue != NULL_PTR) && (sig->type != COM_UINT8_N) &&
+                    (Com_ReadSignalRaw(sig, info->SduDataPtr) ==
+                     (Com_LoadValue(sig->type, sig->invalidValue) & Com_MaskOf(sig->bitSize)))) {
+                    invalid = TRUE;
+                    action  = sig->invalidAction;
+                    break;
+                }
+            }
+            if ((invalid == TRUE) && (action == COM_INVALID_ACTION_NOTIFY)) {
+                gram->flags |= COM_FLAG_RX_INVALID;             /* SWS_Com_00682: group is not stored */
+            } else {
+                if (invalid == TRUE) {
+                    for (k = 0u; k < grp->numGroupSignals; k++) {   /* SWS_Com_00683: replace the whole group */
+                        Com_WriteInitValue(&Com_ConfigPtr->signals[grp->groupSignals[k]], ipdu->buffer);
+                    }
+                } else if (grp->arrayAccess == TRUE) {
+                    (void)memcpy(&ipdu->buffer[grp->arrayStartByte], &info->SduDataPtr[grp->arrayStartByte],
+                                 (size_t)grp->arrayLength);
+                } else {
+                    for (k = 0u; k < grp->numGroupSignals; k++) {
+                        (void)Com_CopySignal(&Com_ConfigPtr->signals[grp->groupSignals[k]], ipdu->buffer, info->SduDataPtr);
+                    }
+                }
+                gram->flags |= COM_FLAG_RX_UPDATED;
+                for (k = 0u; k < grp->numGroupSignals; k++) {
+                    Com_SignalRam[grp->groupSignals[k]].flags |= COM_FLAG_GW_UPDATED;
+                }
+            }
         }
-    }
-    if ((invalid == TRUE) && (action == COM_INVALID_ACTION_NOTIFY)) {
-        gram->flags |= COM_FLAG_RX_INVALID;             /* SWS_Com_00682: group is not stored */
-        return;
-    }
-
-    if (invalid == TRUE) {
-        for (k = 0u; k < grp->numGroupSignals; k++) {   /* SWS_Com_00683: replace the whole group */
-            Com_WriteInitValue(&Com_ConfigPtr->signals[grp->groupSignals[k]], ipdu->buffer);
-        }
-    } else if (grp->arrayAccess == TRUE) {
-        (void)memcpy(&ipdu->buffer[grp->arrayStartByte], &info->SduDataPtr[grp->arrayStartByte],
-                     (size_t)grp->arrayLength);
-    } else {
-        for (k = 0u; k < grp->numGroupSignals; k++) {
-            (void)Com_CopySignal(&Com_ConfigPtr->signals[grp->groupSignals[k]], ipdu->buffer, info->SduDataPtr);
-        }
-    }
-    gram->flags |= COM_FLAG_RX_UPDATED;
-    for (k = 0u; k < grp->numGroupSignals; k++) {
-        Com_SignalRam[grp->groupSignals[k]].flags |= COM_FLAG_GW_UPDATED;
     }
 }
 
@@ -1622,6 +1690,7 @@ Std_ReturnType Com_TriggerTransmit(PduIdType TxPduId, PduInfoType* PduInfoPtr)
 static boolean Com_RxDeadlineTick(uint16* timer, uint16 timeout)
 {
     boolean retVal;
+
     if (*timer == 0u) {
         retVal = FALSE;
     } else {

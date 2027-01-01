@@ -100,28 +100,42 @@ static ComM_ModeType ComM_MainMode(ComM_StateType State)
 
 static boolean ComM_UserUsesChannel(const ComM_UserConfigType* User, NetworkHandleType Channel)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < User->NumChannels; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < User->NumChannels); i++) {
         if (User->Channels[i] == Channel) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* TRUE if at least one user of the channel requests FULL_COMMUNICATION. */
 static boolean ComM_UserRequestsFull(NetworkHandleType Channel)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 user;
 
-    for (user = 0u; user < ComM_ConfigPtr->NumUsers; user++) {
+    for (user = 0u; (retDone == FALSE) && (user < ComM_ConfigPtr->NumUsers); user++) {
         if ((ComM_Users[user].Request == COMM_FULL_COMMUNICATION) &&
             (ComM_UserUsesChannel(&ComM_ConfigPtr->Users[user], Channel) == TRUE)) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 static boolean ComM_LimitActive(NetworkHandleType Channel)
@@ -468,7 +482,7 @@ static void ComM_StateNetworkRequested(NetworkHandleType Channel)
 static void ComM_StateReadySleep(NetworkHandleType Channel)
 {
     const ComM_ChannelConfigType* cfg = &ComM_ConfigPtr->Channels[Channel];
-    ComM_ChannelRuntimeType*      ch  = &ComM_Channels[Channel];
+    const ComM_ChannelRuntimeType* ch  = &ComM_Channels[Channel];
     boolean canRequest = (boolean)((cfg->NmVariant != COMM_NM_VARIANT_PASSIVE) &&
                                    (cfg->NmVariant != COMM_NM_VARIANT_SLAVE_PASSIVE));
 
@@ -541,7 +555,7 @@ static void ComM_Step(NetworkHandleType Channel, uint8 Event)
 /* Runs the state machine until it is stable (bounded). */
 static void ComM_Settle(NetworkHandleType Channel, uint8 Event)
 {
-    ComM_ChannelRuntimeType* ch = &ComM_Channels[Channel];
+    const ComM_ChannelRuntimeType* ch = &ComM_Channels[Channel];
     uint8 event = Event;
     uint8 i;
 
@@ -595,35 +609,48 @@ static boolean ComM_CheckUser(ComM_UserHandleType User, uint8 ApiId)
 
 static boolean ComM_ConfigIsValid(const ComM_ConfigType* ConfigPtr)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
     uint8 k;
 
     if ((ConfigPtr->NumChannels == 0u) || (ConfigPtr->NumChannels > COMM_MAX_CHANNELS) ||
         (ConfigPtr->Channels == NULL_PTR) || (ConfigPtr->NumUsers > COMM_MAX_USERS) ||
         ((ConfigPtr->NumUsers > 0u) && (ConfigPtr->Users == NULL_PTR))) {
-        return FALSE;
-    }
-    for (i = 0u; i < ConfigPtr->NumChannels; i++) {
-        const ComM_ChannelConfigType* cfg = &ConfigPtr->Channels[i];
+        retVal = FALSE;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumChannels); i++) {
+            const ComM_ChannelConfigType* cfg = &ConfigPtr->Channels[i];
 
-        if ((cfg->BusType != COMM_BUS_TYPE_INTERNAL) &&
-            ((cfg->BusSMRequestComMode == NULL_PTR) || (cfg->BusSMGetCurrentComMode == NULL_PTR))) {
-            return FALSE;
+            if ((cfg->BusType != COMM_BUS_TYPE_INTERNAL) &&
+                ((cfg->BusSMRequestComMode == NULL_PTR) || (cfg->BusSMGetCurrentComMode == NULL_PTR))) {
+                retVal = FALSE;
+                retDone = TRUE;
+            }
         }
-    }
-    for (i = 0u; i < ConfigPtr->NumUsers; i++) {
-        const ComM_UserConfigType* cfg = &ConfigPtr->Users[i];
+        if (retDone == FALSE) {
+            for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumUsers); i++) {
+                const ComM_UserConfigType* cfg = &ConfigPtr->Users[i];
 
-        if ((cfg->NumChannels > 0u) && (cfg->Channels == NULL_PTR)) {
-            return FALSE;
-        }
-        for (k = 0u; k < cfg->NumChannels; k++) {
-            if (cfg->Channels[k] >= ConfigPtr->NumChannels) {
-                return FALSE;
+                if ((cfg->NumChannels > 0u) && (cfg->Channels == NULL_PTR)) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                } else {
+                    for (k = 0u; (retDone == FALSE) && (k < cfg->NumChannels); k++) {
+                        if (cfg->Channels[k] >= ConfigPtr->NumChannels) {
+                            retVal = FALSE;
+                            retDone = TRUE;
+                        }
+                    }
+                }
+            }
+            if (retDone == FALSE) {
+                retVal = TRUE;
             }
         }
     }
-    return TRUE;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -678,24 +705,28 @@ void ComM_Init(const ComM_ConfigType* ConfigPtr)
 
 void ComM_DeInit(void)
 {
+    boolean retDone = FALSE;
     uint8 i;
 
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_DEINIT, COMM_E_UNINIT);
-        return;
-    }
-    /* De-initialisation is only performed when every channel is shut down (SWS_ComM_00794). */
-    for (i = 0u; i < ComM_ConfigPtr->NumChannels; i++) {
-        if (ComM_MainMode(ComM_Channels[i].State) != COMM_NO_COMMUNICATION) {
-            return;
+    } else {
+        /* De-initialisation is only performed when every channel is shut down (SWS_ComM_00794). */
+        for (i = 0u; (retDone == FALSE) && (i < ComM_ConfigPtr->NumChannels); i++) {
+            if (ComM_MainMode(ComM_Channels[i].State) != COMM_NO_COMMUNICATION) {
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            ComM_InitStatus = COMM_UNINIT;
         }
     }
-    ComM_InitStatus = COMM_UNINIT;
 }
 
 Std_ReturnType ComM_GetStatus(ComM_InitStatusType* Status)
 {
     Std_ReturnType retVal;
+
     if (Status == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_STATUS, COMM_E_PARAM_POINTER);
         retVal = E_NOT_OK;
@@ -725,15 +756,22 @@ void ComM_GetVersionInfo(Std_VersionInfoType* Versioninfo)
 /* ------------------------------------------------------------------------- */
 static boolean ComM_UserInhibited(ComM_UserHandleType User)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     const ComM_UserConfigType* cfg = &ComM_ConfigPtr->Users[User];
     uint8 i;
 
-    for (i = 0u; i < cfg->NumChannels; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < cfg->NumChannels); i++) {
         if (ComM_RequestInhibited(cfg->Channels[i]) == TRUE) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 Std_ReturnType ComM_RequestComMode(ComM_UserHandleType User, ComM_ModeType ComMode)
@@ -769,6 +807,7 @@ Std_ReturnType ComM_RequestComMode(ComM_UserHandleType User, ComM_ModeType ComMo
 Std_ReturnType ComM_GetMaxComMode(ComM_UserHandleType User, ComM_ModeType* ComMode)
 {
     Std_ReturnType retVal;
+
     if (ComM_CheckUser(User, COMM_SID_GET_MAX_COM_MODE) == FALSE) {
         retVal = E_NOT_OK;
     } else if (ComMode == NULL_PTR) {
@@ -785,6 +824,7 @@ Std_ReturnType ComM_GetMaxComMode(ComM_UserHandleType User, ComM_ModeType* ComMo
 Std_ReturnType ComM_GetRequestedComMode(ComM_UserHandleType User, ComM_ModeType* ComMode)
 {
     Std_ReturnType retVal;
+
     if (ComM_CheckUser(User, COMM_SID_GET_REQUESTED_COM_MODE) == FALSE) {
         retVal = E_NOT_OK;
     } else if (ComMode == NULL_PTR) {
@@ -800,39 +840,47 @@ Std_ReturnType ComM_GetRequestedComMode(ComM_UserHandleType User, ComM_ModeType*
 
 Std_ReturnType ComM_GetCurrentComMode(ComM_UserHandleType User, ComM_ModeType* ComMode)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     const ComM_UserConfigType* cfg;
     ComM_ModeType lowest = COMM_FULL_COMMUNICATION;
     uint8 i;
 
     if (ComM_CheckUser(User, COMM_SID_GET_CURRENT_COM_MODE) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (ComMode == NULL_PTR) {
+        retVal = E_NOT_OK;
+    } else if (ComMode == NULL_PTR) {
         COMM_DET_REPORT(COMM_SID_GET_CURRENT_COM_MODE, COMM_E_PARAM_POINTER);
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        /* The actual mode is owned by the bus state managers (SWS_ComM_00084); a
+         * user of several channels gets the lowest mode (SWS_ComM_00176).        */
+        cfg = &ComM_ConfigPtr->Users[User];
+        for (i = 0u; (retDone == FALSE) && (i < cfg->NumChannels); i++) {
+            NetworkHandleType             channel = cfg->Channels[i];
+            const ComM_ChannelConfigType* chCfg   = &ComM_ConfigPtr->Channels[channel];
+            ComM_ModeType                 mode    = COMM_NO_COMMUNICATION;
+
+            if (chCfg->BusType == COMM_BUS_TYPE_INTERNAL) {
+                mode = ComM_MainMode(ComM_Channels[channel].State);
+            } else if (chCfg->BusSMGetCurrentComMode(channel, &mode) != E_OK) {
+                retVal = E_NOT_OK;
+                retDone = TRUE;
+            } else {
+                /* nothing to do */
+            }
+            if (retDone == FALSE) {
+                if (mode < lowest) {
+                    lowest = mode;
+                }
+            }
+        }
+        if (retDone == FALSE) {
+            *ComMode = lowest;
+            retVal = E_OK;
+        }
     }
 
-    /* The actual mode is owned by the bus state managers (SWS_ComM_00084); a
-     * user of several channels gets the lowest mode (SWS_ComM_00176).        */
-    cfg = &ComM_ConfigPtr->Users[User];
-    for (i = 0u; i < cfg->NumChannels; i++) {
-        NetworkHandleType             channel = cfg->Channels[i];
-        const ComM_ChannelConfigType* chCfg   = &ComM_ConfigPtr->Channels[channel];
-        ComM_ModeType                 mode    = COMM_NO_COMMUNICATION;
-
-        if (chCfg->BusType == COMM_BUS_TYPE_INTERNAL) {
-            mode = ComM_MainMode(ComM_Channels[channel].State);
-        } else if (chCfg->BusSMGetCurrentComMode(channel, &mode) != E_OK) {
-            return E_NOT_OK;
-        } else {
-            /* mode provided by the bus state manager */
-        }
-        if (mode < lowest) {
-            lowest = mode;
-        }
-    }
-    *ComMode = lowest;
-    return E_OK;
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -841,6 +889,7 @@ Std_ReturnType ComM_GetCurrentComMode(ComM_UserHandleType User, ComM_ModeType* C
 Std_ReturnType ComM_GetState(NetworkHandleType Channel, ComM_StateType* State)
 {
     Std_ReturnType retVal;
+
     if (ComM_CheckChannel(Channel, COMM_SID_GET_STATE) == FALSE) {
         retVal = E_NOT_OK;
     } else if (State == NULL_PTR) {
@@ -857,6 +906,7 @@ Std_ReturnType ComM_GetState(NetworkHandleType Channel, ComM_StateType* State)
 Std_ReturnType ComM_GetInhibitionStatus(NetworkHandleType Channel, ComM_InhibitionStatusType* Status)
 {
     Std_ReturnType retVal;
+
     if (ComM_CheckChannel(Channel, COMM_SID_GET_INHIBITION_STATUS) == FALSE) {
         retVal = E_NOT_OK;
     } else if (Status == NULL_PTR) {
@@ -884,6 +934,7 @@ static void ComM_SetInhibition(NetworkHandleType Channel, ComM_InhibitionStatusT
 Std_ReturnType ComM_PreventWakeUp(NetworkHandleType Channel, boolean Status)
 {
     Std_ReturnType retVal;
+
     if (ComM_CheckChannel(Channel, COMM_SID_PREVENT_WAKE_UP) == FALSE) {
         retVal = E_NOT_OK;
     } else if (ComM_ConfigPtr->WakeupInhibitionEnabled == FALSE) {
@@ -899,6 +950,7 @@ Std_ReturnType ComM_PreventWakeUp(NetworkHandleType Channel, boolean Status)
 Std_ReturnType ComM_LimitChannelToNoComMode(NetworkHandleType Channel, boolean Status)
 {
     Std_ReturnType retVal;
+
     if (ComM_CheckChannel(Channel, COMM_SID_LIMIT_CHANNEL_TO_NO_COM_MODE) == FALSE) {
         retVal = E_NOT_OK;
     } else if (ComM_ConfigPtr->ModeLimitationEnabled == FALSE) {
@@ -934,6 +986,7 @@ Std_ReturnType ComM_LimitECUToNoComMode(boolean Status)
 Std_ReturnType ComM_ReadInhibitCounter(uint16* CounterValue)
 {
     Std_ReturnType retVal;
+
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_READ_INHIBIT_COUNTER, COMM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -951,6 +1004,7 @@ Std_ReturnType ComM_ReadInhibitCounter(uint16* CounterValue)
 Std_ReturnType ComM_ResetInhibitCounter(void)
 {
     Std_ReturnType retVal;
+
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_RESET_INHIBIT_COUNTER, COMM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -965,6 +1019,7 @@ Std_ReturnType ComM_ResetInhibitCounter(void)
 Std_ReturnType ComM_SetECUGroupClassification(ComM_InhibitionStatusType Status)
 {
     Std_ReturnType retVal;
+
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_SET_ECU_GROUP_CLASSIFICATION, COMM_E_UNINIT);
         retVal = E_NOT_OK;

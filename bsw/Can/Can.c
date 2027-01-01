@@ -50,32 +50,47 @@ static Can_TxObjectRuntimeType   Can_TxObjects[CAN_MAX_HARDWARE_OBJECTS];
 /* Smallest valid CAN FD payload length that holds @p length bytes. */
 static uint8 Can_FdRoundUp(uint8 length)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     static const uint8 steps[] = { 12u, 16u, 20u, 24u, 32u, 48u, 64u };
     uint8 i;
 
     if (length <= CAN_MAX_CLASSIC_DATA_LENGTH) {
-        return length;
-    }
-    for (i = 0u; i < (uint8)sizeof(steps); i++) {
-        if (length <= steps[i]) {
-            return steps[i];
+        retVal = length;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < (uint8)sizeof(steps)); i++) {
+            if (length <= steps[i]) {
+                retVal = steps[i];
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            retVal = CAN_MAX_FD_DATA_LENGTH;
         }
     }
-    return CAN_MAX_FD_DATA_LENGTH;
+
+    return retVal;
 }
 
 static uint8 Can_ControllerOfChannel(uint8 HwChannel)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
     if (Can_ConfigPtr != NULL_PTR) {
-        for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
+        for (i = 0u; (retDone == FALSE) && (i < Can_ConfigPtr->ControllerCount); i++) {
             if (Can_ConfigPtr->Controllers[i].HwChannel == HwChannel) {
-                return i;
+                retVal = i;
+                retDone = TRUE;
             }
         }
     }
-    return CAN_INVALID_CONTROLLER;
+    if (retDone == FALSE) {
+        retVal = CAN_INVALID_CONTROLLER;
+    }
+
+    return retVal;
 }
 
 /* Number of hardware objects, never beyond the size of the run-time tables. */
@@ -190,6 +205,8 @@ static void Can_ProcessBusOff(uint8 Controller)
 
 static boolean Can_ConfigIsValid(const Can_ConfigType* Config)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     Can_HwHandleType hoh;
     uint8 i;
 
@@ -197,22 +214,31 @@ static boolean Can_ConfigIsValid(const Can_ConfigType* Config)
         (Config->ControllerCount > CAN_MAX_CONTROLLERS) ||
         (Config->HardwareObjectCount > CAN_MAX_HARDWARE_OBJECTS) ||
         ((Config->HardwareObjectCount > 0u) && (Config->HardwareObjects == NULL_PTR))) {
-        return FALSE;
-    }
-    for (i = 0u; i < Config->ControllerCount; i++) {
-        const Can_ControllerConfigType* controller = &Config->Controllers[i];
+        retVal = FALSE;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < Config->ControllerCount); i++) {
+            const Can_ControllerConfigType* controller = &Config->Controllers[i];
 
-        if ((controller->BaudrateConfigs == NULL_PTR) || (controller->BaudrateConfigCount == 0u) ||
-            (controller->DefaultBaudrateIndex >= controller->BaudrateConfigCount)) {
-            return FALSE;
+            if ((controller->BaudrateConfigs == NULL_PTR) || (controller->BaudrateConfigCount == 0u) ||
+                (controller->DefaultBaudrateIndex >= controller->BaudrateConfigCount)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            for (hoh = 0u; (retDone == FALSE) && (hoh < Config->HardwareObjectCount); hoh++) {
+                if (Config->HardwareObjects[hoh].ControllerId >= Config->ControllerCount) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                }
+            }
+            if (retDone == FALSE) {
+                retVal = TRUE;
+            }
         }
     }
-    for (hoh = 0u; hoh < Config->HardwareObjectCount; hoh++) {
-        if (Config->HardwareObjects[hoh].ControllerId >= Config->ControllerCount) {
-            return FALSE;
-        }
-    }
-    return TRUE;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -221,80 +247,85 @@ static boolean Can_ConfigIsValid(const Can_ConfigType* Config)
 
 void Can_Init(const Can_ConfigType* Config)
 {
+    boolean retDone = FALSE;
     Can_HwHandleType hoh;
     uint8 i;
 
     if (Can_ConfigPtr != NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_INIT, CAN_E_TRANSITION);
-        return;
-    }
-    if (Can_ConfigIsValid(Config) == FALSE) {
+    } else if (Can_ConfigIsValid(Config) == FALSE) {
         CAN_DET_REPORT(CAN_SID_INIT, CAN_E_INIT_FAILED);
-        return;
-    }
-    for (i = 0u; i < Config->ControllerCount; i++) {
-        const Can_ControllerConfigType* controller = &Config->Controllers[i];
-        Can_ControllerRuntimeType*      runtime    = &Can_Controllers[i];
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < Config->ControllerCount); i++) {
+            const Can_ControllerConfigType* controller = &Config->Controllers[i];
+            Can_ControllerRuntimeType*      runtime    = &Can_Controllers[i];
 
-        if (Can_Hw_Init(controller->HwChannel,
-                        &controller->BaudrateConfigs[controller->DefaultBaudrateIndex]) != E_OK) {
-            CAN_DET_REPORT(CAN_SID_INIT, CAN_E_INIT_FAILED);
-            return;
+            if (Can_Hw_Init(controller->HwChannel,
+                            &controller->BaudrateConfigs[controller->DefaultBaudrateIndex]) != E_OK) {
+                CAN_DET_REPORT(CAN_SID_INIT, CAN_E_INIT_FAILED);
+                retDone = TRUE;
+            } else {
+                runtime->State                 = CAN_CS_STOPPED;
+                runtime->Requested             = CAN_CS_STOPPED;
+                runtime->TransitionPending     = FALSE;
+                runtime->InterruptDisableCount = 0u;
+                runtime->BaudrateIndex         = controller->DefaultBaudrateIndex;
+                runtime->IrqMask               = 0u;
+                if (controller->RxProcessing == CAN_PROCESSING_INTERRUPT) {
+                    runtime->IrqMask |= CAN_HW_EVENT_RX;
+                }
+                if (controller->TxProcessing == CAN_PROCESSING_INTERRUPT) {
+                    runtime->IrqMask |= CAN_HW_EVENT_TX;
+                }
+                if (controller->BusOffProcessing == CAN_PROCESSING_INTERRUPT) {
+                    runtime->IrqMask |= CAN_HW_EVENT_BUSOFF;
+                }
+            }
         }
-        runtime->State                 = CAN_CS_STOPPED;
-        runtime->Requested             = CAN_CS_STOPPED;
-        runtime->TransitionPending     = FALSE;
-        runtime->InterruptDisableCount = 0u;
-        runtime->BaudrateIndex         = controller->DefaultBaudrateIndex;
-        runtime->IrqMask               = 0u;
-        if (controller->RxProcessing == CAN_PROCESSING_INTERRUPT) {
-            runtime->IrqMask |= CAN_HW_EVENT_RX;
-        }
-        if (controller->TxProcessing == CAN_PROCESSING_INTERRUPT) {
-            runtime->IrqMask |= CAN_HW_EVENT_TX;
-        }
-        if (controller->BusOffProcessing == CAN_PROCESSING_INTERRUPT) {
-            runtime->IrqMask |= CAN_HW_EVENT_BUSOFF;
-        }
-    }
-    for (hoh = 0u; hoh < Config->HardwareObjectCount; hoh++) {
-        const Can_HardwareObjectConfigType* object = &Config->HardwareObjects[hoh];
+        if (retDone == FALSE) {
+            for (hoh = 0u; hoh < Config->HardwareObjectCount; hoh++) {
+                const Can_HardwareObjectConfigType* object = &Config->HardwareObjects[hoh];
 
-        Can_TxObjects[hoh].Busy        = FALSE;
-        Can_TxObjects[hoh].SwPduHandle = 0u;
-        if (object->ObjectType == CAN_OBJECT_TYPE_RECEIVE) {
-            Can_Hw_SetRxFilter(Config->Controllers[object->ControllerId].HwChannel, object->HwMailbox,
-                               object->FilterCode, object->FilterMask);
-        }
-    }
-    Can_ConfigPtr = Config;
-    for (i = 0u; i < Config->ControllerCount; i++) {
-        if (Can_Controllers[i].IrqMask != 0u) {
-            Can_Hw_EnableInterrupts(Config->Controllers[i].HwChannel, Can_Controllers[i].IrqMask);
+                Can_TxObjects[hoh].Busy        = FALSE;
+                Can_TxObjects[hoh].SwPduHandle = 0u;
+                if (object->ObjectType == CAN_OBJECT_TYPE_RECEIVE) {
+                    Can_Hw_SetRxFilter(Config->Controllers[object->ControllerId].HwChannel, object->HwMailbox,
+                                       object->FilterCode, object->FilterMask);
+                }
+            }
+            Can_ConfigPtr = Config;
+            for (i = 0u; i < Config->ControllerCount; i++) {
+                if (Can_Controllers[i].IrqMask != 0u) {
+                    Can_Hw_EnableInterrupts(Config->Controllers[i].HwChannel, Can_Controllers[i].IrqMask);
+                }
+            }
         }
     }
 }
 
 void Can_DeInit(void)
 {
+    boolean retDone = FALSE;
     uint8 i;
 
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_DEINIT, CAN_E_UNINIT);
-        return;
-    }
-    for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
-        if (Can_Controllers[i].State == CAN_CS_STARTED) {
-            CAN_DET_REPORT(CAN_SID_DEINIT, CAN_E_TRANSITION);
-            return;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < Can_ConfigPtr->ControllerCount); i++) {
+            if (Can_Controllers[i].State == CAN_CS_STARTED) {
+                CAN_DET_REPORT(CAN_SID_DEINIT, CAN_E_TRANSITION);
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
+                Can_Hw_DisableInterrupts(Can_ConfigPtr->Controllers[i].HwChannel);
+                Can_Hw_DeInit(Can_ConfigPtr->Controllers[i].HwChannel);
+                Can_Controllers[i].State = CAN_CS_UNINIT;
+            }
+            Can_ConfigPtr = NULL_PTR;
         }
     }
-    for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
-        Can_Hw_DisableInterrupts(Can_ConfigPtr->Controllers[i].HwChannel);
-        Can_Hw_DeInit(Can_ConfigPtr->Controllers[i].HwChannel);
-        Can_Controllers[i].State = CAN_CS_UNINIT;
-    }
-    Can_ConfigPtr = NULL_PTR;
 }
 
 void Can_GetVersionInfo(Std_VersionInfoType* versioninfo)
@@ -463,6 +494,7 @@ void Can_EnableControllerInterrupts(uint8 Controller)
 Std_ReturnType Can_GetControllerErrorState(uint8 ControllerId, Can_ErrorStateType* ErrorStatePtr)
 {
     Std_ReturnType retVal;
+
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_ERROR_STATE, CAN_E_UNINIT);
         retVal = E_NOT_OK;
@@ -483,6 +515,7 @@ Std_ReturnType Can_GetControllerErrorState(uint8 ControllerId, Can_ErrorStateTyp
 Std_ReturnType Can_GetControllerMode(uint8 Controller, Can_ControllerStateType* ControllerModePtr)
 {
     Std_ReturnType retVal;
+
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_GET_CONTROLLER_MODE, CAN_E_UNINIT);
         retVal = E_NOT_OK;

@@ -25,20 +25,28 @@ static boolean              Nm_Initialized = FALSE;
  * (after reporting the development error).                                   */
 static const Nm_ChannelConfigType* Nm_GetChannel(NetworkHandleType NetworkHandle, uint8 ApiId)
 {
+    const Nm_ChannelConfigType* retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
     (void)ApiId;
     if (Nm_Initialized == FALSE) {
         NM_DET_REPORT(ApiId, NM_E_UNINIT);
-        return NULL_PTR;
-    }
-    for (i = 0u; i < Nm_ConfigPtr->NumChannels; i++) {
-        if (Nm_ConfigPtr->Channels[i].NetworkHandle == NetworkHandle) {
-            return &Nm_ConfigPtr->Channels[i];
+        retVal = NULL_PTR;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < Nm_ConfigPtr->NumChannels); i++) {
+            if (Nm_ConfigPtr->Channels[i].NetworkHandle == NetworkHandle) {
+                retVal = &Nm_ConfigPtr->Channels[i];
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            NM_DET_REPORT(ApiId, NM_E_INVALID_CHANNEL);
+            retVal = NULL_PTR;
         }
     }
-    NM_DET_REPORT(ApiId, NM_E_INVALID_CHANNEL);
-    return NULL_PTR;
+
+    return retVal;
 }
 
 static const Nm_CalloutConfigType* Nm_GetCallouts(void)
@@ -51,21 +59,24 @@ static const Nm_CalloutConfigType* Nm_GetCallouts(void)
 /* ------------------------------------------------------------------------- */
 void Nm_Init(const Nm_ConfigType* ConfigPtr)
 {
+    boolean retDone = FALSE;
     uint8 i;
 
     Nm_Initialized = FALSE;
     if ((ConfigPtr == NULL_PTR) || ((ConfigPtr->NumChannels > 0u) && (ConfigPtr->Channels == NULL_PTR))) {
         NM_DET_REPORT(NM_SID_INIT, NM_E_PARAM_POINTER);
-        return;
-    }
-    for (i = 0u; i < ConfigPtr->NumChannels; i++) {
-        if (ConfigPtr->Channels[i].BusNm == NULL_PTR) {
-            NM_DET_REPORT(NM_SID_INIT, NM_E_PARAM_POINTER);
-            return;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumChannels); i++) {
+            if (ConfigPtr->Channels[i].BusNm == NULL_PTR) {
+                NM_DET_REPORT(NM_SID_INIT, NM_E_PARAM_POINTER);
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            Nm_ConfigPtr   = ConfigPtr;
+            Nm_Initialized = TRUE;
         }
     }
-    Nm_ConfigPtr   = ConfigPtr;
-    Nm_Initialized = TRUE;
 }
 
 Std_ReturnType Nm_PassiveStartUp(NetworkHandleType NetworkHandle)

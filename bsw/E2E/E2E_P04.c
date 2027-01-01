@@ -64,6 +64,7 @@ static uint32 E2E_P04_ComputeCrc(const uint8* Data, uint16 Length, uint16 Offset
 Std_ReturnType E2E_P04ProtectInit(E2E_P04ProtectStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -102,6 +103,7 @@ Std_ReturnType E2E_P04Protect(const E2E_P04ConfigType* ConfigPtr, E2E_P04Protect
 Std_ReturnType E2E_P04CheckInit(E2E_P04CheckStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -116,51 +118,59 @@ Std_ReturnType E2E_P04CheckInit(E2E_P04CheckStateType* StatePtr)
 Std_ReturnType E2E_P04Check(const E2E_P04ConfigType* ConfigPtr, E2E_P04CheckStateType* StatePtr,
                             const uint8* DataPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
+
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if (((DataPtr == NULL_PTR) && (Length != 0u)) || ((DataPtr != NULL_PTR) && (Length == 0u))) {
-        return E2E_E_INPUTERR_WRONG;
-    }
-
-    if (DataPtr == NULL_PTR) {
-        StatePtr->Status = E2E_P04STATUS_NONEWDATA;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (((DataPtr == NULL_PTR) && (Length != 0u)) || ((DataPtr != NULL_PTR) && (Length == 0u))) {
+        retVal = E2E_E_INPUTERR_WRONG;
     } else {
-        uint16 offset;
-        uint16 receivedLength;
-        uint16 receivedCounter;
-        uint32 receivedDataId;
-        uint32 receivedCrc;
-
-        if (E2E_P04_LengthValid(ConfigPtr, Length) == FALSE) {
-            return E2E_E_INPUTERR_WRONG;
-        }
-        offset          = (uint16)(ConfigPtr->Offset / 8u);
-        receivedLength  = E2E_P04_Read16(&DataPtr[offset + E2E_P04_LENGTH_POS]);
-        receivedCounter = E2E_P04_Read16(&DataPtr[offset + E2E_P04_COUNTER_POS]);
-        receivedDataId  = E2E_P04_Read32(&DataPtr[offset + E2E_P04_DATAID_POS]);
-        receivedCrc     = E2E_P04_Read32(&DataPtr[offset + E2E_P04_CRC_POS]);
-
-        if ((receivedCrc != E2E_P04_ComputeCrc(DataPtr, Length, offset)) ||
-            (receivedDataId != ConfigPtr->DataID) || (receivedLength != Length)) {
-            StatePtr->Status = E2E_P04STATUS_ERROR;
+        if (DataPtr == NULL_PTR) {
+            StatePtr->Status = E2E_P04STATUS_NONEWDATA;
         } else {
-            /* difference modulo 2^16 */
-            const uint16 deltaCounter = (uint16)(receivedCounter - StatePtr->Counter);
+            uint16 offset;
+            uint16 receivedLength;
+            uint16 receivedCounter;
+            uint32 receivedDataId;
+            uint32 receivedCrc;
 
-            if (deltaCounter > ConfigPtr->MaxDeltaCounter) {
-                StatePtr->Status = E2E_P04STATUS_WRONGSEQUENCE;
-            } else if (deltaCounter == 0u) {
-                StatePtr->Status = E2E_P04STATUS_REPEATED;
-            } else if (deltaCounter == 1u) {
-                StatePtr->Status = E2E_P04STATUS_OK;
+            if (E2E_P04_LengthValid(ConfigPtr, Length) == FALSE) {
+                retVal = E2E_E_INPUTERR_WRONG;
+                retDone = TRUE;
             } else {
-                StatePtr->Status = E2E_P04STATUS_OKSOMELOST;
+                offset          = (uint16)(ConfigPtr->Offset / 8u);
+                receivedLength  = E2E_P04_Read16(&DataPtr[offset + E2E_P04_LENGTH_POS]);
+                receivedCounter = E2E_P04_Read16(&DataPtr[offset + E2E_P04_COUNTER_POS]);
+                receivedDataId  = E2E_P04_Read32(&DataPtr[offset + E2E_P04_DATAID_POS]);
+                receivedCrc     = E2E_P04_Read32(&DataPtr[offset + E2E_P04_CRC_POS]);
+
+                if ((receivedCrc != E2E_P04_ComputeCrc(DataPtr, Length, offset)) ||
+                    (receivedDataId != ConfigPtr->DataID) || (receivedLength != Length)) {
+                    StatePtr->Status = E2E_P04STATUS_ERROR;
+                } else {
+                    /* difference modulo 2^16 */
+                    const uint16 deltaCounter = (uint16)(receivedCounter - StatePtr->Counter);
+
+                    if (deltaCounter > ConfigPtr->MaxDeltaCounter) {
+                        StatePtr->Status = E2E_P04STATUS_WRONGSEQUENCE;
+                    } else if (deltaCounter == 0u) {
+                        StatePtr->Status = E2E_P04STATUS_REPEATED;
+                    } else if (deltaCounter == 1u) {
+                        StatePtr->Status = E2E_P04STATUS_OK;
+                    } else {
+                        StatePtr->Status = E2E_P04STATUS_OKSOMELOST;
+                    }
+                    StatePtr->Counter = receivedCounter;
+                }
             }
-            StatePtr->Counter = receivedCounter;
+        }
+        if (retDone == FALSE) {
+            retVal = E2E_E_OK;
         }
     }
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 E2E_PCheckStatusType E2E_P04MapStatusToSM(Std_ReturnType CheckReturn, E2E_P04CheckStatusType Status)

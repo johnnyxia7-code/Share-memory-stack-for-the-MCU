@@ -53,6 +53,7 @@ static CanIf_TxPduRuntimeType      CanIf_TxPdus[CANIF_MAX_TX_PDUS];
 static boolean CanIf_CanIdIsValid(Can_IdType CanId)
 {
     boolean retVal;
+
     if ((CanId & CAN_ID_EXTENDED_FLAG) != 0u) {
         retVal = TRUE;                        /* all 29 identifier bits are usable */
     } else {
@@ -65,14 +66,21 @@ static boolean CanIf_CanIdIsValid(Can_IdType CanId)
 /* Translates a controller id of the CAN driver into the CanIf controller id. */
 static uint8 CanIf_ControllerOfDriver(uint8 CanControllerId)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < CanIf_ConfigPtr->ControllerCount; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < CanIf_ConfigPtr->ControllerCount); i++) {
         if (CanIf_ConfigPtr->Controllers[i].CanControllerId == CanControllerId) {
-            return i;
+            retVal = i;
+            retDone = TRUE;
         }
     }
-    return CANIF_INVALID_CONTROLLER;
+    if (retDone == FALSE) {
+        retVal = CANIF_INVALID_CONTROLLER;
+    }
+
+    return retVal;
 }
 
 static Can_IdType CanIf_TxCanId(PduIdType TxPduId)
@@ -86,6 +94,7 @@ static Can_IdType CanIf_TxCanId(PduIdType TxPduId)
 static uint32 CanIf_PriorityKey(Can_IdType CanId)
 {
     uint32 retVal;
+
     if ((CanId & CAN_ID_EXTENDED_FLAG) != 0u) {
         const uint32 id = CanId & CAN_ID_EXTENDED_MASK;
 
@@ -207,8 +216,24 @@ static void CanIf_FailOutstandingTx(uint8 ControllerId)
     }
 }
 
+/* TRUE if the transmit buffer assigned to a PDU exists and is large enough. */
+static boolean CanIf_TxBufferFits(const CanIf_TxPduConfigType* cfg)
+{
+    boolean fits;
+
+#if (CANIF_MAX_TX_BUFFERS > 0u)
+    fits = (boolean)((cfg->TxBufferIndex < CANIF_MAX_TX_BUFFERS) && (cfg->DataLength <= CANIF_TX_BUFFER_DATA_LENGTH));
+#else
+    (void)cfg;
+    fits = FALSE;
+#endif
+    return fits;
+}
+
 static boolean CanIf_ConfigIsValid(const CanIf_ConfigType* ConfigPtr)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     PduIdType pdu;
 
     if ((ConfigPtr == NULL_PTR) || (ConfigPtr->Controllers == NULL_PTR) ||
@@ -216,34 +241,38 @@ static boolean CanIf_ConfigIsValid(const CanIf_ConfigType* ConfigPtr)
         (ConfigPtr->TxPduCount > CANIF_MAX_TX_PDUS) ||
         ((ConfigPtr->TxPduCount > 0u) && (ConfigPtr->TxPdus == NULL_PTR)) ||
         ((ConfigPtr->RxPduCount > 0u) && (ConfigPtr->RxPdus == NULL_PTR))) {
-        return FALSE;
-    }
-    for (pdu = 0u; pdu < ConfigPtr->TxPduCount; pdu++) {
-        const CanIf_TxPduConfigType* cfg = &ConfigPtr->TxPdus[pdu];
+        retVal = FALSE;
+    } else {
+        for (pdu = 0u; (retDone == FALSE) && (pdu < ConfigPtr->TxPduCount); pdu++) {
+            const CanIf_TxPduConfigType* cfg = &ConfigPtr->TxPdus[pdu];
 
-        if ((cfg->ControllerId >= ConfigPtr->ControllerCount) ||
-            (cfg->DataLength > CAN_MAX_FD_DATA_LENGTH) ||
-            ((cfg->DataLength > CAN_MAX_CLASSIC_DATA_LENGTH) && ((cfg->CanId & CAN_ID_FD_FLAG) == 0u) &&
-             (cfg->DynamicId == FALSE))) {
-            return FALSE;
-        }
-        if (cfg->TxBufferIndex != CANIF_NO_TX_BUFFER) {
-#if (CANIF_MAX_TX_BUFFERS > 0u)
-            if ((cfg->TxBufferIndex >= CANIF_MAX_TX_BUFFERS) ||
-                (cfg->DataLength > CANIF_TX_BUFFER_DATA_LENGTH)) {
-                return FALSE;
+            if ((cfg->ControllerId >= ConfigPtr->ControllerCount) ||
+                (cfg->DataLength > CAN_MAX_FD_DATA_LENGTH) ||
+                ((cfg->DataLength > CAN_MAX_CLASSIC_DATA_LENGTH) && ((cfg->CanId & CAN_ID_FD_FLAG) == 0u) &&
+                 (cfg->DynamicId == FALSE))) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else if ((cfg->TxBufferIndex != CANIF_NO_TX_BUFFER) && (CanIf_TxBufferFits(cfg) == FALSE)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else {
+                /* nothing to do */
             }
-#else
-            return FALSE;
-#endif
+        }
+        if (retDone == FALSE) {
+            for (pdu = 0u; (retDone == FALSE) && (pdu < ConfigPtr->RxPduCount); pdu++) {
+                if (ConfigPtr->RxPdus[pdu].RxIndication == NULL_PTR) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                }
+            }
+            if (retDone == FALSE) {
+                retVal = TRUE;
+            }
         }
     }
-    for (pdu = 0u; pdu < ConfigPtr->RxPduCount; pdu++) {
-        if (ConfigPtr->RxPdus[pdu].RxIndication == NULL_PTR) {
-            return FALSE;
-        }
-    }
-    return TRUE;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -331,6 +360,7 @@ Std_ReturnType CanIf_SetControllerMode(uint8 ControllerId, Can_ControllerStateTy
 Std_ReturnType CanIf_GetControllerMode(uint8 ControllerId, Can_ControllerStateType* ControllerModePtr)
 {
     Std_ReturnType retVal;
+
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_MODE, CANIF_E_UNINIT);
         retVal = E_NOT_OK;
@@ -350,6 +380,7 @@ Std_ReturnType CanIf_GetControllerMode(uint8 ControllerId, Can_ControllerStateTy
 Std_ReturnType CanIf_GetControllerErrorState(uint8 ControllerId, Can_ErrorStateType* ErrorStatePtr)
 {
     Std_ReturnType retVal;
+
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_CONTROLLER_ERROR_STATE, CANIF_E_UNINIT);
         retVal = E_NOT_OK;
@@ -369,6 +400,7 @@ Std_ReturnType CanIf_GetControllerErrorState(uint8 ControllerId, Can_ErrorStateT
 Std_ReturnType CanIf_SetBaudrate(uint8 ControllerId, uint16 BaudRateConfigID)
 {
     Std_ReturnType retVal;
+
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_SET_BAUDRATE, CANIF_E_UNINIT);
         retVal = E_NOT_OK;
@@ -385,6 +417,7 @@ Std_ReturnType CanIf_SetBaudrate(uint8 ControllerId, uint16 BaudRateConfigID)
 Std_ReturnType CanIf_SetPduMode(uint8 ControllerId, CanIf_PduModeType PduModeRequest)
 {
     Std_ReturnType retVal;
+
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_SET_PDU_MODE, CANIF_E_UNINIT);
         retVal = E_NOT_OK;
@@ -413,6 +446,7 @@ Std_ReturnType CanIf_SetPduMode(uint8 ControllerId, CanIf_PduModeType PduModeReq
 Std_ReturnType CanIf_GetPduMode(uint8 ControllerId, CanIf_PduModeType* PduModePtr)
 {
     Std_ReturnType retVal;
+
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_PDU_MODE, CANIF_E_UNINIT);
         retVal = E_NOT_OK;
@@ -433,6 +467,7 @@ Std_ReturnType CanIf_GetPduMode(uint8 ControllerId, CanIf_PduModeType* PduModePt
 CanIf_NotifStatusType CanIf_GetTxConfirmationState(uint8 ControllerId)
 {
     CanIf_NotifStatusType retVal;
+
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_GET_TX_CONFIRMATION_STATE, CANIF_E_UNINIT);
         retVal = CANIF_NO_NOTIFICATION;
@@ -462,73 +497,17 @@ void CanIf_SetDynamicTxId(PduIdType CanIfTxSduId, Can_IdType CanId)
     }
 }
 
-Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
+/* Replaces an instance of the PDU that still waits in its transmit buffer for the
+ * hardware object: the newer data keeps the place in the queue.  TRUE if there was one. */
+static boolean CanIf_ReplaceBuffered(const CanIf_TxPduConfigType* cfg, const PduInfoType* PduInfoPtr,
+                                     PduLengthType length)
 {
-    const CanIf_TxPduConfigType* cfg;
-    CanIf_PduModeType            pduMode;
-    Can_PduType                  canPdu;
-    Std_ReturnType               result;
-    PduLengthType                length;
-
-    if (CanIf_ConfigPtr == NULL_PTR) {
-        CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_UNINIT);
-        return E_NOT_OK;
-    }
-    if (TxPduId >= CanIf_ConfigPtr->TxPduCount) {
-        CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_INVALID_TXPDUID);
-        return E_NOT_OK;
-    }
-    if (PduInfoPtr == NULL_PTR) {
-        CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    cfg = &CanIf_ConfigPtr->TxPdus[TxPduId];
-    if ((PduInfoPtr->SduDataPtr == NULL_PTR) && (cfg->TriggerTransmit == NULL_PTR) &&
-        (PduInfoPtr->SduLength > 0u)) {
-        CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-
-    if (CanIf_Controllers[cfg->ControllerId].Mode != CAN_CS_STARTED) {
-        return E_NOT_OK;
-    }
-    pduMode = CanIf_Controllers[cfg->ControllerId].PduMode;
-    if (pduMode == CANIF_OFFLINE) {
-        CANIF_RUNTIME_ERROR(CANIF_SID_TRANSMIT, CANIF_E_STOPPED);
-        return E_NOT_OK;
-    }
-    if (pduMode == CANIF_TX_OFFLINE) {
-        return E_NOT_OK;
-    }
-
-    canPdu.id = CanIf_TxCanId(TxPduId);
-    length    = PduInfoPtr->SduLength;
-    if (length > (((canPdu.id & CAN_ID_FD_FLAG) != 0u) ? CAN_MAX_FD_DATA_LENGTH : CAN_MAX_CLASSIC_DATA_LENGTH)) {
-        CANIF_RUNTIME_ERROR(CANIF_SID_TRANSMIT, CANIF_E_DATA_LENGTH_MISMATCH);
-    }
-    if (length > cfg->DataLength) {
-        if (cfg->Truncation == FALSE) {
-            CANIF_RUNTIME_ERROR(CANIF_SID_TRANSMIT, CANIF_E_TXPDU_LENGTH_EXCEEDED);
-            return E_NOT_OK;
-        }
-        length = cfg->DataLength;
-    }
-
-    if (pduMode == CANIF_TX_OFFLINE_ACTIVE) {
-        /* Simulated transmission: nothing reaches the bus, the user is confirmed at once. */
-        if (cfg->TxConfirmation != NULL_PTR) {
-            cfg->TxConfirmation(cfg->UpperPduId, E_OK);
-        }
-        return E_OK;
-    }
+    boolean overwrite = FALSE;
 
 #if (CANIF_MAX_TX_BUFFERS > 0u)
     if (cfg->TxBufferIndex != CANIF_NO_TX_BUFFER) {
-        CanIf_TxBufferType* slot      = &CanIf_TxBuffers[cfg->TxBufferIndex];
-        boolean             overwrite = FALSE;
+        CanIf_TxBufferType* slot = &CanIf_TxBuffers[cfg->TxBufferIndex];
 
-        /* An older instance still waits for the HTH: the newer data replaces it
-         * and keeps its place in the queue.                                   */
         SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
         if (slot->Used != FALSE) {
             slot->Length  = (uint8)length;
@@ -541,36 +520,25 @@ Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
         SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
         if (overwrite != FALSE) {
             CanIf_FlushTxBuffer(cfg->Hth);
-            return E_OK;
         }
     }
+#else
+    (void)cfg;
+    (void)PduInfoPtr;
+    (void)length;
 #endif
+    return overwrite;
+}
 
-    canPdu.swPduHandle = TxPduId;
-    canPdu.length      = (uint8)length;
-    canPdu.sdu         = PduInfoPtr->SduDataPtr;
-
-    SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    if (CanIf_TxPdus[TxPduId].Outstanding < 0xFFu) {
-        CanIf_TxPdus[TxPduId].Outstanding++;
-    }
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
-
-    result = Can_Write(cfg->Hth, &canPdu);
-    if (result == E_OK) {
-        return E_OK;
-    }
-
-    SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
-    if (CanIf_TxPdus[TxPduId].Outstanding > 0u) {
-        CanIf_TxPdus[TxPduId].Outstanding--;
-    }
-    SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+/* Keeps the PDU in its transmit buffer while the hardware object is busy; TRUE if it was stored. */
+static boolean CanIf_StoreBuffered(const CanIf_TxPduConfigType* cfg, const PduInfoType* PduInfoPtr,
+                                   PduLengthType length)
+{
+    boolean stored = FALSE;
 
 #if (CANIF_MAX_TX_BUFFERS > 0u)
-    if ((result == CAN_BUSY) && (cfg->TxBufferIndex != CANIF_NO_TX_BUFFER)) {
-        CanIf_TxBufferType* slot   = &CanIf_TxBuffers[cfg->TxBufferIndex];
-        boolean             stored = FALSE;
+    if (cfg->TxBufferIndex != CANIF_NO_TX_BUFFER) {
+        CanIf_TxBufferType* slot = &CanIf_TxBuffers[cfg->TxBufferIndex];
 
         SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
         if (CanIf_Controllers[cfg->ControllerId].PduMode == CANIF_ONLINE) {
@@ -586,11 +554,112 @@ Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
         if (stored != FALSE) {
             /* The HTH may have become free between Can_Write() and the store. */
             CanIf_FlushTxBuffer(cfg->Hth);
-            return E_OK;
         }
     }
+#else
+    (void)cfg;
+    (void)PduInfoPtr;
+    (void)length;
 #endif
-    return E_NOT_OK;
+    return stored;
+}
+
+Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
+{
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
+    const CanIf_TxPduConfigType* cfg;
+    CanIf_PduModeType            pduMode;
+    Can_PduType                  canPdu;
+    Std_ReturnType               result;
+    PduLengthType                length;
+    boolean                      stored = FALSE;
+
+    if (CanIf_ConfigPtr == NULL_PTR) {
+        CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_UNINIT);
+        retVal = E_NOT_OK;
+    } else if (TxPduId >= CanIf_ConfigPtr->TxPduCount) {
+        CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_INVALID_TXPDUID);
+        retVal = E_NOT_OK;
+    } else if (PduInfoPtr == NULL_PTR) {
+        CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_PARAM_POINTER);
+        retVal = E_NOT_OK;
+    } else {
+        cfg = &CanIf_ConfigPtr->TxPdus[TxPduId];
+        if ((PduInfoPtr->SduDataPtr == NULL_PTR) && (cfg->TriggerTransmit == NULL_PTR) &&
+            (PduInfoPtr->SduLength > 0u)) {
+            CANIF_DET_REPORT(CANIF_SID_TRANSMIT, CANIF_E_PARAM_POINTER);
+            retVal = E_NOT_OK;
+        } else if (CanIf_Controllers[cfg->ControllerId].Mode != CAN_CS_STARTED) {
+            retVal = E_NOT_OK;
+        } else {
+            pduMode = CanIf_Controllers[cfg->ControllerId].PduMode;
+            if (pduMode == CANIF_OFFLINE) {
+                CANIF_RUNTIME_ERROR(CANIF_SID_TRANSMIT, CANIF_E_STOPPED);
+                retVal = E_NOT_OK;
+            } else if (pduMode == CANIF_TX_OFFLINE) {
+                retVal = E_NOT_OK;
+            } else {
+                canPdu.id = CanIf_TxCanId(TxPduId);
+                length    = PduInfoPtr->SduLength;
+                if (length > (((canPdu.id & CAN_ID_FD_FLAG) != 0u) ? CAN_MAX_FD_DATA_LENGTH : CAN_MAX_CLASSIC_DATA_LENGTH)) {
+                    CANIF_RUNTIME_ERROR(CANIF_SID_TRANSMIT, CANIF_E_DATA_LENGTH_MISMATCH);
+                }
+                if (length > cfg->DataLength) {
+                    if (cfg->Truncation == FALSE) {
+                        CANIF_RUNTIME_ERROR(CANIF_SID_TRANSMIT, CANIF_E_TXPDU_LENGTH_EXCEEDED);
+                        retVal = E_NOT_OK;
+                        retDone = TRUE;
+                    } else {
+                        length = cfg->DataLength;
+                    }
+                }
+                if (retDone == FALSE) {
+                    if (pduMode == CANIF_TX_OFFLINE_ACTIVE) {
+                        /* Simulated transmission: nothing reaches the bus, the user is confirmed at once. */
+                        if (cfg->TxConfirmation != NULL_PTR) {
+                            cfg->TxConfirmation(cfg->UpperPduId, E_OK);
+                        }
+                        retVal = E_OK;
+                    } else if (CanIf_ReplaceBuffered(cfg, PduInfoPtr, length) == TRUE) {
+                        retVal = E_OK;
+                    } else {
+                        canPdu.swPduHandle = TxPduId;
+                        canPdu.length      = (uint8)length;
+                        canPdu.sdu         = PduInfoPtr->SduDataPtr;
+
+                        SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+                        if (CanIf_TxPdus[TxPduId].Outstanding < 0xFFu) {
+                            CanIf_TxPdus[TxPduId].Outstanding++;
+                        }
+                        SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+
+                        result = Can_Write(cfg->Hth, &canPdu);
+                        if (result == E_OK) {
+                            retVal = E_OK;
+                        } else {
+                            SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
+                            if (CanIf_TxPdus[TxPduId].Outstanding > 0u) {
+                                CanIf_TxPdus[TxPduId].Outstanding--;
+                            }
+                            SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
+
+                            if (result == CAN_BUSY) {
+                                stored = CanIf_StoreBuffered(cfg, PduInfoPtr, length);
+                            }
+                            if (stored == TRUE) {
+                                retVal = E_OK;
+                            } else {
+                                retVal = E_NOT_OK;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */

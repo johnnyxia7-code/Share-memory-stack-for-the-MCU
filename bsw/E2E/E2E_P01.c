@@ -161,6 +161,7 @@ static E2E_P01CheckStatusType E2E_P01_ProcessCounter(const E2E_P01ConfigType* Co
 Std_ReturnType E2E_P01ProtectInit(E2E_P01ProtectStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -175,6 +176,7 @@ Std_ReturnType E2E_P01Protect(const E2E_P01ConfigType* ConfigPtr, E2E_P01Protect
                               uint8* DataPtr)
 {
     Std_ReturnType retVal;
+
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR) || (DataPtr == NULL_PTR)) {
         retVal = E2E_E_INPUTERR_NULL;
     } else if ((E2E_P01_ConfigValid(ConfigPtr) == FALSE) || (StatePtr->Counter > E2E_P01_MAX_COUNTER)) {
@@ -196,6 +198,7 @@ Std_ReturnType E2E_P01Protect(const E2E_P01ConfigType* ConfigPtr, E2E_P01Protect
 Std_ReturnType E2E_P01CheckInit(E2E_P01CheckStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {

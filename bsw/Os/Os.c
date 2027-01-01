@@ -422,6 +422,7 @@ StatusType ChainTask(TaskType TaskID)
 StatusType Schedule(void)
 {
     StatusType retVal;
+
     if (Os_RunningTask == INVALID_TASK) {
         Os_Error(E_OS_CALLEVEL);
         retVal = E_OS_CALLEVEL;
@@ -438,6 +439,7 @@ StatusType Schedule(void)
 StatusType GetTaskID(TaskRefType TaskID)
 {
     StatusType retVal;
+
     if (TaskID == NULL_PTR) {
         retVal = E_OS_VALUE;
     } else {
@@ -451,6 +453,7 @@ StatusType GetTaskID(TaskRefType TaskID)
 StatusType GetTaskState(TaskType TaskID, TaskStateRefType State)
 {
     StatusType retVal;
+
     if (TaskID >= Os_Config.numTasks) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;
@@ -499,6 +502,7 @@ StatusType ClearEvent(EventMaskType Mask)
 StatusType GetEvent(TaskType TaskID, EventMaskRefType Event)
 {
     StatusType retVal;
+
     if (TaskID >= Os_Config.numTasks) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;
@@ -515,6 +519,7 @@ StatusType GetEvent(TaskType TaskID, EventMaskRefType Event)
 StatusType WaitEvent(EventMaskType Mask)
 {
     StatusType retVal;
+
     if (Os_RunningTask == INVALID_TASK) {
         Os_Error(E_OS_CALLEVEL);
         retVal = E_OS_CALLEVEL;
@@ -534,6 +539,7 @@ StatusType WaitEvent(EventMaskType Mask)
 StatusType GetAlarmBase(AlarmType AlarmID, AlarmBaseRefType Info)
 {
     StatusType retVal;
+
     if (AlarmID >= Os_Config.numAlarms) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;
@@ -604,6 +610,7 @@ static StatusType Os_SetAlarm(AlarmType AlarmID, TickType value, TickType cycle,
 StatusType SetRelAlarm(AlarmType AlarmID, TickType increment, TickType cycle)
 {
     StatusType retVal;
+
     if (AlarmID >= Os_Config.numAlarms) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;
@@ -621,6 +628,7 @@ StatusType SetRelAlarm(AlarmType AlarmID, TickType increment, TickType cycle)
 StatusType SetAbsAlarm(AlarmType AlarmID, TickType start, TickType cycle)
 {
     StatusType retVal;
+
     if (AlarmID >= Os_Config.numAlarms) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;
@@ -661,6 +669,7 @@ StatusType CancelAlarm(AlarmType AlarmID)
 StatusType IncrementCounter(CounterType CounterID)
 {
     StatusType retVal;
+
     if (CounterID != OS_SYSTEM_COUNTER) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;
@@ -675,6 +684,7 @@ StatusType IncrementCounter(CounterType CounterID)
 StatusType GetCounterValue(CounterType CounterID, TickRefType Value)
 {
     StatusType retVal;
+
     if (CounterID != OS_SYSTEM_COUNTER) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;

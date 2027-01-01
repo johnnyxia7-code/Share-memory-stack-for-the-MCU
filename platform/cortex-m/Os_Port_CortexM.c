@@ -30,11 +30,13 @@ void Os_Port_RestoreInterrupts(uint32 state)
     __asm volatile ("msr primask, %0" : : "r" (state) : "memory");
 }
 
+#if !defined(OS_PORT_CORTEXM_BENCH)
 /* Sleeps until the next interrupt (also one that is pending while PRIMASK is set). */
 static void Os_Port_WaitForInterrupt(void)
 {
     __asm volatile ("wfi");
 }
+#endif
 
 void Os_Port_StartScheduler(void)
 {

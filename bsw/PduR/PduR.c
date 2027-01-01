@@ -110,6 +110,7 @@ static const PduR_DestPduType* PduR_DestByRef(uint8 module, PduIdType id,
 static boolean PduR_DestEnabled(const PduR_DestPduType* dest)
 {
     boolean retVal;
+
     if (dest->routingPathGroup == PDUR_NO_ROUTING_PATH_GROUP) {
         retVal = TRUE;
     } else if (dest->routingPathGroup >= PduR_ConfigPtr->numGroups) {
@@ -125,6 +126,7 @@ static boolean PduR_DestEnabled(const PduR_DestPduType* dest)
 static boolean PduR_CheckCall(uint8 module, uint8 apiId)
 {
     boolean retVal;
+
     if (PduR_State != PDUR_ONLINE) {
         PDUR_DET_REPORT(apiId, PDUR_E_UNINIT);
         retVal = FALSE;
@@ -390,52 +392,71 @@ static Std_ReturnType PduR_RouteTransmit(uint8 srcModule, PduIdType id, const Pd
 
 static Std_ReturnType PduR_RouteCancelTransmit(uint8 srcModule, PduIdType id)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     const PduR_RoutingPathType* path;
     Std_ReturnType              result = E_NOT_OK;
     uint8                       i;
 
     if (PduR_CheckCall(srcModule, PDUR_SID_CANCEL_TRANSMIT) == FALSE) {
-        return E_NOT_OK;
-    }
-    path = PduR_SrcPath(srcModule, id, NULL_PTR);
-    if (path == NULL_PTR) {
-        PDUR_DET_REPORT(PDUR_SID_CANCEL_TRANSMIT, PDUR_E_PDU_ID_INVALID);
-        return E_NOT_OK;
-    }
-    /* E_OK only if every destination accepted the cancellation (SWS_PduR_00701). */
-    for (i = 0u; i < path->numDests; i++) {
-        const PduR_ModuleApiType* api = PduR_Api(path->dests[i].destModule);
+        retVal = E_NOT_OK;
+    } else {
+        path = PduR_SrcPath(srcModule, id, NULL_PTR);
+        if (path == NULL_PTR) {
+            PDUR_DET_REPORT(PDUR_SID_CANCEL_TRANSMIT, PDUR_E_PDU_ID_INVALID);
+            retVal = E_NOT_OK;
+        } else {
+            /* E_OK only if every destination accepted the cancellation (SWS_PduR_00701). */
+            for (i = 0u; (retDone == FALSE) && (i < path->numDests); i++) {
+                const PduR_ModuleApiType* api = PduR_Api(path->dests[i].destModule);
 
-        if ((api == NULL_PTR) || (api->CancelTransmit == NULL_PTR)) {
-            return E_NOT_OK;
-        }
-        result = api->CancelTransmit(path->dests[i].destPduId);
-        if (result != E_OK) {
-            return E_NOT_OK;
+                if ((api == NULL_PTR) || (api->CancelTransmit == NULL_PTR)) {
+                    retVal = E_NOT_OK;
+                    retDone = TRUE;
+                } else {
+                    result = api->CancelTransmit(path->dests[i].destPduId);
+                    if (result != E_OK) {
+                        retVal = E_NOT_OK;
+                        retDone = TRUE;
+                    }
+                }
+            }
+            if (retDone == FALSE) {
+                retVal = result;
+            }
         }
     }
-    return result;
+
+    return retVal;
 }
 
 static Std_ReturnType PduR_RouteCancelReceive(uint8 upModule, PduIdType rxId)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     uint16 p;
 
     if (PduR_CheckCall(upModule, PDUR_SID_CANCEL_RECEIVE) == FALSE) {
-        return E_NOT_OK;
-    }
-    /* Rarely used: search the reception path that ends at this upper-layer PDU. */
-    for (p = 0u; p < PduR_ConfigPtr->numPaths; p++) {
-        const PduR_RoutingPathType* path = &PduR_ConfigPtr->paths[p];
-        const PduR_ModuleApiType*   src  = PduR_Api(path->srcModule);
+        retVal = E_NOT_OK;
+    } else {
+        /* Rarely used: search the reception path that ends at this upper-layer PDU. */
+        for (p = 0u; (retDone == FALSE) && (p < PduR_ConfigPtr->numPaths); p++) {
+            const PduR_RoutingPathType* path = &PduR_ConfigPtr->paths[p];
+            const PduR_ModuleApiType*   src  = PduR_Api(path->srcModule);
 
-        if ((path->numDests == 1u) && (path->dests[0].destModule == upModule) &&
-            (path->dests[0].destPduId == rxId) && (src != NULL_PTR) && (src->CancelReceive != NULL_PTR)) {
-            return src->CancelReceive(path->srcConfPduId);
+            if ((path->numDests == 1u) && (path->dests[0].destModule == upModule) &&
+                (path->dests[0].destPduId == rxId) && (src != NULL_PTR) && (src->CancelReceive != NULL_PTR)) {
+                retVal = src->CancelReceive(path->srcConfPduId);
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            PDUR_DET_REPORT(PDUR_SID_CANCEL_RECEIVE, PDUR_E_PDU_ID_INVALID);
+            retVal = E_NOT_OK;
         }
     }
-    PDUR_DET_REPORT(PDUR_SID_CANCEL_RECEIVE, PDUR_E_PDU_ID_INVALID);
-    return E_NOT_OK;
+
+    return retVal;
 }
 
 static void PduR_RouteRxIndication(uint8 srcModule, PduIdType id, const PduInfoType* info)
@@ -755,6 +776,7 @@ void PduR_GetVersionInfo(Std_VersionInfoType* versionInfo)
 PduR_PBConfigIdType PduR_GetConfigurationId(void)
 {
     PduR_PBConfigIdType retVal;
+
     if (PduR_State != PDUR_ONLINE) {
         PDUR_DET_REPORT(PDUR_SID_GET_CONFIGURATION_ID, PDUR_E_UNINIT);
         retVal = 0u;

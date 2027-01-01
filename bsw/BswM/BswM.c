@@ -31,14 +31,21 @@ static boolean                BswM_Evaluating;
 
 static boolean BswM_RuleUsesPort(const BswM_RuleType* rule, uint16 port)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < rule->numConditions; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < rule->numConditions); i++) {
         if (rule->conditions[i].port == port) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 static boolean BswM_EvaluateRule(const BswM_RuleType* rule)
@@ -173,6 +180,7 @@ static void BswM_SetPorts(BswM_SourceType source, uint32 id, boolean idIsMask, B
 
 void BswM_Init(const BswM_ConfigType* ConfigPtr)
 {
+    boolean retDone = FALSE;
     uint16 i;
 
     BswM_ConfigPtr = NULL_PTR;
@@ -180,26 +188,30 @@ void BswM_Init(const BswM_ConfigType* ConfigPtr)
         ((ConfigPtr->numPorts > 0u) && (ConfigPtr->ports == NULL_PTR)) ||
         ((ConfigPtr->numRules > 0u) && (ConfigPtr->rules == NULL_PTR))) {
         BSWM_DET_REPORT(BSWM_SID_INIT, BSWM_E_PARAM_CONFIG);
-        return;
-    }
-    for (i = 0u; i < ConfigPtr->numRules; i++) {
-        uint8 c;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->numRules); i++) {
+            uint8 c;
 
-        for (c = 0u; c < ConfigPtr->rules[i].numConditions; c++) {
-            if (ConfigPtr->rules[i].conditions[c].port >= ConfigPtr->numPorts) {
-                BSWM_DET_REPORT(BSWM_SID_INIT, BSWM_E_PARAM_CONFIG);
-                return;
+            for (c = 0u; (retDone == FALSE) && (c < ConfigPtr->rules[i].numConditions); c++) {
+                if (ConfigPtr->rules[i].conditions[c].port >= ConfigPtr->numPorts) {
+                    BSWM_DET_REPORT(BSWM_SID_INIT, BSWM_E_PARAM_CONFIG);
+                    retDone = TRUE;
+                }
+            }
+            if (retDone == FALSE) {
+                BswM_RuleState[i] = ConfigPtr->rules[i].initState;
             }
         }
-        BswM_RuleState[i] = ConfigPtr->rules[i].initState;
+        if (retDone == FALSE) {
+            for (i = 0u; i < ConfigPtr->numPorts; i++) {
+                BswM_PortValue[i]    = ConfigPtr->ports[i].initValue;
+                BswM_PortPending[i]  = FALSE;
+                BswM_PortDeferred[i] = FALSE;
+            }
+            BswM_Evaluating = FALSE;
+            BswM_ConfigPtr  = ConfigPtr;
+        }
     }
-    for (i = 0u; i < ConfigPtr->numPorts; i++) {
-        BswM_PortValue[i]    = ConfigPtr->ports[i].initValue;
-        BswM_PortPending[i]  = FALSE;
-        BswM_PortDeferred[i] = FALSE;
-    }
-    BswM_Evaluating = FALSE;
-    BswM_ConfigPtr  = ConfigPtr;
 }
 
 void BswM_Deinit(void)
@@ -230,6 +242,7 @@ void BswM_MainFunction(void)
 BswM_ModeType BswM_GetPortValue(uint16 port)
 {
     BswM_ModeType retVal;
+
     if ((BswM_ConfigPtr == NULL_PTR) || (port >= BswM_ConfigPtr->numPorts)) {
         retVal = 0u;
     } else {

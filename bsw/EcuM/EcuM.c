@@ -41,6 +41,7 @@ static void EcuM_EnterState(EcuM_StateType state)
 static boolean EcuM_CheckInit(uint8 apiId)
 {
     boolean retVal;
+
     if (EcuM_Initialized == FALSE) {
         ECUM_DET_REPORT(apiId, ECUM_E_UNINIT);
         (void)apiId;
@@ -205,6 +206,7 @@ void EcuM_GetVersionInfo(Std_VersionInfoType* versioninfo)
 Std_ReturnType EcuM_SelectShutdownTarget(EcuM_ShutdownTargetType shutdownTarget, EcuM_ShutdownModeType shutdownMode)
 {
     Std_ReturnType retVal;
+
     if (EcuM_CheckInit(ECUM_SID_SELECT_SHUTDOWN_TARGET) == FALSE) {
         retVal = E_NOT_OK;
     } else if (shutdownTarget > ECUM_SHUTDOWN_TARGET_OFF) {
@@ -222,6 +224,7 @@ Std_ReturnType EcuM_SelectShutdownTarget(EcuM_ShutdownTargetType shutdownTarget,
 Std_ReturnType EcuM_GetShutdownTarget(EcuM_ShutdownTargetType* shutdownTarget, EcuM_ShutdownModeType* shutdownMode)
 {
     Std_ReturnType retVal;
+
     if (EcuM_CheckInit(ECUM_SID_GET_SHUTDOWN_TARGET) == FALSE) {
         retVal = E_NOT_OK;
     } else if ((shutdownTarget == NULL_PTR) || (shutdownMode == NULL_PTR)) {
@@ -239,6 +242,7 @@ Std_ReturnType EcuM_GetShutdownTarget(EcuM_ShutdownTargetType* shutdownTarget, E
 Std_ReturnType EcuM_GetLastShutdownTarget(EcuM_ShutdownTargetType* shutdownTarget, EcuM_ShutdownModeType* shutdownMode)
 {
     Std_ReturnType retVal;
+
     if (EcuM_CheckInit(ECUM_SID_GET_LAST_SHUTDOWN_TARGET) == FALSE) {
         retVal = E_NOT_OK;
     } else if ((shutdownTarget == NULL_PTR) || (shutdownMode == NULL_PTR)) {
@@ -256,6 +260,7 @@ Std_ReturnType EcuM_GetLastShutdownTarget(EcuM_ShutdownTargetType* shutdownTarge
 Std_ReturnType EcuM_SelectShutdownCause(EcuM_ShutdownCauseType target)
 {
     Std_ReturnType retVal;
+
     if (EcuM_CheckInit(ECUM_SID_SELECT_SHUTDOWN_CAUSE) == FALSE) {
         retVal = E_NOT_OK;
     } else {
@@ -269,6 +274,7 @@ Std_ReturnType EcuM_SelectShutdownCause(EcuM_ShutdownCauseType target)
 Std_ReturnType EcuM_GetShutdownCause(EcuM_ShutdownCauseType* shutdownCause)
 {
     Std_ReturnType retVal;
+
     if (EcuM_CheckInit(ECUM_SID_GET_SHUTDOWN_CAUSE) == FALSE) {
         retVal = E_NOT_OK;
     } else if (shutdownCause == NULL_PTR) {
@@ -285,6 +291,7 @@ Std_ReturnType EcuM_GetShutdownCause(EcuM_ShutdownCauseType* shutdownCause)
 Std_ReturnType EcuM_SelectBootTarget(EcuM_BootTargetType target)
 {
     Std_ReturnType retVal;
+
     if (target > ECUM_BOOT_TARGET_SYS_BOOTLOADER) {
         ECUM_DET_REPORT(ECUM_SID_SELECT_BOOT_TARGET, ECUM_E_INVALID_PAR);
         retVal = E_NOT_OK;
@@ -299,6 +306,7 @@ Std_ReturnType EcuM_SelectBootTarget(EcuM_BootTargetType target)
 Std_ReturnType EcuM_GetBootTarget(EcuM_BootTargetType* target)
 {
     Std_ReturnType retVal;
+
     if (target == NULL_PTR) {
         ECUM_DET_REPORT(ECUM_SID_GET_BOOT_TARGET, ECUM_E_NULL_POINTER);
         retVal = E_NOT_OK;
@@ -401,36 +409,44 @@ EcuM_WakeupSourceType EcuM_GetExpiredWakeupEvents(void)
 static Std_ReturnType EcuM_ChangeRequest(uint32* requests, EcuM_UserType user, boolean request,
                                          EcuM_StateType state, uint8 apiId)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     uint32 bit;
     uint32 before;
 
     if (EcuM_CheckInit(apiId) == FALSE) {
-        return E_NOT_OK;
-    }
-    if (user >= ECUM_MAX_USERS) {
+        retVal = E_NOT_OK;
+    } else if (user >= ECUM_MAX_USERS) {
         ECUM_DET_REPORT(apiId, ECUM_E_INVALID_PAR);
-        return E_NOT_OK;
-    }
-    bit    = (uint32)1u << user;
-    before = *requests;
-    if (request == TRUE) {
-        if ((before & bit) != 0u) {
-            return E_NOT_OK;                    /* multiple request by the same user */
-        }
-        *requests = before | bit;
-        if (before == 0u) {
-            BswM_EcuM_RequestedState(state, ECUM_RUNSTATUS_REQUESTED);
-        }
+        retVal = E_NOT_OK;
     } else {
-        if ((before & bit) == 0u) {
-            return E_NOT_OK;                    /* release without request */
+        bit    = (uint32)1u << user;
+        before = *requests;
+        if (request == TRUE) {
+            if ((before & bit) != 0u) {
+                retVal = E_NOT_OK;                    /* multiple request by the same user */
+                retDone = TRUE;
+            } else {
+                *requests = before | bit;
+                if (before == 0u) {
+                    BswM_EcuM_RequestedState(state, ECUM_RUNSTATUS_REQUESTED);
+                }
+            }
+        } else if ((before & bit) == 0u) {
+            retVal = E_NOT_OK;                    /* release without request */
+            retDone = TRUE;
+        } else {
+            *requests = before & ~bit;
+            if (*requests == 0u) {
+                BswM_EcuM_RequestedState(state, ECUM_RUNSTATUS_RELEASED);
+            }
         }
-        *requests = before & ~bit;
-        if (*requests == 0u) {
-            BswM_EcuM_RequestedState(state, ECUM_RUNSTATUS_RELEASED);
+        if (retDone == FALSE) {
+            retVal = E_OK;
         }
     }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType EcuM_RequestRUN(EcuM_UserType user)

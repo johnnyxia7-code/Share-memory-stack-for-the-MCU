@@ -61,6 +61,7 @@ static void ComXf_Store(ComXf_DataTypeType type, uint16 bitSize, uint64 raw, uin
 static boolean ComXf_MappingValid(const ComXf_SignalMappingType* m, uint32 bufferLength)
 {
     boolean retVal;
+
     if (m->bitSize == 0u) {
         retVal = FALSE;
     } else if (m->type == COMXF_UINT8_N) {
@@ -82,6 +83,7 @@ static boolean ComXf_MappingValid(const ComXf_SignalMappingType* m, uint32 buffe
 static boolean ComXf_EntryOk(boolean pointersValid, uint8 apiId)
 {
     boolean retVal;
+
     if (ComXf_Initialized == FALSE) {
         COMXF_DET_REPORT(apiId, COMXF_E_UNINIT);
         retVal = FALSE;
@@ -123,72 +125,87 @@ void ComXf_GetVersionInfo(Std_VersionInfoType* versionInfo)
 uint8 ComXf_Serialize(const ComXf_TransformerConfigType* config, uint8* buffer, uint32* bufferLength,
                       const void* dataElement)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     const uint8* obj = (const uint8*)dataElement;
     uint16       i;
 
     if (ComXf_EntryOk((boolean)((config != NULL_PTR) && (buffer != NULL_PTR) && (bufferLength != NULL_PTR) &&
                                 (dataElement != NULL_PTR)), COMXF_SID_TRANSFORMER) == FALSE) {
-        return E_SER_GENERIC_ERROR;
-    }
-    for (i = 0u; i < config->numMappings; i++) {
-        if (ComXf_MappingValid(&config->mappings[i], config->bufferLength) == FALSE) {
-            COMXF_DET_REPORT(COMXF_SID_TRANSFORMER, COMXF_E_PARAM);
-            return E_SER_GENERIC_ERROR;
+        retVal = E_SER_GENERIC_ERROR;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < config->numMappings); i++) {
+            if (ComXf_MappingValid(&config->mappings[i], config->bufferLength) == FALSE) {
+                COMXF_DET_REPORT(COMXF_SID_TRANSFORMER, COMXF_E_PARAM);
+                retVal = E_SER_GENERIC_ERROR;
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            /* Gaps and the areas reserved for further transformers get the default
+             * pattern of the I-PDU (SWS_ComXf_00036, SWS_ComXf_00037).               */
+            (void)memset(buffer, (int)config->unusedAreasDefault, (size_t)config->bufferLength);
+
+            for (i = 0u; i < config->numMappings; i++) {
+                const ComXf_SignalMappingType* m = &config->mappings[i];
+
+                if (m->type == COMXF_UINT8_N) {
+                    (void)memcpy(&buffer[m->bitPosition >> 3], &obj[m->offset], (size_t)(m->bitSize >> 3));
+                } else {
+                    Bsw_WriteBits(buffer, m->bitPosition, m->bitSize, (boolean)(m->endianness == COMXF_BIG_ENDIAN),
+                                  ComXf_Load(m->type, &obj[m->offset]) & Bsw_MaskOf(m->bitSize));
+                }
+            }
+            *bufferLength = config->bufferLength;
+            retVal = E_OK;
         }
     }
 
-    /* Gaps and the areas reserved for further transformers get the default
-     * pattern of the I-PDU (SWS_ComXf_00036, SWS_ComXf_00037).               */
-    (void)memset(buffer, (int)config->unusedAreasDefault, (size_t)config->bufferLength);
-
-    for (i = 0u; i < config->numMappings; i++) {
-        const ComXf_SignalMappingType* m = &config->mappings[i];
-
-        if (m->type == COMXF_UINT8_N) {
-            (void)memcpy(&buffer[m->bitPosition >> 3], &obj[m->offset], (size_t)(m->bitSize >> 3));
-        } else {
-            Bsw_WriteBits(buffer, m->bitPosition, m->bitSize, (boolean)(m->endianness == COMXF_BIG_ENDIAN),
-                          ComXf_Load(m->type, &obj[m->offset]) & Bsw_MaskOf(m->bitSize));
-        }
-    }
-    *bufferLength = config->bufferLength;
-    return E_OK;
+    return retVal;
 }
 
 uint8 ComXf_Deserialize(const ComXf_TransformerConfigType* config, const uint8* buffer, uint32 bufferLength,
                         void* dataElement)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     uint8* obj = (uint8*)dataElement;
     uint16 i;
 
     if ((buffer == NULL_PTR) && (bufferLength == 0u)) {
-        return E_NO_DATA;                               /* nothing received: output untouched */
-    }
-    if (ComXf_EntryOk((boolean)((config != NULL_PTR) && (buffer != NULL_PTR) && (dataElement != NULL_PTR)),
+        retVal = E_NO_DATA;                               /* nothing received: output untouched */
+    } else if (ComXf_EntryOk((boolean)((config != NULL_PTR) && (buffer != NULL_PTR) && (dataElement != NULL_PTR)),
                       COMXF_SID_INV_TRANSFORMER) == FALSE) {
-        return E_SER_GENERIC_ERROR;
-    }
-    /* Larger representations are accepted, the tail is ignored (SWS_ComXf_00013). */
-    if (bufferLength < config->bufferLength) {
-        return E_SER_GENERIC_ERROR;
-    }
-    for (i = 0u; i < config->numMappings; i++) {
-        if (ComXf_MappingValid(&config->mappings[i], config->bufferLength) == FALSE) {
-            COMXF_DET_REPORT(COMXF_SID_INV_TRANSFORMER, COMXF_E_PARAM);
-            return E_SER_GENERIC_ERROR;
-        }
-    }
-    for (i = 0u; i < config->numMappings; i++) {
-        const ComXf_SignalMappingType* m = &config->mappings[i];
-
-        if (m->type == COMXF_UINT8_N) {
-            (void)memcpy(&obj[m->offset], &buffer[m->bitPosition >> 3], (size_t)(m->bitSize >> 3));
+        retVal = E_SER_GENERIC_ERROR;
+    } else {
+        /* Larger representations are accepted, the tail is ignored (SWS_ComXf_00013). */
+        if (bufferLength < config->bufferLength) {
+            retVal = E_SER_GENERIC_ERROR;
         } else {
-            ComXf_Store(m->type, m->bitSize,
-                        Bsw_ReadBits(buffer, m->bitPosition, m->bitSize,
-                                     (boolean)(m->endianness == COMXF_BIG_ENDIAN)),
-                        &obj[m->offset]);
+            for (i = 0u; (retDone == FALSE) && (i < config->numMappings); i++) {
+                if (ComXf_MappingValid(&config->mappings[i], config->bufferLength) == FALSE) {
+                    COMXF_DET_REPORT(COMXF_SID_INV_TRANSFORMER, COMXF_E_PARAM);
+                    retVal = E_SER_GENERIC_ERROR;
+                    retDone = TRUE;
+                }
+            }
+            if (retDone == FALSE) {
+                for (i = 0u; i < config->numMappings; i++) {
+                    const ComXf_SignalMappingType* m = &config->mappings[i];
+
+                    if (m->type == COMXF_UINT8_N) {
+                        (void)memcpy(&obj[m->offset], &buffer[m->bitPosition >> 3], (size_t)(m->bitSize >> 3));
+                    } else {
+                        ComXf_Store(m->type, m->bitSize,
+                                    Bsw_ReadBits(buffer, m->bitPosition, m->bitSize,
+                                                 (boolean)(m->endianness == COMXF_BIG_ENDIAN)),
+                                    &obj[m->offset]);
+                    }
+                }
+                retVal = E_OK;
+            }
         }
     }
-    return E_OK;
+
+    return retVal;
 }

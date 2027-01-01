@@ -64,14 +64,21 @@ static CanNm_ChannelRuntimeType CanNm_Channels[CANNM_MAX_CHANNELS];
 /* ------------------------------------------------------------------------- */
 static uint8 CanNm_FindChannel(NetworkHandleType nmChannelHandle)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < CanNm_ConfigPtr->NumChannels; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < CanNm_ConfigPtr->NumChannels); i++) {
         if (CanNm_ConfigPtr->Channels[i].NetworkHandle == nmChannelHandle) {
-            return i;
+            retVal = i;
+            retDone = TRUE;
         }
     }
-    return CANNM_INVALID_CHANNEL;
+    if (retDone == FALSE) {
+        retVal = CANNM_INVALID_CHANNEL;
+    }
+
+    return retVal;
 }
 
 /* Checks initialisation and channel handle; returns the channel index or CANNM_INVALID_CHANNEL. */
@@ -514,27 +521,37 @@ static void CanNm_MainFunctionChannel(uint8 Index)
 /* ------------------------------------------------------------------------- */
 static boolean CanNm_ConfigIsValid(const CanNm_ConfigType* ConfigPtr)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
     if ((ConfigPtr->Channels == NULL_PTR) || (ConfigPtr->NumChannels == 0u) ||
         (ConfigPtr->NumChannels > CANNM_MAX_CHANNELS)) {
-        return FALSE;
-    }
-    for (i = 0u; i < ConfigPtr->NumChannels; i++) {
-        const CanNm_ChannelConfigType* cfg = &ConfigPtr->Channels[i];
+        retVal = FALSE;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumChannels); i++) {
+            const CanNm_ChannelConfigType* cfg = &ConfigPtr->Channels[i];
 
-        if ((cfg->PduLength == 0u) || (cfg->PduLength > CANNM_MAX_PDU_LENGTH) ||
-            (cfg->PduLength < CanNm_UserDataOffset(cfg))) {
-            return FALSE;
+            if ((cfg->PduLength == 0u) || (cfg->PduLength > CANNM_MAX_PDU_LENGTH) ||
+                (cfg->PduLength < CanNm_UserDataOffset(cfg))) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else if ((cfg->NidPosition != CANNM_PDU_OFF) && (cfg->NidPosition == cfg->CbvPosition)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else if ((cfg->NumRxPdus > 0u) && (cfg->RxPduIds == NULL_PTR)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else {
+                /* nothing to do */
+            }
         }
-        if ((cfg->NidPosition != CANNM_PDU_OFF) && (cfg->NidPosition == cfg->CbvPosition)) {
-            return FALSE;
-        }
-        if ((cfg->NumRxPdus > 0u) && (cfg->RxPduIds == NULL_PTR)) {
-            return FALSE;
+        if (retDone == FALSE) {
+            retVal = TRUE;
         }
     }
-    return TRUE;
+
+    return retVal;
 }
 
 void CanNm_Init(const CanNm_ConfigType* cannmConfigPtr)
@@ -573,19 +590,22 @@ void CanNm_Init(const CanNm_ConfigType* cannmConfigPtr)
 
 void CanNm_DeInit(void)
 {
+    boolean retDone = FALSE;
     uint8 i;
 
     if (CanNm_Initialized == FALSE) {
         CANNM_DET_REPORT(CANNM_SID_DEINIT, CANNM_E_UNINIT);
-        return;
-    }
-    for (i = 0u; i < CanNm_ConfigPtr->NumChannels; i++) {
-        if (CanNm_Channels[i].State != NM_STATE_BUS_SLEEP) {
-            CANNM_DET_REPORT(CANNM_SID_DEINIT, CANNM_E_NOT_IN_BUS_SLEEP);
-            return;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < CanNm_ConfigPtr->NumChannels); i++) {
+            if (CanNm_Channels[i].State != NM_STATE_BUS_SLEEP) {
+                CANNM_DET_REPORT(CANNM_SID_DEINIT, CANNM_E_NOT_IN_BUS_SLEEP);
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            CanNm_Initialized = FALSE;
         }
     }
-    CanNm_Initialized = FALSE;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -807,7 +827,7 @@ Std_ReturnType CanNm_RepeatMessageRequest(NetworkHandleType nmChannelHandle)
 {
     Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_REPEAT_MESSAGE_REQUEST);
-    CanNm_ChannelRuntimeType* ch;
+    const CanNm_ChannelRuntimeType* ch;
 
     if (index == CANNM_INVALID_CHANNEL) {
         retVal = E_NOT_OK;
@@ -955,64 +975,68 @@ void CanNm_GetVersionInfo(Std_VersionInfoType* versioninfo)
 /* ------------------------------------------------------------------------- */
 void CanNm_RxIndication(PduIdType RxPduId, const PduInfoType* PduInfoPtr)
 {
+    boolean retDone = FALSE;
     uint8 i;
     uint8 k;
 
     if (CanNm_Initialized == FALSE) {
         CANNM_DET_REPORT(CANNM_SID_RX_INDICATION, CANNM_E_UNINIT);
-        return;
-    }
-    if ((PduInfoPtr == NULL_PTR) || (PduInfoPtr->SduDataPtr == NULL_PTR)) {
+    } else if ((PduInfoPtr == NULL_PTR) || (PduInfoPtr->SduDataPtr == NULL_PTR)) {
         CANNM_DET_REPORT(CANNM_SID_RX_INDICATION, CANNM_E_PARAM_POINTER);
-        return;
-    }
-    for (i = 0u; i < CanNm_ConfigPtr->NumChannels; i++) {
-        const CanNm_ChannelConfigType* cfg = &CanNm_ConfigPtr->Channels[i];
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < CanNm_ConfigPtr->NumChannels); i++) {
+            const CanNm_ChannelConfigType* cfg = &CanNm_ConfigPtr->Channels[i];
 
-        for (k = 0u; k < cfg->NumRxPdus; k++) {
-            if (cfg->RxPduIds[k] == RxPduId) {
-                CanNm_ChannelRuntimeType* ch = &CanNm_Channels[i];
-                PduLengthType length = PduInfoPtr->SduLength;
+            for (k = 0u; (retDone == FALSE) && (k < cfg->NumRxPdus); k++) {
+                if (cfg->RxPduIds[k] == RxPduId) {
+                    CanNm_ChannelRuntimeType* ch = &CanNm_Channels[i];
+                    PduLengthType length = PduInfoPtr->SduLength;
 
-                if (length > cfg->PduLength) {
-                    length = cfg->PduLength;
+                    if (length > cfg->PduLength) {
+                        length = cfg->PduLength;
+                    }
+                    SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
+                    (void)memcpy(ch->RxPdu, PduInfoPtr->SduDataPtr, length);    /* SWS_CanNm_00035 */
+                    ch->RxLatched = TRUE;
+                    SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
+                    retDone = TRUE;
                 }
-                SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
-                (void)memcpy(ch->RxPdu, PduInfoPtr->SduDataPtr, length);    /* SWS_CanNm_00035 */
-                ch->RxLatched = TRUE;
-                SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
-                return;
             }
         }
+        if (retDone == FALSE) {
+            CANNM_DET_REPORT(CANNM_SID_RX_INDICATION, CANNM_E_INVALID_PDUID);
+        }
     }
-    CANNM_DET_REPORT(CANNM_SID_RX_INDICATION, CANNM_E_INVALID_PDUID);
 }
 
 void CanNm_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)
 {
+    boolean retDone = FALSE;
     uint8 i;
 
     if (CanNm_Initialized == FALSE) {
         CANNM_DET_REPORT(CANNM_SID_TX_CONFIRMATION, CANNM_E_UNINIT);
-        return;
-    }
-    for (i = 0u; i < CanNm_ConfigPtr->NumChannels; i++) {
-        if (CanNm_ConfigPtr->Channels[i].TxConfirmationPduId == TxPduId) {
-            /* With immediate Tx confirmation the request already counted (SWS_CanNm_00073). */
-            if ((CanNm_ConfigPtr->ImmediateTxConfEnabled == FALSE) &&
-                (CanNm_ConfigPtr->PassiveModeEnabled == FALSE)) {
-                SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
-                if (result == E_OK) {
-                    CanNm_Channels[i].TxOkLatched = TRUE;
-                } else {
-                    CanNm_Channels[i].TxFailedLatched = TRUE;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < CanNm_ConfigPtr->NumChannels); i++) {
+            if (CanNm_ConfigPtr->Channels[i].TxConfirmationPduId == TxPduId) {
+                /* With immediate Tx confirmation the request already counted (SWS_CanNm_00073). */
+                if ((CanNm_ConfigPtr->ImmediateTxConfEnabled == FALSE) &&
+                    (CanNm_ConfigPtr->PassiveModeEnabled == FALSE)) {
+                    SchM_Enter_CanNm_CANNM_EXCLUSIVE_AREA_0();
+                    if (result == E_OK) {
+                        CanNm_Channels[i].TxOkLatched = TRUE;
+                    } else {
+                        CanNm_Channels[i].TxFailedLatched = TRUE;
+                    }
+                    SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
                 }
-                SchM_Exit_CanNm_CANNM_EXCLUSIVE_AREA_0();
+                retDone = TRUE;
             }
-            return;
+        }
+        if (retDone == FALSE) {
+            CANNM_DET_REPORT(CANNM_SID_TX_CONFIRMATION, CANNM_E_INVALID_PDUID);
         }
     }
-    CANNM_DET_REPORT(CANNM_SID_TX_CONFIRMATION, CANNM_E_INVALID_PDUID);
 }
 
 /* ------------------------------------------------------------------------- */

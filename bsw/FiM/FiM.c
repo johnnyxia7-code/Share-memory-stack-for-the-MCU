@@ -127,6 +127,7 @@ void FiM_DemInit(void)
 Std_ReturnType FiM_GetFunctionPermission(FiM_FunctionIdType FID, boolean* Permission)
 {
     Std_ReturnType retVal;
+
     if (Permission == NULL_PTR) {
         FIM_DET(FIM_SID_GETFUNCTIONPERMISSION, FIM_E_PARAM_POINTER);
         retVal = E_NOT_OK;
@@ -152,6 +153,7 @@ Std_ReturnType FiM_GetFunctionPermission(FiM_FunctionIdType FID, boolean* Permis
 Std_ReturnType FiM_SetFunctionAvailable(FiM_FunctionIdType FID, boolean Availability)
 {
     Std_ReturnType retVal;
+
     if (FiM_State == FIM_STATE_UNINIT) {
         FIM_DET(FIM_SID_SETFUNCTIONAVAILABLE, FIM_E_UNINIT);
         retVal = E_NOT_OK;

@@ -25,6 +25,7 @@ Std_ReturnType MemIf_Read(uint16 DeviceIndex, uint16 BlockNumber, uint16 BlockOf
                           uint8* DataBufferPtr, uint16 Length)
 {
     Std_ReturnType retVal;
+
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_READ, MEMIF_E_PARAM_DEVICE);
         retVal = E_NOT_OK;
@@ -38,6 +39,7 @@ Std_ReturnType MemIf_Read(uint16 DeviceIndex, uint16 BlockNumber, uint16 BlockOf
 Std_ReturnType MemIf_Write(uint16 DeviceIndex, uint16 BlockNumber, const uint8* DataBufferPtr)
 {
     Std_ReturnType retVal;
+
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_WRITE, MEMIF_E_PARAM_DEVICE);
         retVal = E_NOT_OK;
@@ -92,6 +94,7 @@ MemIf_StatusType MemIf_GetStatus(uint16 DeviceIndex)
 MemIf_JobResultType MemIf_GetJobResult(uint16 DeviceIndex)
 {
     MemIf_JobResultType retVal;
+
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_GET_JOB_RESULT, MEMIF_E_PARAM_DEVICE);
         retVal = MEMIF_JOB_FAILED;
@@ -105,6 +108,7 @@ MemIf_JobResultType MemIf_GetJobResult(uint16 DeviceIndex)
 Std_ReturnType MemIf_InvalidateBlock(uint16 DeviceIndex, uint16 BlockNumber)
 {
     Std_ReturnType retVal;
+
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_INVALIDATE_BLOCK, MEMIF_E_PARAM_DEVICE);
         retVal = E_NOT_OK;
@@ -118,6 +122,7 @@ Std_ReturnType MemIf_InvalidateBlock(uint16 DeviceIndex, uint16 BlockNumber)
 Std_ReturnType MemIf_EraseImmediateBlock(uint16 DeviceIndex, uint16 BlockNumber)
 {
     Std_ReturnType retVal;
+
     if (DeviceIndex >= MEMIF_NUMBER_OF_DEVICES) {
         MEMIF_DET_REPORT(MEMIF_SID_ERASE_IMMEDIATE_BLOCK, MEMIF_E_PARAM_DEVICE);
         retVal = E_NOT_OK;

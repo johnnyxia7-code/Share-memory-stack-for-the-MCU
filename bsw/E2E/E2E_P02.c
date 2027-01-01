@@ -86,6 +86,7 @@ static E2E_P02CheckStatusType E2E_P02_ProcessCounter(const E2E_P02ConfigType* Co
 Std_ReturnType E2E_P02ProtectInit(E2E_P02ProtectStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -123,6 +124,7 @@ Std_ReturnType E2E_P02Protect(const E2E_P02ConfigType* ConfigPtr, E2E_P02Protect
 Std_ReturnType E2E_P02CheckInit(E2E_P02CheckStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {

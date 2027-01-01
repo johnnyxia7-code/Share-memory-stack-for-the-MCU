@@ -504,6 +504,7 @@ static void SomeIpXf_WriteHeader(uint8* buffer, uint16 clientId, uint16 sessionI
 static uint8 SomeIpXf_CheckHeader(const uint8* buffer, uint32 bufferLength, uint8 interfaceVersion)
 {
     uint8 retVal;
+
     if (bufferLength < SOMEIPXF_HEADER_LENGTH) {
         retVal = E_SER_MALFORMED_MESSAGE;
     } else if (buffer[SOMEIPXF_HDR_PROTOCOL_VERSION] != SOMEIPXF_PROTOCOL_VERSION) {
@@ -529,6 +530,7 @@ static void SomeIpXf_ReadTransactionHandle(const uint8* buffer, Rte_Cs_Transacti
 static boolean SomeIpXf_EntryOk(boolean pointersValid, uint8 apiId)
 {
     boolean retVal;
+
     if (SomeIpXf_Initialized == FALSE) {
         SOMEIPXF_DET_REPORT(apiId, SOMEIPXF_E_UNINIT);
         retVal = FALSE;
@@ -579,6 +581,8 @@ static uint8 SomeIpXf_SerializeArgs(uint8* buffer, uint32 bufferSize, uint32* bu
 static uint8 SomeIpXf_DeserializeArgs(const uint8* buffer, uint32 bufferLength, SomeIpXf_ByteOrderType byteOrder,
                                       const SomeIpXf_TypeType* const* types, void* const* args, uint8 numArgs)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     SomeIpXf_ReaderType r;
     uint8               i;
 
@@ -589,14 +593,20 @@ static uint8 SomeIpXf_DeserializeArgs(const uint8* buffer, uint32 bufferLength, 
     r.bigEndian    = (boolean)(byteOrder == SOMEIPXF_BIG_ENDIAN);
     r.ok           = TRUE;
 
-    for (i = 0u; i < numArgs; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < numArgs); i++) {
         if ((types == NULL_PTR) || (args == NULL_PTR) || (args[i] == NULL_PTR)) {
-            return E_SER_GENERIC_ERROR;
+            retVal = E_SER_GENERIC_ERROR;
+            retDone = TRUE;
+        } else {
+            SomeIpXf_Deserialize(&r, types[i], (uint8*)args[i]);
         }
-        SomeIpXf_Deserialize(&r, types[i], (uint8*)args[i]);
     }
-    /* Data behind the known arguments is ignored (SWS_SomeIpXf_00016, 00169). */
-    return (r.ok == TRUE) ? (uint8)E_OK : (uint8)E_SER_MALFORMED_MESSAGE;
+    if (retDone == FALSE) {
+        /* Data behind the known arguments is ignored (SWS_SomeIpXf_00016, 00169). */
+        retVal = (r.ok == TRUE) ? (uint8)E_OK : (uint8)E_SER_MALFORMED_MESSAGE;
+    }
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -644,28 +654,36 @@ Std_ReturnType SomeIpXf_ExtractProtocolHeaderFields(const uint8* buffer, uint32 
                                                     Std_MessageTypeType* messageType,
                                                     Std_MessageResultType* messageResult)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     uint8 type;
 
     if ((buffer == NULL_PTR) || (messageType == NULL_PTR) || (messageResult == NULL_PTR)) {
         SOMEIPXF_DET_REPORT(SOMEIPXF_SID_EXTRACT_HEADER_FIELDS, SOMEIPXF_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    if ((bufferLength < SOMEIPXF_HEADER_LENGTH) ||                                  /* SWS_SomeIpXf_00297 */
-        (buffer[SOMEIPXF_HDR_PROTOCOL_VERSION] != SOMEIPXF_PROTOCOL_VERSION)) {    /* SWS_SomeIpXf_00298 */
-        return E_NOT_OK;
-    }
-    type = buffer[SOMEIPXF_HDR_MESSAGE_TYPE];
-    if (type == SOMEIPXF_MESSAGE_TYPE_REQUEST) {
-        *messageType = STD_MESSAGETYPE_REQUEST;
-    } else if ((type == SOMEIPXF_MESSAGE_TYPE_RESPONSE) || (type == SOMEIPXF_MESSAGE_TYPE_ERROR)) {
-        *messageType = STD_MESSAGETYPE_RESPONSE;
+        retVal = E_NOT_OK;
+    } else if ((bufferLength < SOMEIPXF_HEADER_LENGTH) ||                                  /* SWS_SomeIpXf_00297 */
+        (buffer[SOMEIPXF_HDR_PROTOCOL_VERSION] != SOMEIPXF_PROTOCOL_VERSION)) {
+        /* SWS_SomeIpXf_00298 */
+        retVal = E_NOT_OK;
     } else {
-        return E_NOT_OK;                                                            /* SWS_SomeIpXf_00299 */
+        type = buffer[SOMEIPXF_HDR_MESSAGE_TYPE];
+        if (type == SOMEIPXF_MESSAGE_TYPE_REQUEST) {
+            *messageType = STD_MESSAGETYPE_REQUEST;
+        } else if ((type == SOMEIPXF_MESSAGE_TYPE_RESPONSE) || (type == SOMEIPXF_MESSAGE_TYPE_ERROR)) {
+            *messageType = STD_MESSAGETYPE_RESPONSE;
+        } else {
+            retVal = E_NOT_OK;                                                            /* SWS_SomeIpXf_00299 */
+            retDone = TRUE;
+        }
+        if (retDone == FALSE) {
+            *messageResult = ((type == SOMEIPXF_MESSAGE_TYPE_ERROR) || (buffer[SOMEIPXF_HDR_RETURN_CODE] != 0u))
+                                 ? (Std_MessageResultType)STD_MESSAGERESULT_ERROR
+                                 : (Std_MessageResultType)STD_MESSAGERESULT_OK;
+            retVal = E_OK;
+        }
     }
-    *messageResult = ((type == SOMEIPXF_MESSAGE_TYPE_ERROR) || (buffer[SOMEIPXF_HDR_RETURN_CODE] != 0u))
-                         ? (Std_MessageResultType)STD_MESSAGERESULT_ERROR
-                         : (Std_MessageResultType)STD_MESSAGERESULT_OK;
-    return E_OK;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -801,42 +819,49 @@ uint8 SomeIpXf_CS_SerializeResponse(const SomeIpXf_CSConfigType* config,
                                     uint8* buffer, uint32* bufferLength, Std_ReturnType returnValue,
                                     const void* const* args)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     uint8 returnCode = E_OK;
     uint8 result;
 
     if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
                                    (buffer != NULL_PTR) && (bufferLength != NULL_PTR)),
                          SOMEIPXF_SID_TRANSFORMER) == FALSE) {
-        return E_SER_GENERIC_ERROR;
-    }
-
-    if ((config->autonomousErrorReaction == TRUE) && (returnValue >= 0x80u)) {
+        retVal = E_SER_GENERIC_ERROR;
+    } else if ((config->autonomousErrorReaction == TRUE) && (returnValue >= 0x80u)) {
         /* SWS_SomeIpXf_00201: header only, return code = error - 0x80. */
         if (config->bufferSize < SOMEIPXF_HEADER_LENGTH) {
-            return E_SER_GENERIC_ERROR;
+            retVal = E_SER_GENERIC_ERROR;
+        } else {
+            SomeIpXf_WriteHeader(buffer, TransactionHandle->clientId, TransactionHandle->sequenceCounter,
+                                 config->interfaceVersion, SOMEIPXF_MESSAGE_TYPE_RESPONSE,
+                                 (uint8)(returnValue - 0x80u));
+            *bufferLength = SOMEIPXF_HEADER_LENGTH;
+            retVal = E_OK;                                                    /* SWS_SomeIpXf_00202 */
         }
-        SomeIpXf_WriteHeader(buffer, TransactionHandle->clientId, TransactionHandle->sequenceCounter,
-                             config->interfaceVersion, SOMEIPXF_MESSAGE_TYPE_RESPONSE,
-                             (uint8)(returnValue - 0x80u));
-        *bufferLength = SOMEIPXF_HEADER_LENGTH;
-        return E_OK;                                                    /* SWS_SomeIpXf_00202 */
+    } else {
+        if (config->hasPossibleErrors == TRUE) {
+            if (returnValue >= 0x40u) {
+                retVal = E_SER_GENERIC_ERROR;         /* not an application error (range 0x01..0x3F) */
+                retDone = TRUE;
+            } else if (returnValue != E_OK) {
+                returnCode = (uint8)(returnValue + SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET);   /* SWS_SomeIpXf_00107 */
+            } else {
+                /* nothing to do */
+            }
+        }
+        if (retDone == FALSE) {
+            result = SomeIpXf_SerializeArgs(buffer, config->bufferSize, bufferLength, config->byteOrder,
+                                            config->responseArgs, args, config->numResponseArgs);
+            if (result == E_OK) {
+                SomeIpXf_WriteHeader(buffer, TransactionHandle->clientId, TransactionHandle->sequenceCounter,
+                                     config->interfaceVersion, SOMEIPXF_MESSAGE_TYPE_RESPONSE, returnCode);
+            }
+            retVal = result;
+        }
     }
 
-    if (config->hasPossibleErrors == TRUE) {
-        if (returnValue >= 0x40u) {
-            return E_SER_GENERIC_ERROR;         /* not an application error (range 0x01..0x3F) */
-        }
-        if (returnValue != E_OK) {
-            returnCode = (uint8)(returnValue + SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET);   /* SWS_SomeIpXf_00107 */
-        }
-    }
-    result = SomeIpXf_SerializeArgs(buffer, config->bufferSize, bufferLength, config->byteOrder,
-                                    config->responseArgs, args, config->numResponseArgs);
-    if (result == E_OK) {
-        SomeIpXf_WriteHeader(buffer, TransactionHandle->clientId, TransactionHandle->sequenceCounter,
-                             config->interfaceVersion, SOMEIPXF_MESSAGE_TYPE_RESPONSE, returnCode);
-    }
-    return result;
+    return retVal;
 }
 
 uint8 SomeIpXf_CS_DeserializeResponse(const SomeIpXf_CSConfigType* config,
@@ -844,46 +869,49 @@ uint8 SomeIpXf_CS_DeserializeResponse(const SomeIpXf_CSConfigType* config,
                                       const uint8* buffer, uint32 bufferLength,
                                       Std_ReturnType* returnValue, void* const* args)
 {
+    uint8 retVal;
     uint8 result;
     uint8 returnCode;
 
     if ((buffer == NULL_PTR) && (bufferLength == 0u)) {
-        return E_NO_DATA;
-    }
-    if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
+        retVal = E_NO_DATA;
+    } else if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
                                    (buffer != NULL_PTR)), SOMEIPXF_SID_INV_TRANSFORMER) == FALSE) {
-        return E_SER_GENERIC_ERROR;
-    }
-    result = SomeIpXf_CheckHeader(buffer, bufferLength, config->interfaceVersion);
-    if (result != E_OK) {
-        return result;
-    }
-    if ((buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != SOMEIPXF_MESSAGE_TYPE_RESPONSE) &&
-        (buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != SOMEIPXF_MESSAGE_TYPE_ERROR)) {
-        return E_SER_WRONG_MESSAGE_TYPE;
-    }
-    SomeIpXf_ReadTransactionHandle(buffer, TransactionHandle);
-
-    returnCode = buffer[SOMEIPXF_HDR_RETURN_CODE];
-    if ((returnCode != E_OK) && (returnCode <= SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET)) {
-        /* The server reported a SOME/IP level error (e.g. an autonomous error
-         * response): no payload; the error is handed on as hard transformer
-         * error in the 0x80 range, mirroring SWS_SomeIpXf_00201.              */
-        if (returnValue != NULL_PTR) {
-            *returnValue = (Std_ReturnType)(returnCode + 0x80u);
-        }
-        return (uint8)(returnCode + 0x80u);
-    }
-    if (returnCode != E_OK) {
-        if ((returnValue == NULL_PTR) || (config->hasPossibleErrors == FALSE)) {
-            return E_SER_GENERIC_ERROR;         /* application error although none is defined */
-        }
-        *returnValue = (Std_ReturnType)(returnCode - SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET);
-    } else if (returnValue != NULL_PTR) {
-        *returnValue = E_OK;
+        retVal = E_SER_GENERIC_ERROR;
     } else {
-        /* no return value transported */
+        result = SomeIpXf_CheckHeader(buffer, bufferLength, config->interfaceVersion);
+        if (result != E_OK) {
+            retVal = result;
+        } else if ((buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != SOMEIPXF_MESSAGE_TYPE_RESPONSE) &&
+            (buffer[SOMEIPXF_HDR_MESSAGE_TYPE] != SOMEIPXF_MESSAGE_TYPE_ERROR)) {
+            retVal = E_SER_WRONG_MESSAGE_TYPE;
+        } else {
+            SomeIpXf_ReadTransactionHandle(buffer, TransactionHandle);
+
+            returnCode = buffer[SOMEIPXF_HDR_RETURN_CODE];
+            if ((returnCode != E_OK) && (returnCode <= SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET)) {
+                /* The server reported a SOME/IP level error (e.g. an autonomous error
+                 * response): no payload; the error is handed on as hard transformer
+                 * error in the 0x80 range, mirroring SWS_SomeIpXf_00201.              */
+                if (returnValue != NULL_PTR) {
+                    *returnValue = (Std_ReturnType)(returnCode + 0x80u);
+                }
+                retVal = (uint8)(returnCode + 0x80u);
+            } else if ((returnCode != E_OK) && ((returnValue == NULL_PTR) || (config->hasPossibleErrors == FALSE))) {
+                retVal = E_SER_GENERIC_ERROR;             /* application error although none is defined */
+            } else {
+                if (returnCode != E_OK) {
+                    *returnValue = (Std_ReturnType)(returnCode - SOMEIPXF_RETURN_CODE_APP_ERROR_OFFSET);
+                } else if (returnValue != NULL_PTR) {
+                    *returnValue = E_OK;
+                } else {
+                    /* no return value transported */
+                }
+                retVal = SomeIpXf_DeserializeArgs(buffer, bufferLength, config->byteOrder, config->responseArgs, args,
+                                                config->numResponseArgs);
+            }
+        }
     }
-    return SomeIpXf_DeserializeArgs(buffer, bufferLength, config->byteOrder, config->responseArgs, args,
-                                    config->numResponseArgs);
+
+    return retVal;
 }

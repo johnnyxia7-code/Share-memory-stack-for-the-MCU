@@ -84,6 +84,7 @@ static uint8 E2E_P11_ComputeCrc(const E2E_P11ConfigType* Config, const uint8* Da
 Std_ReturnType E2E_P11ProtectInit(E2E_P11ProtectStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -98,6 +99,7 @@ Std_ReturnType E2E_P11Protect(const E2E_P11ConfigType* ConfigPtr, E2E_P11Protect
                               uint8* DataPtr, uint16 Length)
 {
     Std_ReturnType retVal;
+
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR) || (DataPtr == NULL_PTR)) {
         retVal = E2E_E_INPUTERR_NULL;
     } else if ((E2E_P11_InputValid(ConfigPtr, Length) == FALSE) || (StatePtr->Counter > E2E_P11_MAX_COUNTER)) {
@@ -119,6 +121,7 @@ Std_ReturnType E2E_P11Protect(const E2E_P11ConfigType* ConfigPtr, E2E_P11Protect
 Std_ReturnType E2E_P11CheckInit(E2E_P11CheckStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -133,59 +136,67 @@ Std_ReturnType E2E_P11CheckInit(E2E_P11CheckStateType* StatePtr)
 Std_ReturnType E2E_P11Check(const E2E_P11ConfigType* ConfigPtr, E2E_P11CheckStateType* StatePtr,
                             const uint8* DataPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
+
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if (((DataPtr == NULL_PTR) && (Length != 0u)) || ((DataPtr != NULL_PTR) && (Length == 0u))) {
-        return E2E_E_INPUTERR_WRONG;
-    }
-
-    if (DataPtr == NULL_PTR) {
-        StatePtr->Status = E2E_P11STATUS_NONEWDATA;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (((DataPtr == NULL_PTR) && (Length != 0u)) || ((DataPtr != NULL_PTR) && (Length == 0u))) {
+        retVal = E2E_E_INPUTERR_WRONG;
     } else {
-        uint8   receivedCounter;
-        boolean dataValid;
-
-        if (E2E_P11_InputValid(ConfigPtr, Length) == FALSE) {
-            return E2E_E_INPUTERR_WRONG;
-        }
-        receivedCounter = E2E_P11_ReadNibble(DataPtr, ConfigPtr->CounterOffset);
-
-        dataValid = (boolean)(DataPtr[ConfigPtr->CRCOffset / 8u] == E2E_P11_ComputeCrc(ConfigPtr, DataPtr, Length));
-        if ((dataValid != FALSE) && (ConfigPtr->DataIDMode == E2E_P11_DATAID_NIBBLE)) {
-            dataValid = (boolean)(E2E_P11_ReadNibble(DataPtr, ConfigPtr->DataIDNibbleOffset) ==
-                                  (uint8)((ConfigPtr->DataID >> 8) & 0x0Fu));
-        }
-        /* 0xF is the reserved invalid counter value and never sent by a profile 11 sender. */
-        if (receivedCounter > E2E_P11_MAX_COUNTER) {
-            dataValid = FALSE;
-        }
-
-        if (dataValid == FALSE) {
-            StatePtr->Status = E2E_P11STATUS_ERROR;
+        if (DataPtr == NULL_PTR) {
+            StatePtr->Status = E2E_P11STATUS_NONEWDATA;
         } else {
-            uint8 deltaCounter;
+            uint8   receivedCounter;
+            boolean dataValid;
 
-            /* difference with wrap-around after 0xE */
-            if (receivedCounter >= StatePtr->Counter) {
-                deltaCounter = (uint8)(receivedCounter - StatePtr->Counter);
+            if (E2E_P11_InputValid(ConfigPtr, Length) == FALSE) {
+                retVal = E2E_E_INPUTERR_WRONG;
+                retDone = TRUE;
             } else {
-                deltaCounter = (uint8)((E2E_P11_COUNTER_MODULO + receivedCounter) - StatePtr->Counter);
-            }
+                receivedCounter = E2E_P11_ReadNibble(DataPtr, ConfigPtr->CounterOffset);
 
-            if (deltaCounter > ConfigPtr->MaxDeltaCounter) {
-                StatePtr->Status = E2E_P11STATUS_WRONGSEQUENCE;
-            } else if (deltaCounter == 0u) {
-                StatePtr->Status = E2E_P11STATUS_REPEATED;
-            } else if (deltaCounter == 1u) {
-                StatePtr->Status = E2E_P11STATUS_OK;
-            } else {
-                StatePtr->Status = E2E_P11STATUS_OKSOMELOST;
+                dataValid = (boolean)(DataPtr[ConfigPtr->CRCOffset / 8u] == E2E_P11_ComputeCrc(ConfigPtr, DataPtr, Length));
+                if ((dataValid != FALSE) && (ConfigPtr->DataIDMode == E2E_P11_DATAID_NIBBLE)) {
+                    dataValid = (boolean)(E2E_P11_ReadNibble(DataPtr, ConfigPtr->DataIDNibbleOffset) ==
+                                          (uint8)((ConfigPtr->DataID >> 8) & 0x0Fu));
+                }
+                /* 0xF is the reserved invalid counter value and never sent by a profile 11 sender. */
+                if (receivedCounter > E2E_P11_MAX_COUNTER) {
+                    dataValid = FALSE;
+                }
+
+                if (dataValid == FALSE) {
+                    StatePtr->Status = E2E_P11STATUS_ERROR;
+                } else {
+                    uint8 deltaCounter;
+
+                    /* difference with wrap-around after 0xE */
+                    if (receivedCounter >= StatePtr->Counter) {
+                        deltaCounter = (uint8)(receivedCounter - StatePtr->Counter);
+                    } else {
+                        deltaCounter = (uint8)((E2E_P11_COUNTER_MODULO + receivedCounter) - StatePtr->Counter);
+                    }
+
+                    if (deltaCounter > ConfigPtr->MaxDeltaCounter) {
+                        StatePtr->Status = E2E_P11STATUS_WRONGSEQUENCE;
+                    } else if (deltaCounter == 0u) {
+                        StatePtr->Status = E2E_P11STATUS_REPEATED;
+                    } else if (deltaCounter == 1u) {
+                        StatePtr->Status = E2E_P11STATUS_OK;
+                    } else {
+                        StatePtr->Status = E2E_P11STATUS_OKSOMELOST;
+                    }
+                    StatePtr->Counter = receivedCounter;
+                }
             }
-            StatePtr->Counter = receivedCounter;
+        }
+        if (retDone == FALSE) {
+            retVal = E2E_E_OK;
         }
     }
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 E2E_PCheckStatusType E2E_P11MapStatusToSM(Std_ReturnType CheckReturn, E2E_P11CheckStatusType Status)

@@ -149,6 +149,7 @@ static boolean E2E_SM_InitTooFewOk(const E2E_SMCheckStateType* State, const E2E_
 Std_ReturnType E2E_SMCheckInit(E2E_SMCheckStateType* StatePtr, const E2E_SMConfigType* ConfigPtr)
 {
     Std_ReturnType retVal;
+
     if ((StatePtr == NULL_PTR) || (ConfigPtr == NULL_PTR)) {
         retVal = E2E_E_INPUTERR_NULL;
     } else if (StatePtr->ProfileStatusWindow == NULL_PTR) {

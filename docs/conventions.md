@@ -85,3 +85,11 @@ include path and supplies the `<Module>_Cfg.h` files.
   as a byte is converted with a comparison, never copied into a `boolean`.
 * Static code analysis and the accepted deviations from MISRA C:2012 are
   recorded in [misra.md](misra.md).
+
+## Control flow
+
+* A function has one `return` statement, at its end. Its result is collected
+  in the local variable `retVal`; `retDone` marks that the result is final
+  where the decision falls inside a loop or a `switch`.
+* An `if` / `else if` chain ends with an `else`, and every `switch` clause
+  ends with `break`.

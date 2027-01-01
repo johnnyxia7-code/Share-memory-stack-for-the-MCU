@@ -55,17 +55,24 @@ static Fls_AddressType       Fls_TotalEnd;        /* one past the last valid one
 /* Returns the sector range that contains Address, or NULL_PTR. */
 static const Fls_SectorType* Fls_FindRange(Fls_AddressType Address)
 {
+    const Fls_SectorType* retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < Fls_ConfigPtr->SectorListSize; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < Fls_ConfigPtr->SectorListSize); i++) {
         const Fls_SectorType* range = &Fls_ConfigPtr->SectorList[i];
         Fls_AddressType end = range->StartAddress + ((Fls_LengthType)range->NumberOfSectors * range->SectorSize);
 
         if ((Address >= range->StartAddress) && (Address < end)) {
-            return range;
+            retVal = range;
+            retDone = TRUE;
         }
     }
-    return NULL_PTR;
+    if (retDone == FALSE) {
+        retVal = NULL_PTR;
+    }
+
+    return retVal;
 }
 
 static boolean Fls_IsSectorStart(Fls_AddressType Address)
@@ -79,6 +86,7 @@ static boolean Fls_IsSectorStart(Fls_AddressType Address)
 static boolean Fls_IsSectorEnd(Fls_AddressType Address)
 {
     boolean retVal;
+
     if (Address == Fls_TotalEnd) {
         retVal = TRUE;
     } else {
@@ -99,6 +107,7 @@ static boolean Fls_IsPageStart(Fls_AddressType Address)
 static boolean Fls_IsPageEnd(Fls_AddressType Address)
 {
     boolean retVal;
+
     if (Address == Fls_TotalEnd) {
         retVal = TRUE;
     } else {
@@ -116,27 +125,35 @@ static boolean Fls_IsRangeValid(Fls_AddressType Address, Fls_LengthType Length)
 
 static boolean Fls_IsConfigValid(const Fls_ConfigType* ConfigPtr)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     Fls_AddressType expected;
     uint8 i;
 
     if ((ConfigPtr == NULL_PTR) || (ConfigPtr->SectorList == NULL_PTR) || (ConfigPtr->SectorListSize == 0u)) {
-        return FALSE;
-    }
-    if ((ConfigPtr->MaxReadNormalMode == 0u) || (ConfigPtr->MaxReadFastMode == 0u) ||
+        retVal = FALSE;
+    } else if ((ConfigPtr->MaxReadNormalMode == 0u) || (ConfigPtr->MaxReadFastMode == 0u) ||
         (ConfigPtr->MaxWriteNormalMode == 0u) || (ConfigPtr->MaxWriteFastMode == 0u)) {
-        return FALSE;
-    }
-    expected = ConfigPtr->SectorList[0].StartAddress;
-    for (i = 0u; i < ConfigPtr->SectorListSize; i++) {
-        const Fls_SectorType* range = &ConfigPtr->SectorList[i];
+        retVal = FALSE;
+    } else {
+        expected = ConfigPtr->SectorList[0].StartAddress;
+        for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->SectorListSize); i++) {
+            const Fls_SectorType* range = &ConfigPtr->SectorList[i];
 
-        if ((range->SectorSize == 0u) || (range->PageSize == 0u) || (range->NumberOfSectors == 0u) ||
-            ((range->SectorSize % range->PageSize) != 0u) || (range->StartAddress != expected)) {
-            return FALSE;
+            if ((range->SectorSize == 0u) || (range->PageSize == 0u) || (range->NumberOfSectors == 0u) ||
+                ((range->SectorSize % range->PageSize) != 0u) || (range->StartAddress != expected)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else {
+                expected = range->StartAddress + ((Fls_LengthType)range->NumberOfSectors * range->SectorSize);
+            }
         }
-        expected = range->StartAddress + ((Fls_LengthType)range->NumberOfSectors * range->SectorSize);
+        if (retDone == FALSE) {
+            retVal = (boolean)(expected <= Fls_Hw_GetSize());
+        }
     }
-    return (boolean)(expected <= Fls_Hw_GetSize());
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -188,11 +205,13 @@ static Std_ReturnType Fls_StartJob(uint8 ServiceId, Fls_JobType Job, Fls_Address
 /* Returns TRUE if the given flash area holds only erased cells. */
 static Std_ReturnType Fls_CheckBlank(Fls_AddressType Address, Fls_LengthType Length, boolean* IsBlank)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     uint8 scratch[FLS_SCRATCH_SIZE];
     Fls_LengthType done = 0u;
 
     *IsBlank = TRUE;
-    while (done < Length) {
+    while ((retDone == FALSE) && (done < Length)) {
         Fls_LengthType chunk = Length - done;
         Fls_LengthType i;
 
@@ -200,79 +219,131 @@ static Std_ReturnType Fls_CheckBlank(Fls_AddressType Address, Fls_LengthType Len
             chunk = FLS_SCRATCH_SIZE;
         }
         if (Fls_Hw_Read(Address + done, scratch, chunk) != E_OK) {
-            return E_NOT_OK;
-        }
-        for (i = 0u; i < chunk; i++) {
-            if (scratch[i] != FLS_ERASED_VALUE) {
-                *IsBlank = FALSE;
-                return E_OK;
+            retVal = E_NOT_OK;
+            retDone = TRUE;
+        } else {
+            for (i = 0u; (retDone == FALSE) && (i < chunk); i++) {
+                if (scratch[i] != FLS_ERASED_VALUE) {
+                    *IsBlank = FALSE;
+                    retVal = E_OK;
+                    retDone = TRUE;
+                }
+            }
+            if (retDone == FALSE) {
+                done += chunk;
             }
         }
-        done += chunk;
     }
-    return E_OK;
+    if (retDone == FALSE) {
+        retVal = E_OK;
+    }
+
+    return retVal;
 }
 
 /* Returns TRUE if the given flash area equals the buffer. */
 static Std_ReturnType Fls_CheckEqual(Fls_AddressType Address, const uint8* Data, Fls_LengthType Length,
                                      boolean* IsEqual)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     uint8 scratch[FLS_SCRATCH_SIZE];
     Fls_LengthType done = 0u;
 
     *IsEqual = TRUE;
-    while (done < Length) {
+    while ((retDone == FALSE) && (done < Length)) {
         Fls_LengthType chunk = Length - done;
 
         if (chunk > FLS_SCRATCH_SIZE) {
             chunk = FLS_SCRATCH_SIZE;
         }
         if (Fls_Hw_Read(Address + done, scratch, chunk) != E_OK) {
-            return E_NOT_OK;
-        }
-        if (memcmp(scratch, &Data[done], (size_t)chunk) != 0) {
+            retVal = E_NOT_OK;
+            retDone = TRUE;
+        } else if (memcmp(scratch, &Data[done], (size_t)chunk) != 0) {
             *IsEqual = FALSE;
-            return E_OK;
+            retVal = E_OK;
+            retDone = TRUE;
+        } else {
+            done += chunk;
         }
-        done += chunk;
     }
-    return E_OK;
+    if (retDone == FALSE) {
+        retVal = E_OK;
+    }
+
+    return retVal;
+}
+
+/* TRUE if an erased area is blank; always TRUE without erase verification. */
+static boolean Fls_EraseVerified(Fls_AddressType address, Fls_LengthType length)
+{
+    boolean verified = TRUE;
+
+#if (FLS_ERASE_VERIFICATION_ENABLED == STD_ON)
+    boolean isBlank = FALSE;
+
+    if ((Fls_CheckBlank(address, length, &isBlank) != E_OK) || (isBlank == FALSE)) {
+        FLS_RUNTIME_ERROR(FLS_SID_MAIN_FUNCTION, FLS_E_VERIFY_ERASE_FAILED);
+        verified = FALSE;
+    }
+#else
+    (void)address;
+    (void)length;
+#endif
+    return verified;
+}
+
+/* TRUE if a programmed area holds the source data; always TRUE without write verification. */
+static boolean Fls_WriteVerified(Fls_AddressType address, const uint8* source, Fls_LengthType length)
+{
+    boolean verified = TRUE;
+
+#if (FLS_WRITE_VERIFICATION_ENABLED == STD_ON)
+    boolean isEqual = FALSE;
+
+    if ((Fls_CheckEqual(address, source, length, &isEqual) != E_OK) || (isEqual == FALSE)) {
+        FLS_RUNTIME_ERROR(FLS_SID_MAIN_FUNCTION, FLS_E_VERIFY_WRITE_FAILED);
+        verified = FALSE;
+    }
+#else
+    (void)address;
+    (void)source;
+    (void)length;
+#endif
+    return verified;
 }
 
 static void Fls_ProcessErase(void)
 {
+    boolean retDone = FALSE;
     uint16 budget = (Fls_Mode == MEMIF_MODE_FAST) ? Fls_ConfigPtr->MaxEraseFastMode
                                                   : Fls_ConfigPtr->MaxEraseNormalMode;
 
     if (budget == 0u) {
         budget = 1u;
     }
-    while ((budget > 0u) && (Fls_JobRemaining > 0u)) {
+    while ((retDone == FALSE) && ((budget > 0u) && (Fls_JobRemaining > 0u))) {
         const Fls_SectorType* range = Fls_FindRange(Fls_JobAddress);
         Fls_LengthType sectorSize = range->SectorSize;
 
         if (Fls_Hw_EraseSector(Fls_JobAddress, sectorSize) != E_OK) {
             FLS_TRANSIENT(FLS_SID_MAIN_FUNCTION, FLS_E_ERASE_FAILED);
             Fls_FinishJob(MEMIF_JOB_FAILED);
-            return;
+            retDone = TRUE;
+        } else if (Fls_EraseVerified(Fls_JobAddress, sectorSize) == FALSE) {
+            Fls_FinishJob(MEMIF_JOB_FAILED);
+            retDone = TRUE;
+        } else {
+            Fls_JobAddress   += sectorSize;
+            Fls_JobRemaining -= sectorSize;
+            budget--;
         }
-#if (FLS_ERASE_VERIFICATION_ENABLED == STD_ON)
-        {
-            boolean isBlank = FALSE;
-
-            if ((Fls_CheckBlank(Fls_JobAddress, sectorSize, &isBlank) != E_OK) || (isBlank == FALSE)) {
-                FLS_RUNTIME_ERROR(FLS_SID_MAIN_FUNCTION, FLS_E_VERIFY_ERASE_FAILED);
-                Fls_FinishJob(MEMIF_JOB_FAILED);
-                return;
-            }
-        }
-#endif
-        Fls_JobAddress   += sectorSize;
-        Fls_JobRemaining -= sectorSize;
-        budget--;
     }
-    if (Fls_JobRemaining == 0u) {
-        Fls_FinishJob(MEMIF_JOB_OK);
+    if (retDone == FALSE) {
+        if (Fls_JobRemaining == 0u) {
+            Fls_FinishJob(MEMIF_JOB_OK);
+        }
     }
 }
 
@@ -301,29 +372,21 @@ static void Fls_ProcessWrite(void)
     if (Fls_Hw_Program(Fls_JobAddress, Fls_JobSource, chunk) != E_OK) {
         FLS_TRANSIENT(FLS_SID_MAIN_FUNCTION, FLS_E_WRITE_FAILED);
         Fls_FinishJob(MEMIF_JOB_FAILED);
-        return;
-    }
-#if (FLS_WRITE_VERIFICATION_ENABLED == STD_ON)
-    {
-        boolean isEqual = FALSE;
-
-        if ((Fls_CheckEqual(Fls_JobAddress, Fls_JobSource, chunk, &isEqual) != E_OK) || (isEqual == FALSE)) {
-            FLS_RUNTIME_ERROR(FLS_SID_MAIN_FUNCTION, FLS_E_VERIFY_WRITE_FAILED);
-            Fls_FinishJob(MEMIF_JOB_FAILED);
-            return;
+    } else if (Fls_WriteVerified(Fls_JobAddress, Fls_JobSource, chunk) == FALSE) {
+        Fls_FinishJob(MEMIF_JOB_FAILED);
+    } else {
+        Fls_JobAddress   += chunk;
+        Fls_JobSource     = &Fls_JobSource[chunk];
+        Fls_JobRemaining -= chunk;
+        if (Fls_JobRemaining == 0u) {
+            Fls_FinishJob(MEMIF_JOB_OK);
         }
-    }
-#endif
-    Fls_JobAddress   += chunk;
-    Fls_JobSource     = &Fls_JobSource[chunk];
-    Fls_JobRemaining -= chunk;
-    if (Fls_JobRemaining == 0u) {
-        Fls_FinishJob(MEMIF_JOB_OK);
     }
 }
 
 static void Fls_ProcessReadLike(void)
 {
+    boolean retDone = FALSE;
     Fls_LengthType chunk = (Fls_Mode == MEMIF_MODE_FAST) ? Fls_ConfigPtr->MaxReadFastMode
                                                          : Fls_ConfigPtr->MaxReadNormalMode;
 
@@ -335,40 +398,43 @@ static void Fls_ProcessReadLike(void)
         if (Fls_Hw_Read(Fls_JobAddress, Fls_JobTarget, chunk) != E_OK) {
             FLS_TRANSIENT(FLS_SID_MAIN_FUNCTION, FLS_E_READ_FAILED);
             Fls_FinishJob(MEMIF_JOB_FAILED);
-            return;
+            retDone = TRUE;
+        } else {
+            Fls_JobTarget = &Fls_JobTarget[chunk];
         }
-        Fls_JobTarget = &Fls_JobTarget[chunk];
     } else if (Fls_Job == FLS_JOB_COMPARE) {
         boolean isEqual = FALSE;
 
         if (Fls_CheckEqual(Fls_JobAddress, Fls_JobSource, chunk, &isEqual) != E_OK) {
             FLS_TRANSIENT(FLS_SID_MAIN_FUNCTION, FLS_E_COMPARE_FAILED);
             Fls_FinishJob(MEMIF_JOB_FAILED);
-            return;
-        }
-        if (isEqual == FALSE) {
+            retDone = TRUE;
+        } else if (isEqual == FALSE) {
             Fls_FinishJob(MEMIF_BLOCK_INCONSISTENT);
-            return;
+            retDone = TRUE;
+        } else {
+            Fls_JobSource = &Fls_JobSource[chunk];
         }
-        Fls_JobSource = &Fls_JobSource[chunk];
     } else {
         boolean isBlank = FALSE;
 
         if (Fls_CheckBlank(Fls_JobAddress, chunk, &isBlank) != E_OK) {
             FLS_TRANSIENT(FLS_SID_MAIN_FUNCTION, FLS_E_READ_FAILED);
             Fls_FinishJob(MEMIF_JOB_FAILED);
-            return;
-        }
-        if (isBlank == FALSE) {
+            retDone = TRUE;
+        } else if (isBlank == FALSE) {
             Fls_FinishJob(MEMIF_BLOCK_INCONSISTENT);
-            return;
+            retDone = TRUE;
+        } else {
+            /* nothing to do */
         }
     }
-
-    Fls_JobAddress   += chunk;
-    Fls_JobRemaining -= chunk;
-    if (Fls_JobRemaining == 0u) {
-        Fls_FinishJob(MEMIF_JOB_OK);
+    if (retDone == FALSE) {
+        Fls_JobAddress   += chunk;
+        Fls_JobRemaining -= chunk;
+        if (Fls_JobRemaining == 0u) {
+            Fls_FinishJob(MEMIF_JOB_OK);
+        }
     }
 }
 
@@ -401,6 +467,7 @@ void Fls_Init(const Fls_ConfigType* ConfigPtr)
 Std_ReturnType Fls_Erase(Fls_AddressType TargetAddress, Fls_LengthType Length)
 {
     Std_ReturnType retVal;
+
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_ERASE, FLS_E_UNINIT);
         retVal = E_NOT_OK;
@@ -421,6 +488,7 @@ Std_ReturnType Fls_Erase(Fls_AddressType TargetAddress, Fls_LengthType Length)
 Std_ReturnType Fls_Write(Fls_AddressType TargetAddress, const uint8* SourceAddressPtr, Fls_LengthType Length)
 {
     Std_ReturnType retVal;
+
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_WRITE, FLS_E_UNINIT);
         retVal = E_NOT_OK;
@@ -444,6 +512,7 @@ Std_ReturnType Fls_Write(Fls_AddressType TargetAddress, const uint8* SourceAddre
 Std_ReturnType Fls_Read(Fls_AddressType SourceAddress, uint8* TargetAddressPtr, Fls_LengthType Length)
 {
     Std_ReturnType retVal;
+
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_READ, FLS_E_UNINIT);
         retVal = E_NOT_OK;
@@ -466,6 +535,7 @@ Std_ReturnType Fls_Read(Fls_AddressType SourceAddress, uint8* TargetAddressPtr, 
 Std_ReturnType Fls_Compare(Fls_AddressType SourceAddress, const uint8* TargetAddressPtr, Fls_LengthType Length)
 {
     Std_ReturnType retVal;
+
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_COMPARE, FLS_E_UNINIT);
         retVal = E_NOT_OK;
@@ -488,6 +558,7 @@ Std_ReturnType Fls_Compare(Fls_AddressType SourceAddress, const uint8* TargetAdd
 Std_ReturnType Fls_BlankCheck(Fls_AddressType TargetAddress, Fls_LengthType Length)
 {
     Std_ReturnType retVal;
+
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_BLANK_CHECK, FLS_E_UNINIT);
         retVal = E_NOT_OK;
@@ -534,6 +605,7 @@ MemIf_StatusType Fls_GetStatus(void)
 MemIf_JobResultType Fls_GetJobResult(void)
 {
     MemIf_JobResultType retVal;
+
     if (Fls_Status == MEMIF_UNINIT) {
         FLS_DET_REPORT(FLS_SID_GET_JOB_RESULT, FLS_E_UNINIT);
         retVal = MEMIF_JOB_FAILED;

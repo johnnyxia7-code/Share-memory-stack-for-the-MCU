@@ -103,34 +103,48 @@ static CanSM_NetworkRuntimeType CanSM_Networks[CANSM_MAX_NETWORKS];
 /* ------------------------------------------------------------------------- */
 static uint8 CanSM_FindNetwork(NetworkHandleType network)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < CanSM_ConfigPtr->NumNetworks); i++) {
         if (CanSM_ConfigPtr->Networks[i].ComMNetworkHandle == network) {
-            return i;
+            retVal = i;
+            retDone = TRUE;
         }
     }
-    return CANSM_INVALID_INDEX;
+    if (retDone == FALSE) {
+        retVal = CANSM_INVALID_INDEX;
+    }
+
+    return retVal;
 }
 
 /* Finds the network and the position of a controller; TRUE if it is configured. */
 static boolean CanSM_FindController(uint8 ControllerId, uint8* NetworkIndex, uint8* ControllerIndex)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 n;
     uint8 c;
 
-    for (n = 0u; n < CanSM_ConfigPtr->NumNetworks; n++) {
+    for (n = 0u; (retDone == FALSE) && (n < CanSM_ConfigPtr->NumNetworks); n++) {
         const CanSM_NetworkConfigType* cfg = &CanSM_ConfigPtr->Networks[n];
 
-        for (c = 0u; c < cfg->NumControllers; c++) {
+        for (c = 0u; (retDone == FALSE) && (c < cfg->NumControllers); c++) {
             if (cfg->ControllerIds[c] == ControllerId) {
                 *NetworkIndex    = n;
                 *ControllerIndex = c;
-                return TRUE;
+                retVal = TRUE;
+                retDone = TRUE;
             }
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* Checks initialisation and network handle; returns the index or CANSM_INVALID_INDEX. */
@@ -199,16 +213,23 @@ static CanIf_PduModeType CanSM_TxOnPduMode(void)
 /* ------------------------------------------------------------------------- */
 static boolean CanSM_AllControllersIn(uint8 Index, Can_ControllerStateType Mode)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     const CanSM_NetworkConfigType*  cfg = &CanSM_ConfigPtr->Networks[Index];
     const CanSM_NetworkRuntimeType* rt  = &CanSM_Networks[Index];
     uint8 c;
 
-    for (c = 0u; c < cfg->NumControllers; c++) {
+    for (c = 0u; (retDone == FALSE) && (c < cfg->NumControllers); c++) {
         if (rt->ControllerModes[c] != Mode) {
-            return FALSE;
+            retVal = FALSE;
+            retDone = TRUE;
         }
     }
-    return TRUE;
+    if (retDone == FALSE) {
+        retVal = TRUE;
+    }
+
+    return retVal;
 }
 
 /* Reads the controller modes back from the CanIf (fallback for missing mode indications). */
@@ -247,6 +268,8 @@ static void CanSM_CountRepetition(uint8 Index)
  */
 static boolean CanSM_DriveControllers(uint8 Index, Can_ControllerStateType Target)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     const CanSM_NetworkConfigType* cfg = &CanSM_ConfigPtr->Networks[Index];
     CanSM_NetworkRuntimeType*      rt  = &CanSM_Networks[Index];
     boolean accepted = TRUE;
@@ -258,42 +281,52 @@ static boolean CanSM_DriveControllers(uint8 Index, Can_ControllerStateType Targe
         if (CanSM_AllControllersIn(Index, Target) == TRUE) {
             rt->ModeRequestWaiting     = FALSE;
             rt->ModeRequestRepetitions = 0u;
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
+        } else if (rt->ModeRequestTimer > 0u) {
+            retVal = FALSE;
+            retDone = TRUE;
+        } else {
+            rt->ModeRequestWaiting = FALSE;
+            CanSM_CountRepetition(Index);
         }
-        if (rt->ModeRequestTimer > 0u) {
-            return FALSE;
-        }
-        rt->ModeRequestWaiting = FALSE;
-        CanSM_CountRepetition(Index);
     } else if (CanSM_AllControllersIn(Index, Target) == TRUE) {
         rt->ModeRequestRepetitions = 0u;
-        return TRUE;
+        retVal = TRUE;
+        retDone = TRUE;
     } else {
-        /* request the controllers below */
+        /* nothing to do */
     }
-
-    for (c = 0u; c < cfg->NumControllers; c++) {
-        if (rt->ControllerModes[c] != Target) {
-            if (CanIf_SetControllerMode(cfg->ControllerIds[c], Target) != E_OK) {
-                accepted = FALSE;
+    if (retDone == FALSE) {
+        for (c = 0u; c < cfg->NumControllers; c++) {
+            if (rt->ControllerModes[c] != Target) {
+                if (CanIf_SetControllerMode(cfg->ControllerIds[c], Target) != E_OK) {
+                    accepted = FALSE;
+                }
             }
         }
+
+        if (accepted == TRUE) {
+            /* The CanIf may have indicated the new mode synchronously. */
+            CanSM_PollControllerModes(Index);
+            if (CanSM_AllControllersIn(Index, Target) == TRUE) {
+                rt->ModeRequestRepetitions = 0u;
+                retVal = TRUE;
+                retDone = TRUE;
+            } else {
+                rt->ModeRequestWaiting = TRUE;
+                rt->ModeRequestTimer   = CanSM_ConfigPtr->ModeRequestRepetitionTime;
+            }
+        } else {
+            /* Guard not passed: the request is repeated in the next cycle. */
+            CanSM_CountRepetition(Index);
+        }
+        if (retDone == FALSE) {
+            retVal = FALSE;
+        }
     }
 
-    if (accepted == TRUE) {
-        /* The CanIf may have indicated the new mode synchronously. */
-        CanSM_PollControllerModes(Index);
-        if (CanSM_AllControllersIn(Index, Target) == TRUE) {
-            rt->ModeRequestRepetitions = 0u;
-            return TRUE;
-        }
-        rt->ModeRequestWaiting = TRUE;
-        rt->ModeRequestTimer   = CanSM_ConfigPtr->ModeRequestRepetitionTime;
-    } else {
-        /* Guard not passed: the request is repeated in the next cycle. */
-        CanSM_CountRepetition(Index);
-    }
-    return FALSE;
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -641,21 +674,29 @@ static void CanSM_MainFunctionNetwork(uint8 Index)
 /* ------------------------------------------------------------------------- */
 static boolean CanSM_ConfigIsValid(const CanSM_ConfigType* ConfigPtr)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
     if ((ConfigPtr->Networks == NULL_PTR) || (ConfigPtr->NumNetworks == 0u) ||
         (ConfigPtr->NumNetworks > CANSM_MAX_NETWORKS)) {
-        return FALSE;
-    }
-    for (i = 0u; i < ConfigPtr->NumNetworks; i++) {
-        const CanSM_NetworkConfigType* cfg = &ConfigPtr->Networks[i];
+        retVal = FALSE;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumNetworks); i++) {
+            const CanSM_NetworkConfigType* cfg = &ConfigPtr->Networks[i];
 
-        if ((cfg->ControllerIds == NULL_PTR) || (cfg->NumControllers == 0u) ||
-            (cfg->NumControllers > CANSM_MAX_CONTROLLERS_PER_NETWORK)) {
-            return FALSE;
+            if ((cfg->ControllerIds == NULL_PTR) || (cfg->NumControllers == 0u) ||
+                (cfg->NumControllers > CANSM_MAX_CONTROLLERS_PER_NETWORK)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            retVal = TRUE;
         }
     }
-    return TRUE;
+
+    return retVal;
 }
 
 void CanSM_Init(const CanSM_ConfigType* ConfigPtr)
@@ -700,22 +741,25 @@ void CanSM_Init(const CanSM_ConfigType* ConfigPtr)
 
 void CanSM_DeInit(void)
 {
+    boolean retDone = FALSE;
     uint8 i;
 
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_DEINIT, CANSM_E_UNINIT);
-        return;
-    }
-    for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
-        if (CanSM_Networks[i].State != CANSM_BSM_S_NOCOM) {
-            CANSM_DET_REPORT(CANSM_SID_DEINIT, CANSM_E_NOT_IN_NO_COM);
-            return;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < CanSM_ConfigPtr->NumNetworks); i++) {
+            if (CanSM_Networks[i].State != CANSM_BSM_S_NOCOM) {
+                CANSM_DET_REPORT(CANSM_SID_DEINIT, CANSM_E_NOT_IN_NO_COM);
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
+                CanSM_Networks[i].State = CANSM_BSM_S_NOT_INITIALIZED;               /* SWS_CanSM_00658 */
+            }
+            CanSM_Initialized = FALSE;
         }
     }
-    for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
-        CanSM_Networks[i].State = CANSM_BSM_S_NOT_INITIALIZED;               /* SWS_CanSM_00658 */
-    }
-    CanSM_Initialized = FALSE;
 }
 
 void CanSM_GetVersionInfo(Std_VersionInfoType* VersionInfo)

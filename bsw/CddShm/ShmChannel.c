@@ -212,6 +212,7 @@ ShmChannel_ResultType ShmChannel_Send(ShmChannel_Type* channel, uint16 id, const
 boolean ShmChannel_RxAvailable(const ShmChannel_Type* channel)
 {
     boolean retVal;
+
     if ((channel == NULL_PTR) || (channel->rx == NULL_PTR)) {
         retVal = FALSE;
     } else {

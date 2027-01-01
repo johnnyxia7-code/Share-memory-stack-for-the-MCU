@@ -123,6 +123,7 @@ Std_ReturnType Det_GetLogEntry(uint8 Index, Det_LogEntryType* EntryPtr)
 Std_ReturnType Det_GetLastEntry(Det_LogEntryType* EntryPtr)
 {
     Std_ReturnType retVal;
+
     if (Det_LogCount == 0u) {
         retVal = E_NOT_OK;
     } else {

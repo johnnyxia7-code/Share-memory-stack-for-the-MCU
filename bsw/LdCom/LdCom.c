@@ -21,6 +21,7 @@ static const LdCom_ConfigType* LdCom_ConfigPtr = NULL_PTR;
 static const LdCom_IpduType* LdCom_GetIpdu(PduIdType id, LdCom_IpduDirectionType direction, uint8 apiId)
 {
     const LdCom_IpduType* retVal;
+
     if (LdCom_ConfigPtr == NULL_PTR) {
         LDCOM_DET_REPORT(apiId, LDCOM_E_UNINIT);
         retVal = NULL_PTR;
@@ -162,6 +163,8 @@ void LdCom_RxIndication(PduIdType RxPduId, const PduInfoType* PduInfoPtr)
         LDCOM_DET_REPORT(LDCOM_SID_RX_INDICATION, LDCOM_E_PARAM_POINTER);
     } else if (ipdu->rxIndication != NULL_PTR) {
         ipdu->rxIndication(PduInfoPtr);
+    } else {
+        /* nothing to do */
     }
 }
 

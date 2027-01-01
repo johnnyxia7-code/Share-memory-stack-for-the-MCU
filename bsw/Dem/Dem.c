@@ -137,6 +137,7 @@ static boolean Dem_EventIdValid(Dem_EventIdType EventId)
 static boolean Dem_EventUsable(Dem_EventIdType EventId, uint8 sid)
 {
     boolean retVal;
+
     if (Dem_State != DEM_STATE_INIT) {
         DEM_DET(sid, DEM_E_UNINIT);
         retVal = FALSE;
@@ -154,6 +155,7 @@ static boolean Dem_EventUsable(Dem_EventIdType EventId, uint8 sid)
 static Dem_ClientType* Dem_GetClient(uint8 ClientId, uint8 sid)
 {
     Dem_ClientType* retVal;
+
     if (Dem_State != DEM_STATE_INIT) {
         DEM_DET(sid, DEM_E_UNINIT);
         retVal = NULL_PTR;
@@ -170,14 +172,21 @@ static Dem_ClientType* Dem_GetClient(uint8 ClientId, uint8 sid)
 
 static uint16 Dem_FindDtc(uint32 dtcValue)
 {
+    uint16 retVal;
+    boolean retDone = FALSE;
     uint16 i;
 
-    for (i = 0u; i < Dem_Cfg->NumDtcs; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < Dem_Cfg->NumDtcs); i++) {
         if (Dem_Cfg->Dtcs[i].UdsDtc == dtcValue) {
-            return i;
+            retVal = i;
+            retDone = TRUE;
         }
     }
-    return DEM_DTC_INDEX_NONE;
+    if (retDone == FALSE) {
+        retVal = DEM_DTC_INDEX_NONE;
+    }
+
+    return retVal;
 }
 
 /** Combined UDS status of all events mapped to the DTC (not yet masked). */
@@ -202,6 +211,7 @@ static Dem_UdsStatusByteType Dem_CalcDtcStatus(uint16 dtcIdx)
 static Dem_UdsStatusByteType Dem_ApplyWir(Dem_UdsStatusByteType status, uint16 evIdx)
 {
     Dem_UdsStatusByteType retVal;
+
     if (((Dem_NvStatusData.Events[evIdx].Flags & DEM_NV_FLAG_WIR_INDICATOR) != 0u) ||
         ((Dem_EventRam[evIdx].Flags & DEM_RAM_FLAG_USER_WIR) != 0u)) {
         retVal = (Dem_UdsStatusByteType)(status | DEM_UDS_STATUS_WIR);
@@ -214,26 +224,40 @@ static Dem_UdsStatusByteType Dem_ApplyWir(Dem_UdsStatusByteType status, uint16 e
 
 static boolean Dem_DtcSettingDisabled(void)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < Dem_Cfg->NumClients; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < Dem_Cfg->NumClients); i++) {
         if (Dem_Clients[i].DtcSettingDisabled) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 static boolean Dem_RecordUpdateDisabled(uint16 dtcIdx, const Dem_ClientType* except)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < Dem_Cfg->NumClients; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < Dem_Cfg->NumClients); i++) {
         if ((&Dem_Clients[i] != except) && (Dem_Clients[i].RecordUpdateDisabledDtc == dtcIdx)) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -268,20 +292,22 @@ static void Dem_NvInitPrimaryMemory(void)
 
 static boolean Dem_NvBlockRestored(uint16 blockId)
 {
-#if (DEM_NVM_SUPPORT == STD_ON)
-    NvM_RequestResultType result = NVM_REQ_NOT_OK;
+    boolean restored = TRUE;        /* RAM only: the image itself decides */
 
-    if (blockId == DEM_NVM_BLOCK_NONE) {
-        return TRUE;        /* RAM only: the image itself decides */
+#if (DEM_NVM_SUPPORT == STD_ON)
+    if (blockId != DEM_NVM_BLOCK_NONE) {
+        NvM_RequestResultType result = NVM_REQ_NOT_OK;
+
+        if (NvM_GetErrorStatus(blockId, &result) != E_OK) {
+            restored = FALSE;
+        } else {
+            restored = (boolean)(result == NVM_REQ_OK);
+        }
     }
-    if (NvM_GetErrorStatus(blockId, &result) != E_OK) {
-        return FALSE;
-    }
-    return (boolean)(result == NVM_REQ_OK);
 #else
     (void)blockId;
-    return TRUE;
 #endif
+    return restored;
 }
 
 #if (DEM_NVM_SUPPORT == STD_ON)
@@ -521,20 +547,25 @@ static void Dem_CaptureFreezeFrame(const Dem_FreezeFrameClassCfgType* ffClass, u
 
 static uint8 Dem_InternalElementValue(Dem_DataElementKindType kind, uint16 dtcIdx, const Dem_NvEntryType* entry)
 {
+    uint8 retVal;
     const Dem_DtcCfgType* dtc = &Dem_Cfg->Dtcs[dtcIdx];
     sint8  best = -128;
     uint16 ev;
 
     switch (kind) {
     case DEM_DATA_OCCCTR:
-        return entry->OccurrenceCounter;
+        retVal = entry->OccurrenceCounter;
+        break;
     case DEM_DATA_AGINGCTR_UPCNT:
-        return entry->AgingCounter;
+        retVal = entry->AgingCounter;
+        break;
     case DEM_DATA_AGINGCTR_DOWNCNT:
-        return (entry->AgingCounter >= dtc->AgingThreshold) ? 0u
+        retVal = (entry->AgingCounter >= dtc->AgingThreshold) ? 0u
                : (uint8)(dtc->AgingThreshold - entry->AgingCounter);
+        break;
     case DEM_DATA_CURRENT_FDC:
-        return (uint8)Dem_CalcDtcFdc(dtcIdx);
+        retVal = (uint8)Dem_CalcDtcFdc(dtcIdx);
+        break;
     case DEM_DATA_MAX_FDC_SINCE_LAST_CLEAR:
     case DEM_DATA_MAX_FDC_DURING_CURRENT_CYCLE:
         for (ev = Dem_DtcFirstEvent[dtcIdx]; ev != DEM_EVENT_INDEX_NONE; ev = Dem_EventRam[ev].NextSameDtc) {
@@ -545,15 +576,21 @@ static uint8 Dem_InternalElementValue(Dem_DataElementKindType kind, uint16 dtcId
                 best = value;
             }
         }
-        return (uint8)best;
+        retVal = (uint8)best;
+        break;
     case DEM_DATA_OVFLIND:
-        return Dem_NvStatusData.OverflowPrimary;
+        retVal = Dem_NvStatusData.OverflowPrimary;
+        break;
     case DEM_DATA_PRIORITY:
-        return dtc->Priority;
+        retVal = dtc->Priority;
+        break;
     case DEM_DATA_EXTERNAL:
     default:
-        return 0u;
+        retVal = 0u;
+        break;
     }
+
+    return retVal;
 }
 
 /** Copies stored element data to @p out, replacing internal elements by their current value. */
@@ -607,14 +644,21 @@ static uint16 Dem_WriteFfRecord(uint16 dtcIdx, const Dem_NvEntryType* entry, uin
 /* ------------------------------------------------------------------------- */
 static Dem_NvEntryType* Dem_FindEntry(uint16 dtcIdx)
 {
+    Dem_NvEntryType* retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < Dem_Cfg->MaxNumberEventEntryPrimary; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < Dem_Cfg->MaxNumberEventEntryPrimary); i++) {
         if (Dem_NvPrimaryMemory.Entries[i].DtcIndex == dtcIdx) {
-            return &Dem_NvPrimaryMemory.Entries[i];
+            retVal = &Dem_NvPrimaryMemory.Entries[i];
+            retDone = TRUE;
         }
     }
-    return NULL_PTR;
+    if (retDone == FALSE) {
+        retVal = NULL_PTR;
+    }
+
+    return retVal;
 }
 
 static void Dem_FreeEntry(Dem_NvEntryType* entry)
@@ -687,6 +731,8 @@ static Dem_NvEntryType* Dem_SelectDisplacement(uint8 priority)
 /** Returns a free entry, displacing another DTC if necessary (exclusive area held). */
 static Dem_NvEntryType* Dem_AllocEntry(uint16 dtcIdx, uint16* displacedDtc)
 {
+    Dem_NvEntryType* retVal;
+    boolean retDone = FALSE;
     Dem_NvEntryType* entry = Dem_FindEntry(DEM_DTC_INDEX_NONE);
 
     if (entry == NULL_PTR) {
@@ -696,19 +742,25 @@ static Dem_NvEntryType* Dem_AllocEntry(uint16 dtcIdx, uint16* displacedDtc)
         }
         entry = Dem_SelectDisplacement(Dem_Cfg->Dtcs[dtcIdx].Priority);
         if (entry == NULL_PTR) {
-            return NULL_PTR;
+            retVal = NULL_PTR;
+            retDone = TRUE;
+        } else {
+            *displacedDtc = entry->DtcIndex;
+            Dem_FreeEntry(entry);
         }
-        *displacedDtc = entry->DtcIndex;
-        Dem_FreeEntry(entry);
     }
-    entry->DtcIndex          = dtcIdx;
-    entry->OccurrenceCounter = 1u;
-    entry->AgingCounter      = 0u;
-    entry->Sequence          = Dem_NvStatusData.NextSequence;
-    Dem_NvStatusData.NextSequence++;
-    Dem_NvStatusDirty = TRUE;
-    Dem_NvMemoryDirty = TRUE;
-    return entry;
+    if (retDone == FALSE) {
+        entry->DtcIndex          = dtcIdx;
+        entry->OccurrenceCounter = 1u;
+        entry->AgingCounter      = 0u;
+        entry->Sequence          = Dem_NvStatusData.NextSequence;
+        Dem_NvStatusData.NextSequence++;
+        Dem_NvStatusDirty = TRUE;
+        Dem_NvMemoryDirty = TRUE;
+        retVal = entry;
+    }
+
+    return retVal;
 }
 
 /** Clears status bits of every event of the DTC and issues the notifications. */
@@ -795,6 +847,7 @@ static boolean Dem_RecordNeedsCapture(const Dem_NvEntryType* entry, uint8 stored
                                       uint8 transitions, Dem_UdsStatusByteType dtcStatus)
 {
     boolean retVal;
+
     if (entry == NULL_PTR) {
         retVal = Dem_TriggerSatisfied(trigger, dtcStatus);    /* entry is about to be created */
     } else if (!Dem_TriggerFired(trigger, transitions)) {
@@ -1027,6 +1080,8 @@ static void Dem_ProcessQualified(uint16 evIdx, boolean failed)
 /** Runs the debouncing for one report and returns the qualification result. */
 static uint8 Dem_Debounce(uint16 evIdx, Dem_EventStatusType status)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     const Dem_EventCfgType*           ev = &Dem_Cfg->Events[evIdx];
     const Dem_DebounceCounterCfgType* db = ev->DebounceCounter;
     sint32 counter;
@@ -1047,43 +1102,49 @@ static uint8 Dem_Debounce(uint16 evIdx, Dem_EventStatusType status)
             result = DEM_QUAL_REJECTED;
             break;
         }
-        return result;
+        retVal = result;
+    } else {
+        counter = Dem_EventRam[evIdx].DebounceCounter;
+        switch (status) {
+        case DEM_EVENT_STATUS_PASSED:
+            counter = db->PassedThreshold;
+            break;
+        case DEM_EVENT_STATUS_FAILED:
+            counter = db->FailedThreshold;
+            break;
+        case DEM_EVENT_STATUS_PREPASSED:
+            if (db->JumpDown && (counter > db->JumpDownValue)) {
+                counter = db->JumpDownValue;
+            }
+            counter -= db->DecrementStepSize;
+            break;
+        case DEM_EVENT_STATUS_PREFAILED:
+            if (db->JumpUp && (counter < db->JumpUpValue)) {
+                counter = db->JumpUpValue;
+            }
+            counter += db->IncrementStepSize;
+            break;
+        default:
+            retVal = DEM_QUAL_REJECTED;
+            retDone = TRUE;
+            break;
+        }
+        if (retDone == FALSE) {
+            if (counter >= db->FailedThreshold) {
+                counter = db->FailedThreshold;
+                result  = DEM_QUAL_FAILED;
+            } else if (counter <= db->PassedThreshold) {
+                counter = db->PassedThreshold;
+                result  = DEM_QUAL_PASSED;
+            } else {
+                /* still debouncing */
+            }
+            Dem_EventRam[evIdx].DebounceCounter = (sint16)counter;
+            retVal = result;
+        }
     }
 
-    counter = Dem_EventRam[evIdx].DebounceCounter;
-    switch (status) {
-    case DEM_EVENT_STATUS_PASSED:
-        counter = db->PassedThreshold;
-        break;
-    case DEM_EVENT_STATUS_FAILED:
-        counter = db->FailedThreshold;
-        break;
-    case DEM_EVENT_STATUS_PREPASSED:
-        if (db->JumpDown && (counter > db->JumpDownValue)) {
-            counter = db->JumpDownValue;
-        }
-        counter -= db->DecrementStepSize;
-        break;
-    case DEM_EVENT_STATUS_PREFAILED:
-        if (db->JumpUp && (counter < db->JumpUpValue)) {
-            counter = db->JumpUpValue;
-        }
-        counter += db->IncrementStepSize;
-        break;
-    default:
-        return DEM_QUAL_REJECTED;
-    }
-    if (counter >= db->FailedThreshold) {
-        counter = db->FailedThreshold;
-        result  = DEM_QUAL_FAILED;
-    } else if (counter <= db->PassedThreshold) {
-        counter = db->PassedThreshold;
-        result  = DEM_QUAL_PASSED;
-    } else {
-        /* still debouncing */
-    }
-    Dem_EventRam[evIdx].DebounceCounter = (sint16)counter;
-    return result;
+    return retVal;
 }
 
 static Std_ReturnType Dem_ReportInternal(Dem_EventIdType EventId, Dem_EventStatusType EventStatus)
@@ -1271,6 +1332,8 @@ static void Dem_DoRestartCycle(uint8 cycleId)
 /* ------------------------------------------------------------------------- */
 static boolean Dem_ConfigValid(const Dem_ConfigType* cfg)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint16 i;
     uint8  r;
 
@@ -1280,51 +1343,67 @@ static boolean Dem_ConfigValid(const Dem_ConfigType* cfg)
         (cfg->NumEnableConditions > 32u) || (cfg->NumStorageConditions > 32u) ||
         ((cfg->NumEvents > 0u) && (cfg->Events == NULL_PTR)) ||
         ((cfg->NumDtcs > 0u) && (cfg->Dtcs == NULL_PTR))) {
-        return FALSE;
-    }
-    for (i = 0u; i < cfg->NumDtcs; i++) {
-        const Dem_DtcCfgType* dtc = &cfg->Dtcs[i];
+        retVal = FALSE;
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < cfg->NumDtcs); i++) {
+            const Dem_DtcCfgType* dtc = &cfg->Dtcs[i];
 
-        if ((dtc->NumFreezeFrameRecords > DEM_MAX_FF_RECORDS_PER_ENTRY) ||
-            (dtc->NumExtendedDataRecords > DEM_MAX_ED_RECORDS_PER_ENTRY) ||
-            (dtc->AgingCycleId >= cfg->NumOperationCycles) ||
-            ((dtc->NumFreezeFrameRecords > 0u) && (dtc->FreezeFrameRecords == NULL_PTR)) ||
-            ((dtc->NumExtendedDataRecords > 0u) && (dtc->ExtendedDataRecords == NULL_PTR))) {
-            return FALSE;
+            if ((dtc->NumFreezeFrameRecords > DEM_MAX_FF_RECORDS_PER_ENTRY) ||
+                (dtc->NumExtendedDataRecords > DEM_MAX_ED_RECORDS_PER_ENTRY) ||
+                (dtc->AgingCycleId >= cfg->NumOperationCycles) ||
+                ((dtc->NumFreezeFrameRecords > 0u) && (dtc->FreezeFrameRecords == NULL_PTR)) ||
+                ((dtc->NumExtendedDataRecords > 0u) && (dtc->ExtendedDataRecords == NULL_PTR))) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else if ((dtc->FreezeFrameClass != NULL_PTR) && (Dem_FfRawSize(dtc->FreezeFrameClass) > DEM_MAX_FF_RECORD_SIZE)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            } else {
+                for (r = 0u; (retDone == FALSE) && (r < dtc->NumExtendedDataRecords); r++) {
+                    if (Dem_ElementsSize(dtc->ExtendedDataRecords[r].Elements, dtc->ExtendedDataRecords[r].NumElements) >
+                        DEM_MAX_ED_RECORD_SIZE) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    }
+                }
+            }
         }
-        if ((dtc->FreezeFrameClass != NULL_PTR) && (Dem_FfRawSize(dtc->FreezeFrameClass) > DEM_MAX_FF_RECORD_SIZE)) {
-            return FALSE;
-        }
-        for (r = 0u; r < dtc->NumExtendedDataRecords; r++) {
-            if (Dem_ElementsSize(dtc->ExtendedDataRecords[r].Elements, dtc->ExtendedDataRecords[r].NumElements) >
-                DEM_MAX_ED_RECORD_SIZE) {
-                return FALSE;
+        if (retDone == FALSE) {
+            for (i = 0u; (retDone == FALSE) && (i < cfg->NumEvents); i++) {
+                const Dem_EventCfgType* ev = &cfg->Events[i];
+
+                if (((ev->DtcIndex != DEM_DTC_INDEX_NONE) && (ev->DtcIndex >= cfg->NumDtcs)) ||
+                    (ev->OperationCycleId >= cfg->NumOperationCycles) || (ev->ConfirmationThreshold == 0u) ||
+                    ((ev->EnableConditionMask & ~Dem_BitMask(cfg->NumEnableConditions)) != 0u) ||
+                    ((ev->StorageConditionMask & ~Dem_BitMask(cfg->NumStorageConditions)) != 0u)) {
+                    retVal = FALSE;
+                    retDone = TRUE;
+                } else {
+                    if (ev->DebounceAlgorithm == DEM_DEBOUNCE_COUNTER_BASED) {
+                        const Dem_DebounceCounterCfgType* db = ev->DebounceCounter;
+
+                        if ((db == NULL_PTR) || (db->FailedThreshold <= 0) || (db->PassedThreshold >= 0) ||
+                            (db->IncrementStepSize <= 0) || (db->DecrementStepSize <= 0)) {
+                            retVal = FALSE;
+                            retDone = TRUE;
+                        }
+                    }
+                    if (retDone == FALSE) {
+                        if ((ev->IndicatorId != DEM_INDICATOR_NONE) &&
+                            ((ev->IndicatorId >= cfg->NumIndicators) || (ev->IndicatorFailureCycleThreshold == 0u))) {
+                            retVal = FALSE;
+                            retDone = TRUE;
+                        }
+                    }
+                }
+            }
+            if (retDone == FALSE) {
+                retVal = TRUE;
             }
         }
     }
-    for (i = 0u; i < cfg->NumEvents; i++) {
-        const Dem_EventCfgType* ev = &cfg->Events[i];
 
-        if (((ev->DtcIndex != DEM_DTC_INDEX_NONE) && (ev->DtcIndex >= cfg->NumDtcs)) ||
-            (ev->OperationCycleId >= cfg->NumOperationCycles) || (ev->ConfirmationThreshold == 0u) ||
-            ((ev->EnableConditionMask & ~Dem_BitMask(cfg->NumEnableConditions)) != 0u) ||
-            ((ev->StorageConditionMask & ~Dem_BitMask(cfg->NumStorageConditions)) != 0u)) {
-            return FALSE;
-        }
-        if (ev->DebounceAlgorithm == DEM_DEBOUNCE_COUNTER_BASED) {
-            const Dem_DebounceCounterCfgType* db = ev->DebounceCounter;
-
-            if ((db == NULL_PTR) || (db->FailedThreshold <= 0) || (db->PassedThreshold >= 0) ||
-                (db->IncrementStepSize <= 0) || (db->DecrementStepSize <= 0)) {
-                return FALSE;
-            }
-        }
-        if ((ev->IndicatorId != DEM_INDICATOR_NONE) &&
-            ((ev->IndicatorId >= cfg->NumIndicators) || (ev->IndicatorFailureCycleThreshold == 0u))) {
-            return FALSE;
-        }
-    }
-    return TRUE;
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1605,6 +1684,7 @@ Std_ReturnType Dem_ResetEventDebounceStatus(Dem_EventIdType EventId,
                                             Dem_DebounceResetStatusType DebounceResetStatus)
 {
     Std_ReturnType retVal;
+
     if (!Dem_EventUsable(EventId, DEM_SID_RESETEVENTDEBOUNCESTATUS)) {
         retVal = E_NOT_OK;
     } else if (DebounceResetStatus > DEM_DEBOUNCE_STATUS_RESET) {
@@ -1626,6 +1706,7 @@ Std_ReturnType Dem_ResetEventDebounceStatus(Dem_EventIdType EventId,
 Std_ReturnType Dem_GetEventUdsStatus(Dem_EventIdType EventId, Dem_UdsStatusByteType* UDSStatusByte)
 {
     Std_ReturnType retVal;
+
     if (!Dem_EventUsable(EventId, DEM_SID_GETEVENTUDSSTATUS)) {
         retVal = E_NOT_OK;
     } else if (UDSStatusByte == NULL_PTR) {
@@ -1642,6 +1723,7 @@ Std_ReturnType Dem_GetEventUdsStatus(Dem_EventIdType EventId, Dem_UdsStatusByteT
 Std_ReturnType Dem_GetMonitorStatus(Dem_EventIdType EventID, Dem_MonitorStatusType* MonitorStatus)
 {
     Std_ReturnType retVal;
+
     if (!Dem_EventUsable(EventID, DEM_SID_GETMONITORSTATUS)) {
         retVal = E_NOT_OK;
     } else if (MonitorStatus == NULL_PTR) {
@@ -1658,6 +1740,7 @@ Std_ReturnType Dem_GetMonitorStatus(Dem_EventIdType EventID, Dem_MonitorStatusTy
 Std_ReturnType Dem_GetEventFailed(Dem_EventIdType EventId, boolean* EventFailed)
 {
     Std_ReturnType retVal;
+
     if (!Dem_EventUsable(EventId, DEM_SID_GETEVENTFAILED)) {
         retVal = E_NOT_OK;
     } else if (EventFailed == NULL_PTR) {
@@ -1674,6 +1757,7 @@ Std_ReturnType Dem_GetEventFailed(Dem_EventIdType EventId, boolean* EventFailed)
 Std_ReturnType Dem_GetEventTested(Dem_EventIdType EventId, boolean* EventTested)
 {
     Std_ReturnType retVal;
+
     if (!Dem_EventUsable(EventId, DEM_SID_GETEVENTTESTED)) {
         retVal = E_NOT_OK;
     } else if (EventTested == NULL_PTR) {
@@ -1750,6 +1834,7 @@ Std_ReturnType Dem_GetDTCOfEvent(Dem_EventIdType EventId, Dem_DTCFormatType DTCF
 Std_ReturnType Dem_GetFaultDetectionCounter(Dem_EventIdType EventId, sint8* FaultDetectionCounter)
 {
     Std_ReturnType retVal;
+
     if (!Dem_EventUsable(EventId, DEM_SID_GETFAULTDETECTIONCOUNTER)) {
         retVal = E_NOT_OK;
     } else if (FaultDetectionCounter == NULL_PTR) {
@@ -1799,6 +1884,7 @@ Std_ReturnType Dem_SetEventAvailable(Dem_EventIdType EventId, boolean AvailableS
 Std_ReturnType Dem_GetEventAvailable(Dem_EventIdType EventId, boolean* AvailableStatus)
 {
     Std_ReturnType retVal;
+
     if (Dem_State != DEM_STATE_INIT) {
         DEM_DET(DEM_SID_GETEVENTAVAILABLE, DEM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -1898,6 +1984,8 @@ Std_ReturnType Dem_GetIndicatorStatus(uint8 IndicatorId, Dem_IndicatorStatusType
 Std_ReturnType Dem_GetEventFreezeFrameDataEx(Dem_EventIdType EventId, uint8 RecordNumber, uint16 DataId,
                                              uint8* DestBuffer, uint16* BufSize)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     const Dem_DtcCfgType*  dtc;
     const Dem_NvEntryType* entry;
     uint16 dtcIdx;
@@ -1906,87 +1994,108 @@ Std_ReturnType Dem_GetEventFreezeFrameDataEx(Dem_EventIdType EventId, uint8 Reco
     uint8  i;
 
     if (!Dem_EventUsable(EventId, DEM_SID_GETEVENTFREEZEFRAMEDATAEX)) {
-        return E_NOT_OK;
-    }
-    if ((DestBuffer == NULL_PTR) || (BufSize == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((DestBuffer == NULL_PTR) || (BufSize == NULL_PTR)) {
         DEM_DET(DEM_SID_GETEVENTFREEZEFRAMEDATAEX, DEM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    dtcIdx = Dem_Cfg->Events[EventId - 1u].DtcIndex;
-    if (dtcIdx == DEM_DTC_INDEX_NONE) {
-        return DEM_NO_SUCH_ELEMENT;
-    }
-    dtc   = &Dem_Cfg->Dtcs[dtcIdx];
-    entry = Dem_FindEntry(dtcIdx);
-    if ((entry == NULL_PTR) || (dtc->FreezeFrameClass == NULL_PTR)) {
-        return DEM_NO_SUCH_ELEMENT;
-    }
-    /* 0xFF selects the most recently configured record that is stored. */
-    for (i = 0u; i < dtc->NumFreezeFrameRecords; i++) {
-        if (((entry->FfStoredMask & (uint8)(1u << i)) != 0u) &&
-            ((RecordNumber == DEM_RECORD_NUMBER_ALL) || (dtc->FreezeFrameRecords[i].RecordNumber == RecordNumber))) {
-            recIdx = i;
-        }
-    }
-    if (recIdx == 0xFFu) {
-        return DEM_NO_SUCH_ELEMENT;
-    }
-    for (i = 0u; i < dtc->FreezeFrameClass->NumDids; i++) {
-        const Dem_DidCfgType* did  = &dtc->FreezeFrameClass->Dids[i];
-        uint16                size = Dem_ElementsSize(did->Elements, did->NumElements);
+        retVal = E_NOT_OK;
+    } else {
+        dtcIdx = Dem_Cfg->Events[EventId - 1u].DtcIndex;
+        if (dtcIdx == DEM_DTC_INDEX_NONE) {
+            retVal = DEM_NO_SUCH_ELEMENT;
+        } else {
+            dtc   = &Dem_Cfg->Dtcs[dtcIdx];
+            entry = Dem_FindEntry(dtcIdx);
+            if ((entry == NULL_PTR) || (dtc->FreezeFrameClass == NULL_PTR)) {
+                retVal = DEM_NO_SUCH_ELEMENT;
+            } else {
+                /* 0xFF selects the most recently configured record that is stored. */
+                for (i = 0u; i < dtc->NumFreezeFrameRecords; i++) {
+                    if (((entry->FfStoredMask & (uint8)(1u << i)) != 0u) &&
+                        ((RecordNumber == DEM_RECORD_NUMBER_ALL) || (dtc->FreezeFrameRecords[i].RecordNumber == RecordNumber))) {
+                        recIdx = i;
+                    }
+                }
+                if (recIdx == 0xFFu) {
+                    retVal = DEM_NO_SUCH_ELEMENT;
+                } else {
+                    for (i = 0u; (retDone == FALSE) && (i < dtc->FreezeFrameClass->NumDids); i++) {
+                        const Dem_DidCfgType* did  = &dtc->FreezeFrameClass->Dids[i];
+                        uint16                size = Dem_ElementsSize(did->Elements, did->NumElements);
 
-        if (did->Did == DataId) {
-            if (*BufSize < size) {
-                return DEM_BUFFER_TOO_SMALL;
+                        if (did->Did == DataId) {
+                            if (*BufSize < size) {
+                                retVal = DEM_BUFFER_TOO_SMALL;
+                                retDone = TRUE;
+                            } else {
+                                *BufSize = Dem_WriteElements(did->Elements, did->NumElements, &entry->FfData[recIdx][raw],
+                                                             DestBuffer, dtcIdx, entry);
+                                retVal = E_OK;
+                                retDone = TRUE;
+                            }
+                        } else {
+                            raw = (uint16)(raw + size);
+                        }
+                    }
+                    if (retDone == FALSE) {
+                        retVal = DEM_NO_SUCH_ELEMENT;
+                    }
+                }
             }
-            *BufSize = Dem_WriteElements(did->Elements, did->NumElements, &entry->FfData[recIdx][raw],
-                                         DestBuffer, dtcIdx, entry);
-            return E_OK;
         }
-        raw = (uint16)(raw + size);
     }
-    return DEM_NO_SUCH_ELEMENT;
+
+    return retVal;
 }
 
 Std_ReturnType Dem_GetEventExtendedDataRecordEx(Dem_EventIdType EventId, uint8 RecordNumber,
                                                 uint8* DestBuffer, uint16* BufSize)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     const Dem_DtcCfgType*  dtc;
     const Dem_NvEntryType* entry;
     uint16 dtcIdx;
     uint8  i;
 
     if (!Dem_EventUsable(EventId, DEM_SID_GETEVENTEXTENDEDDATARECORDEX)) {
-        return E_NOT_OK;
-    }
-    if ((DestBuffer == NULL_PTR) || (BufSize == NULL_PTR)) {
+        retVal = E_NOT_OK;
+    } else if ((DestBuffer == NULL_PTR) || (BufSize == NULL_PTR)) {
         DEM_DET(DEM_SID_GETEVENTEXTENDEDDATARECORDEX, DEM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    dtcIdx = Dem_Cfg->Events[EventId - 1u].DtcIndex;
-    if (dtcIdx == DEM_DTC_INDEX_NONE) {
-        return DEM_NO_SUCH_ELEMENT;
-    }
-    dtc   = &Dem_Cfg->Dtcs[dtcIdx];
-    entry = Dem_FindEntry(dtcIdx);
-    for (i = 0u; i < dtc->NumExtendedDataRecords; i++) {
-        const Dem_ExtendedDataRecordCfgType* rec = &dtc->ExtendedDataRecords[i];
+        retVal = E_NOT_OK;
+    } else {
+        dtcIdx = Dem_Cfg->Events[EventId - 1u].DtcIndex;
+        if (dtcIdx == DEM_DTC_INDEX_NONE) {
+            retVal = DEM_NO_SUCH_ELEMENT;
+        } else {
+            dtc   = &Dem_Cfg->Dtcs[dtcIdx];
+            entry = Dem_FindEntry(dtcIdx);
+            for (i = 0u; (retDone == FALSE) && (i < dtc->NumExtendedDataRecords); i++) {
+                const Dem_ExtendedDataRecordCfgType* rec = &dtc->ExtendedDataRecords[i];
 
-        if (rec->RecordNumber == RecordNumber) {
-            uint16 size = Dem_ElementsSize(rec->Elements, rec->NumElements);
+                if (rec->RecordNumber == RecordNumber) {
+                    uint16 size = Dem_ElementsSize(rec->Elements, rec->NumElements);
 
-            if ((entry == NULL_PTR) || ((entry->EdStoredMask & (uint8)(1u << i)) == 0u)) {
-                return DEM_NO_SUCH_ELEMENT;
+                    if ((entry == NULL_PTR) || ((entry->EdStoredMask & (uint8)(1u << i)) == 0u)) {
+                        retVal = DEM_NO_SUCH_ELEMENT;
+                        retDone = TRUE;
+                    } else if (*BufSize < size) {
+                        retVal = DEM_BUFFER_TOO_SMALL;
+                        retDone = TRUE;
+                    } else {
+                        *BufSize = Dem_WriteElements(rec->Elements, rec->NumElements, entry->EdData[i], DestBuffer,
+                                                     dtcIdx, entry);
+                        retVal = E_OK;
+                        retDone = TRUE;
+                    }
+                }
             }
-            if (*BufSize < size) {
-                return DEM_BUFFER_TOO_SMALL;
+            if (retDone == FALSE) {
+                retVal = DEM_NO_SUCH_ELEMENT;
             }
-            *BufSize = Dem_WriteElements(rec->Elements, rec->NumElements, entry->EdData[i], DestBuffer,
-                                         dtcIdx, entry);
-            return E_OK;
         }
     }
-    return DEM_NO_SUCH_ELEMENT;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1995,6 +2104,7 @@ Std_ReturnType Dem_GetEventExtendedDataRecordEx(Dem_EventIdType EventId, uint8 R
 Std_ReturnType Dem_RestartOperationCycle(uint8 OperationCycleId)
 {
     Std_ReturnType retVal;
+
     if (Dem_State != DEM_STATE_INIT) {
         DEM_DET(DEM_SID_RESTARTOPERATIONCYCLE, DEM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -2075,6 +2185,7 @@ Std_ReturnType Dem_SetStorageCondition(uint8 StorageConditionID, boolean Conditi
 static Std_ReturnType Dem_ResolveSelection(const Dem_ClientType* client, boolean allowGroup, uint16* dtcIdx)
 {
     Std_ReturnType retVal;
+
     if (client->SelOrigin != DEM_DTC_ORIGIN_PRIMARY_MEMORY) {
         retVal = DEM_WRONG_DTCORIGIN;
     } else if (client->SelFormat != DEM_DTC_FORMAT_UDS) {
@@ -2219,45 +2330,52 @@ static void Dem_ClearDtcByIndex(uint16 dtcIdx)
 
 Std_ReturnType Dem_ClearDTC(uint8 ClientId)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     Dem_ClientType* client;
     uint16          dtcIdx = DEM_DTC_INDEX_NONE;
     uint16          i;
     Std_ReturnType  result = Dem_SelectedDtc(ClientId, DEM_SID_CLEARDTC, TRUE, &client, &dtcIdx);
 
     if (result != E_OK) {
-        return result;
-    }
-    /* Data that another client is reading must not disappear underneath it. */
-    for (i = 0u; i < Dem_Cfg->NumDtcs; i++) {
-        if (((dtcIdx == DEM_DTC_INDEX_NONE) || (dtcIdx == i)) && Dem_RecordUpdateDisabled(i, client)) {
-            return DEM_CLEAR_BUSY;
-        }
-    }
-
-    if (Dem_Cfg->ClearDtcNotificationStartFnc != NULL_PTR) {
-        (void)Dem_Cfg->ClearDtcNotificationStartFnc(client->SelDtc, client->SelFormat, client->SelOrigin);
-    }
-    if (dtcIdx != DEM_DTC_INDEX_NONE) {
-        Dem_ClearDtcByIndex(dtcIdx);
+        retVal = result;
     } else {
-        for (i = 0u; i < Dem_Cfg->NumDtcs; i++) {
-            Dem_ClearDtcByIndex(i);
-        }
-        for (i = 0u; i < Dem_Cfg->NumEvents; i++) {
-            if (Dem_Cfg->Events[i].DtcIndex == DEM_DTC_INDEX_NONE) {
-                (void)Dem_ClearEvent(i);
+        /* Data that another client is reading must not disappear underneath it. */
+        for (i = 0u; (retDone == FALSE) && (i < Dem_Cfg->NumDtcs); i++) {
+            if (((dtcIdx == DEM_DTC_INDEX_NONE) || (dtcIdx == i)) && Dem_RecordUpdateDisabled(i, client)) {
+                retVal = DEM_CLEAR_BUSY;
+                retDone = TRUE;
             }
         }
-        Dem_NvStatusData.OverflowPrimary = 0u;
-        Dem_NvStatusDirty = TRUE;
-    }
-    if (Dem_Cfg->ClearDtcNotificationFinishFnc != NULL_PTR) {
-        (void)Dem_Cfg->ClearDtcNotificationFinishFnc(client->SelDtc, client->SelFormat, client->SelOrigin);
+        if (retDone == FALSE) {
+            if (Dem_Cfg->ClearDtcNotificationStartFnc != NULL_PTR) {
+                (void)Dem_Cfg->ClearDtcNotificationStartFnc(client->SelDtc, client->SelFormat, client->SelOrigin);
+            }
+            if (dtcIdx != DEM_DTC_INDEX_NONE) {
+                Dem_ClearDtcByIndex(dtcIdx);
+            } else {
+                for (i = 0u; i < Dem_Cfg->NumDtcs; i++) {
+                    Dem_ClearDtcByIndex(i);
+                }
+                for (i = 0u; i < Dem_Cfg->NumEvents; i++) {
+                    if (Dem_Cfg->Events[i].DtcIndex == DEM_DTC_INDEX_NONE) {
+                        (void)Dem_ClearEvent(i);
+                    }
+                }
+                Dem_NvStatusData.OverflowPrimary = 0u;
+                Dem_NvStatusDirty = TRUE;
+            }
+            if (Dem_Cfg->ClearDtcNotificationFinishFnc != NULL_PTR) {
+                (void)Dem_Cfg->ClearDtcNotificationFinishFnc(client->SelDtc, client->SelFormat, client->SelOrigin);
+            }
+
+            Dem_NvRequestImmediateWrite();
+            Dem_NvFlushDirty();
+            retVal = E_OK;
+        }
     }
 
-    Dem_NvRequestImmediateWrite();
-    Dem_NvFlushDirty();
-    return E_OK;
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2330,6 +2448,7 @@ Std_ReturnType Dem_GetDTCStatusAvailabilityMask(uint8 ClientId, Dem_UdsStatusByt
                                                 Dem_DTCOriginType DTCOrigin)
 {
     Std_ReturnType retVal;
+
     if (Dem_GetClient(ClientId, DEM_SID_GETDTCSTATUSAVAILABILITYMASK) == NULL_PTR) {
         retVal = E_NOT_OK;
     } else if (DTCStatusMask == NULL_PTR) {
@@ -2348,6 +2467,7 @@ Std_ReturnType Dem_GetDTCStatusAvailabilityMask(uint8 ClientId, Dem_UdsStatusByt
 Dem_DTCTranslationFormatType Dem_GetTranslationType(uint8 ClientId)
 {
     Dem_DTCTranslationFormatType retVal;
+
     if (Dem_GetClient(ClientId, DEM_SID_GETTRANSLATIONTYPE) == NULL_PTR) {
         retVal = DEM_DTC_TRANSLATION_ISO14229_1;
     } else {
@@ -2393,28 +2513,38 @@ Std_ReturnType Dem_SetDTCFilter(uint8 ClientId, uint8 DTCStatusMask, Dem_DTCForm
 
 static boolean Dem_FilterMatches(const Dem_ClientType* client, uint16 dtcIdx)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     Dem_UdsStatusByteType status = (Dem_UdsStatusByteType)(Dem_CalcDtcStatus(dtcIdx) &
                                                            Dem_Cfg->DtcStatusAvailabilityMask);
 
     if ((client->FilterMask != 0u) && ((status & client->FilterMask) == 0u)) {
-        return FALSE;
-    }
-    if (client->FilterSeverity && ((Dem_Cfg->Dtcs[dtcIdx].Severity & client->FilterSeverityMask) == 0u)) {
-        return FALSE;
-    }
-    if (client->FilterFdc) {
-        sint8 fdc = Dem_CalcDtcFdc(dtcIdx);
+        retVal = FALSE;
+    } else if (client->FilterSeverity && ((Dem_Cfg->Dtcs[dtcIdx].Severity & client->FilterSeverityMask) == 0u)) {
+        retVal = FALSE;
+    } else {
+        if (client->FilterFdc) {
+            sint8 fdc = Dem_CalcDtcFdc(dtcIdx);
 
-        if ((fdc < 1) || (fdc > 126)) {
-            return FALSE;
+            if ((fdc < 1) || (fdc > 126)) {
+                retVal = FALSE;
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            retVal = TRUE;
         }
     }
-    return TRUE;
+
+    return retVal;
 }
 
 /** Advances the filter iterator; returns the next matching DTC index or DEM_DTC_INDEX_NONE. */
 static uint16 Dem_FilterNext(Dem_ClientType* client)
 {
+    uint16 retVal;
+    boolean retDone = FALSE;
+
     if (client->FilterChrono && (client->FilterPhase == 0u)) {
         const Dem_NvEntryType* best = NULL_PTR;
         uint8 i;
@@ -2430,23 +2560,32 @@ static uint16 Dem_FilterNext(Dem_ClientType* client)
         }
         if (best != NULL_PTR) {
             client->FilterLastSequence = best->Sequence;
-            return best->DtcIndex;
+            retVal = best->DtcIndex;
+            retDone = TRUE;
+        } else {
+            client->FilterPhase = 1u;
+            client->FilterNext  = 0u;
         }
-        client->FilterPhase = 1u;
-        client->FilterNext  = 0u;
     }
-    while (client->FilterNext < Dem_Cfg->NumDtcs) {
-        uint16 dtcIdx = client->FilterNext;
+    if (retDone == FALSE) {
+        while ((retDone == FALSE) && (client->FilterNext < Dem_Cfg->NumDtcs)) {
+            uint16 dtcIdx = client->FilterNext;
 
-        client->FilterNext++;
-        if (client->FilterChrono && (Dem_FindEntry(dtcIdx) != NULL_PTR)) {
-            continue;       /* already reported in the chronological phase */
+            client->FilterNext++;
+            if (client->FilterChrono && (Dem_FindEntry(dtcIdx) != NULL_PTR)) {
+                continue;       /* already reported in the chronological phase */
+            }
+            if (Dem_FilterMatches(client, dtcIdx)) {
+                retVal = dtcIdx;
+                retDone = TRUE;
+            }
         }
-        if (Dem_FilterMatches(client, dtcIdx)) {
-            return dtcIdx;
+        if (retDone == FALSE) {
+            retVal = DEM_DTC_INDEX_NONE;
         }
     }
-    return DEM_DTC_INDEX_NONE;
+
+    return retVal;
 }
 
 static Dem_ClientType* Dem_GetFilterClient(uint8 ClientId, uint8 sid)
@@ -2467,7 +2606,7 @@ static Dem_ClientType* Dem_GetFilterClient(uint8 ClientId, uint8 sid)
 Std_ReturnType Dem_GetNumberOfFilteredDTC(uint8 ClientId, uint16* NumberOfFilteredDTC)
 {
     Std_ReturnType retVal;
-    Dem_ClientType* client = Dem_GetFilterClient(ClientId, DEM_SID_GETNUMBEROFFILTEREDDTC);
+    const Dem_ClientType* client = Dem_GetFilterClient(ClientId, DEM_SID_GETNUMBEROFFILTEREDDTC);
     uint16 count = 0u;
     uint16 i;
 
@@ -2631,6 +2770,8 @@ static Std_ReturnType Dem_FfSelectionChecks(uint8 ClientId, uint8 sid, Dem_Clien
 
 Std_ReturnType Dem_GetNextFreezeFrameData(uint8 ClientId, uint8* DestBuffer, uint16* BufSize)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     Dem_ClientType*        client;
     const Dem_DtcCfgType*  dtc;
     const Dem_NvEntryType* entry;
@@ -2639,40 +2780,49 @@ Std_ReturnType Dem_GetNextFreezeFrameData(uint8 ClientId, uint8* DestBuffer, uin
 
     if ((DestBuffer == NULL_PTR) || (BufSize == NULL_PTR)) {
         DEM_DET(DEM_SID_GETNEXTFREEZEFRAMEDATA, DEM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    result = Dem_FfSelectionChecks(ClientId, DEM_SID_GETNEXTFREEZEFRAMEDATA, &client, &dtcIdx);
-    if (result != E_OK) {
-        return result;
-    }
-    dtc   = &Dem_Cfg->Dtcs[dtcIdx];
-    entry = Dem_FindEntry(dtcIdx);
+        retVal = E_NOT_OK;
+    } else {
+        result = Dem_FfSelectionChecks(ClientId, DEM_SID_GETNEXTFREEZEFRAMEDATA, &client, &dtcIdx);
+        if (result != E_OK) {
+            retVal = result;
+        } else {
+            dtc   = &Dem_Cfg->Dtcs[dtcIdx];
+            entry = Dem_FindEntry(dtcIdx);
 
-    while (client->FfSelNext < dtc->NumFreezeFrameRecords) {
-        uint8   recIdx = client->FfSelNext;
-        boolean stored = (boolean)((entry != NULL_PTR) && (dtc->FreezeFrameClass != NULL_PTR) &&
-                                   ((entry->FfStoredMask & (uint8)(1u << recIdx)) != 0u));
+            while ((retDone == FALSE) && (client->FfSelNext < dtc->NumFreezeFrameRecords)) {
+                uint8   recIdx = client->FfSelNext;
+                boolean stored = (boolean)((entry != NULL_PTR) && (dtc->FreezeFrameClass != NULL_PTR) &&
+                                           ((entry->FfStoredMask & (uint8)(1u << recIdx)) != 0u));
 
-        if (!Dem_FfRecordSelected(client, dtc, recIdx)) {
-            client->FfSelNext++;
-            continue;
-        }
-        if (!stored) {
-            client->FfSelNext++;
-            if (client->FfSelRecord == DEM_RECORD_NUMBER_ALL) {
-                continue;
+                if (!Dem_FfRecordSelected(client, dtc, recIdx)) {
+                    client->FfSelNext++;
+                    continue;
+                }
+                if (!stored) {
+                    client->FfSelNext++;
+                    if (client->FfSelRecord == DEM_RECORD_NUMBER_ALL) {
+                        continue;
+                    }
+                    *BufSize = 0u;      /* configured but not stored: empty record */
+                    retVal = E_OK;
+                    retDone = TRUE;
+                } else if (*BufSize < Dem_FfOutSize(dtc->FreezeFrameClass)) {
+                    retVal = DEM_BUFFER_TOO_SMALL;
+                    retDone = TRUE;
+                } else {
+                    *BufSize = Dem_WriteFfRecord(dtcIdx, entry, recIdx, DestBuffer);
+                    client->FfSelNext++;
+                    retVal = E_OK;
+                    retDone = TRUE;
+                }
             }
-            *BufSize = 0u;      /* configured but not stored: empty record */
-            return E_OK;
+            if (retDone == FALSE) {
+                retVal = DEM_NO_SUCH_ELEMENT;
+            }
         }
-        if (*BufSize < Dem_FfOutSize(dtc->FreezeFrameClass)) {
-            return DEM_BUFFER_TOO_SMALL;
-        }
-        *BufSize = Dem_WriteFfRecord(dtcIdx, entry, recIdx, DestBuffer);
-        client->FfSelNext++;
-        return E_OK;
     }
-    return DEM_NO_SUCH_ELEMENT;
+
+    return retVal;
 }
 
 Std_ReturnType Dem_GetSizeOfFreezeFrameSelection(uint8 ClientId, uint32* SizeOfFreezeFrame)
@@ -2761,6 +2911,8 @@ static Std_ReturnType Dem_EdSelectionChecks(uint8 ClientId, uint8 sid, Dem_Clien
 
 Std_ReturnType Dem_GetNextExtendedDataRecord(uint8 ClientId, uint8* DestBuffer, uint16* BufSize)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
     Dem_ClientType*        client;
     const Dem_DtcCfgType*  dtc;
     const Dem_NvEntryType* entry;
@@ -2769,44 +2921,53 @@ Std_ReturnType Dem_GetNextExtendedDataRecord(uint8 ClientId, uint8* DestBuffer, 
 
     if ((DestBuffer == NULL_PTR) || (BufSize == NULL_PTR)) {
         DEM_DET(DEM_SID_GETNEXTEXTENDEDDATARECORD, DEM_E_PARAM_POINTER);
-        return E_NOT_OK;
-    }
-    result = Dem_EdSelectionChecks(ClientId, DEM_SID_GETNEXTEXTENDEDDATARECORD, &client, &dtcIdx);
-    if (result != E_OK) {
-        return result;
-    }
-    dtc   = &Dem_Cfg->Dtcs[dtcIdx];
-    entry = Dem_FindEntry(dtcIdx);
+        retVal = E_NOT_OK;
+    } else {
+        result = Dem_EdSelectionChecks(ClientId, DEM_SID_GETNEXTEXTENDEDDATARECORD, &client, &dtcIdx);
+        if (result != E_OK) {
+            retVal = result;
+        } else {
+            dtc   = &Dem_Cfg->Dtcs[dtcIdx];
+            entry = Dem_FindEntry(dtcIdx);
 
-    while (client->EdSelNext < dtc->NumExtendedDataRecords) {
-        uint8                                recIdx = client->EdSelNext;
-        const Dem_ExtendedDataRecordCfgType* rec    = &dtc->ExtendedDataRecords[recIdx];
-        boolean stored = (boolean)((entry != NULL_PTR) && ((entry->EdStoredMask & (uint8)(1u << recIdx)) != 0u));
-        uint16  size   = (uint16)(1u + Dem_ElementsSize(rec->Elements, rec->NumElements));
+            while ((retDone == FALSE) && (client->EdSelNext < dtc->NumExtendedDataRecords)) {
+                uint8                                recIdx = client->EdSelNext;
+                const Dem_ExtendedDataRecordCfgType* rec    = &dtc->ExtendedDataRecords[recIdx];
+                boolean stored = (boolean)((entry != NULL_PTR) && ((entry->EdStoredMask & (uint8)(1u << recIdx)) != 0u));
+                uint16  size   = (uint16)(1u + Dem_ElementsSize(rec->Elements, rec->NumElements));
 
-        if (!Dem_EdRecordSelected(client, dtc, recIdx)) {
-            client->EdSelNext++;
-            continue;
-        }
-        if (!stored) {
-            client->EdSelNext++;
-            if (client->EdSelRecord >= DEM_RECORD_NUMBER_ALL_OBD) {
-                continue;
+                if (!Dem_EdRecordSelected(client, dtc, recIdx)) {
+                    client->EdSelNext++;
+                    continue;
+                }
+                if (!stored) {
+                    client->EdSelNext++;
+                    if (client->EdSelRecord >= DEM_RECORD_NUMBER_ALL_OBD) {
+                        continue;
+                    }
+                    *BufSize = 0u;      /* configured but not stored: empty record */
+                    retVal = E_OK;
+                    retDone = TRUE;
+                } else if (*BufSize < size) {
+                    retVal = DEM_BUFFER_TOO_SMALL;
+                    retDone = TRUE;
+                } else {
+                    DestBuffer[0] = rec->RecordNumber;
+                    (void)Dem_WriteElements(rec->Elements, rec->NumElements, entry->EdData[recIdx], &DestBuffer[1],
+                                            dtcIdx, entry);
+                    *BufSize = size;
+                    client->EdSelNext++;
+                    retVal = E_OK;
+                    retDone = TRUE;
+                }
             }
-            *BufSize = 0u;      /* configured but not stored: empty record */
-            return E_OK;
+            if (retDone == FALSE) {
+                retVal = DEM_NO_SUCH_ELEMENT;
+            }
         }
-        if (*BufSize < size) {
-            return DEM_BUFFER_TOO_SMALL;
-        }
-        DestBuffer[0] = rec->RecordNumber;
-        (void)Dem_WriteElements(rec->Elements, rec->NumElements, entry->EdData[recIdx], &DestBuffer[1],
-                                dtcIdx, entry);
-        *BufSize = size;
-        client->EdSelNext++;
-        return E_OK;
     }
-    return DEM_NO_SUCH_ELEMENT;
+
+    return retVal;
 }
 
 Std_ReturnType Dem_GetSizeOfExtendedDataRecordSelection(uint8 ClientId, uint32* SizeOfExtendedDataRecord)
@@ -2908,6 +3069,7 @@ Std_ReturnType Dem_GetEventMemoryOverflow(uint8 ClientId, Dem_DTCOriginType DTCO
                                           boolean* OverflowIndication)
 {
     Std_ReturnType retVal;
+
     if (Dem_GetClient(ClientId, DEM_SID_GETEVENTMEMORYOVERFLOW) == NULL_PTR) {
         retVal = E_NOT_OK;
     } else if (OverflowIndication == NULL_PTR) {

@@ -37,6 +37,7 @@ static uint8 E2E_P22_ComputeCrc(const E2E_P22ConfigType* Config, const uint8* Da
 Std_ReturnType E2E_P22ProtectInit(E2E_P22ProtectStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -74,6 +75,7 @@ Std_ReturnType E2E_P22Protect(const E2E_P22ConfigType* ConfigPtr, E2E_P22Protect
 Std_ReturnType E2E_P22CheckInit(E2E_P22CheckStateType* StatePtr)
 {
     Std_ReturnType retVal;
+
     if (StatePtr == NULL_PTR) {
         retVal = E2E_E_INPUTERR_NULL;
     } else {
@@ -88,44 +90,52 @@ Std_ReturnType E2E_P22CheckInit(E2E_P22CheckStateType* StatePtr)
 Std_ReturnType E2E_P22Check(const E2E_P22ConfigType* ConfigPtr, E2E_P22CheckStateType* StatePtr,
                             const uint8* DataPtr, uint16 Length)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
+
     if ((ConfigPtr == NULL_PTR) || (StatePtr == NULL_PTR)) {
-        return E2E_E_INPUTERR_NULL;
-    }
-    if (((DataPtr == NULL_PTR) && (Length != 0u)) || ((DataPtr != NULL_PTR) && (Length == 0u))) {
-        return E2E_E_INPUTERR_WRONG;
-    }
-
-    if (DataPtr == NULL_PTR) {
-        StatePtr->Status = E2E_P22STATUS_NONEWDATA;
+        retVal = E2E_E_INPUTERR_NULL;
+    } else if (((DataPtr == NULL_PTR) && (Length != 0u)) || ((DataPtr != NULL_PTR) && (Length == 0u))) {
+        retVal = E2E_E_INPUTERR_WRONG;
     } else {
-        uint16 offset;
-        uint8  receivedCounter;
-
-        if (E2E_P22_LengthValid(ConfigPtr, Length) == FALSE) {
-            return E2E_E_INPUTERR_WRONG;
-        }
-        offset          = (uint16)(ConfigPtr->Offset / 8u);
-        receivedCounter = (uint8)(DataPtr[offset + 1u] & E2E_P22_COUNTER_MASK);
-
-        if (DataPtr[offset] != E2E_P22_ComputeCrc(ConfigPtr, DataPtr, Length, offset, receivedCounter)) {
-            StatePtr->Status = E2E_P22STATUS_ERROR;
+        if (DataPtr == NULL_PTR) {
+            StatePtr->Status = E2E_P22STATUS_NONEWDATA;
         } else {
-            /* difference modulo 16 */
-            const uint8 deltaCounter = (uint8)((uint8)(receivedCounter - StatePtr->Counter) & E2E_P22_COUNTER_MASK);
+            uint16 offset;
+            uint8  receivedCounter;
 
-            if (deltaCounter > ConfigPtr->MaxDeltaCounter) {
-                StatePtr->Status = E2E_P22STATUS_WRONGSEQUENCE;
-            } else if (deltaCounter == 0u) {
-                StatePtr->Status = E2E_P22STATUS_REPEATED;
-            } else if (deltaCounter == 1u) {
-                StatePtr->Status = E2E_P22STATUS_OK;
+            if (E2E_P22_LengthValid(ConfigPtr, Length) == FALSE) {
+                retVal = E2E_E_INPUTERR_WRONG;
+                retDone = TRUE;
             } else {
-                StatePtr->Status = E2E_P22STATUS_OKSOMELOST;
+                offset          = (uint16)(ConfigPtr->Offset / 8u);
+                receivedCounter = (uint8)(DataPtr[offset + 1u] & E2E_P22_COUNTER_MASK);
+
+                if (DataPtr[offset] != E2E_P22_ComputeCrc(ConfigPtr, DataPtr, Length, offset, receivedCounter)) {
+                    StatePtr->Status = E2E_P22STATUS_ERROR;
+                } else {
+                    /* difference modulo 16 */
+                    const uint8 deltaCounter = (uint8)((uint8)(receivedCounter - StatePtr->Counter) & E2E_P22_COUNTER_MASK);
+
+                    if (deltaCounter > ConfigPtr->MaxDeltaCounter) {
+                        StatePtr->Status = E2E_P22STATUS_WRONGSEQUENCE;
+                    } else if (deltaCounter == 0u) {
+                        StatePtr->Status = E2E_P22STATUS_REPEATED;
+                    } else if (deltaCounter == 1u) {
+                        StatePtr->Status = E2E_P22STATUS_OK;
+                    } else {
+                        StatePtr->Status = E2E_P22STATUS_OKSOMELOST;
+                    }
+                    StatePtr->Counter = receivedCounter;
+                }
             }
-            StatePtr->Counter = receivedCounter;
+        }
+        if (retDone == FALSE) {
+            retVal = E2E_E_OK;
         }
     }
-    return E2E_E_OK;
+
+    return retVal;
 }
 
 E2E_PCheckStatusType E2E_P22MapStatusToSM(Std_ReturnType CheckReturn, E2E_P22CheckStatusType Status)

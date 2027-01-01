@@ -114,21 +114,30 @@ static boolean           Dcm_DiagActive[DCM_MAX_NUMBER_OF_CONNECTIONS];
 /* ------------------------------------------------------------------------- */
 static boolean Dcm_FindRxPdu(PduIdType id, uint8* connIdx, boolean* functional)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < Dcm_Int_Config->NumConnections; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < Dcm_Int_Config->NumConnections); i++) {
         if (Dcm_Int_Config->Connections[i].RxPduIdPhysical == id) {
             *connIdx    = i;
             *functional = FALSE;
-            return TRUE;
-        }
-        if ((Dcm_Int_Config->Connections[i].RxPduIdFunctional == id) && (id != PDU_ID_INVALID)) {
+            retVal = TRUE;
+            retDone = TRUE;
+        } else if ((Dcm_Int_Config->Connections[i].RxPduIdFunctional == id) && (id != PDU_ID_INVALID)) {
             *connIdx    = i;
             *functional = TRUE;
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
+        } else {
+            /* nothing to do */
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 static boolean Dcm_IsActiveTxPdu(PduIdType id)
@@ -205,17 +214,25 @@ boolean Dcm_Int_SessionAllowed(uint32 SessionMask)
 
 boolean Dcm_Int_SecurityAllowed(uint32 SecurityMask)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
     if (Dcm_SecurityLevel == DCM_SEC_LEV_LOCKED) {
-        return (boolean)((SecurityMask & DCM_SECURITY_BIT_LOCKED) != 0u);
-    }
-    for (i = 0u; i < Dcm_Int_Config->NumSecurityLevels; i++) {
-        if (Dcm_Int_Config->SecurityLevels[i].Level == Dcm_SecurityLevel) {
-            return (boolean)((SecurityMask & DCM_SECURITY_BIT(i)) != 0u);
+        retVal = (boolean)((SecurityMask & DCM_SECURITY_BIT_LOCKED) != 0u);
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < Dcm_Int_Config->NumSecurityLevels); i++) {
+            if (Dcm_Int_Config->SecurityLevels[i].Level == Dcm_SecurityLevel) {
+                retVal = (boolean)((SecurityMask & DCM_SECURITY_BIT(i)) != 0u);
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            retVal = FALSE;
         }
     }
-    return FALSE;
+
+    return retVal;
 }
 
 NetworkHandleType Dcm_Int_GetRequestChannel(void)
@@ -431,19 +448,27 @@ static void Dcm_CallHandler(Dcm_ExtendedOpStatusType opStatus)
 
 static const Dcm_ServiceCfgType* Dcm_FindService(uint8 sid)
 {
+    const Dcm_ServiceCfgType* retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < Dcm_Int_Config->NumServices; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < Dcm_Int_Config->NumServices); i++) {
         if (Dcm_Int_Config->Services[i].Sid == sid) {
-            return &Dcm_Int_Config->Services[i];
+            retVal = &Dcm_Int_Config->Services[i];
+            retDone = TRUE;
         }
     }
-    return NULL_PTR;
+    if (retDone == FALSE) {
+        retVal = NULL_PTR;
+    }
+
+    return retVal;
 }
 
 /** Verifies a completely received request and hands it to its service handler. */
 static void Dcm_Dispatch(void)
 {
+    boolean retDone = FALSE;
     const Dcm_ConfigType*        cfg  = Dcm_Int_Config;
     const Dcm_ConnectionCfgType* conn = &cfg->Connections[Dcm_Msg.ConnIdx];
     const Dcm_ServiceCfgType*    service;
@@ -480,75 +505,75 @@ static void Dcm_Dispatch(void)
 
         if (result == DCM_E_REQUEST_NOT_ACCEPTED) {
             Dcm_CloseRequest();
-            return;
-        }
-        if (result != E_OK) {
+            retDone = TRUE;
+        } else if (result != E_OK) {
             Dcm_Msg.Dispatched = TRUE;
             Dcm_SetNegativeResponse((nrc != DCM_POS_RESP) ? nrc : DCM_E_CONDITIONSNOTCORRECT);
-            return;
+            retDone = TRUE;
+        } else {
+            /* nothing to do */
         }
     }
+    if (retDone == FALSE) {
+        /* Response SIDs are not answered unless configured otherwise. */
+        if ((!cfg->RespondAllRequest) && (((sid >= 0x40u) && (sid <= 0x7Fu)) || (sid >= 0xC0u))) {
+            Dcm_CloseRequest();
+        } else {
+            Dcm_Msg.Dispatched = TRUE;
 
-    /* Response SIDs are not answered unless configured otherwise. */
-    if ((!cfg->RespondAllRequest) && (((sid >= 0x40u) && (sid <= 0x7Fu)) || (sid >= 0xC0u))) {
-        Dcm_CloseRequest();
-        return;
-    }
-    Dcm_Msg.Dispatched = TRUE;
+            service = Dcm_FindService(sid);
+            if ((service == NULL_PTR) || (service->Handler == NULL_PTR) ||
+                ((service->Addressing & (Dcm_Msg.Functional ? DCM_ADDR_FUNCTIONAL : DCM_ADDR_PHYSICAL)) == 0u)) {
+                Dcm_SetNegativeResponse(DCM_E_SERVICENOTSUPPORTED);
+            } else if (!Dcm_Int_SessionAllowed(service->SessionMask)) {
+                Dcm_SetNegativeResponse(DCM_E_SERVICENOTSUPPORTEDINACTIVESESSION);
+            } else if (!Dcm_Int_SecurityAllowed(service->SecurityMask)) {
+                Dcm_SetNegativeResponse(DCM_E_SECURITYACCESSDENIED);
+            } else {
+                if (service->SubfuncAvail) {
+                    uint8 subFunction;
 
-    service = Dcm_FindService(sid);
-    if ((service == NULL_PTR) || (service->Handler == NULL_PTR) ||
-        ((service->Addressing & (Dcm_Msg.Functional ? DCM_ADDR_FUNCTIONAL : DCM_ADDR_PHYSICAL)) == 0u)) {
-        Dcm_SetNegativeResponse(DCM_E_SERVICENOTSUPPORTED);
-        return;
-    }
-    if (!Dcm_Int_SessionAllowed(service->SessionMask)) {
-        Dcm_SetNegativeResponse(DCM_E_SERVICENOTSUPPORTEDINACTIVESESSION);
-        return;
-    }
-    if (!Dcm_Int_SecurityAllowed(service->SecurityMask)) {
-        Dcm_SetNegativeResponse(DCM_E_SECURITYACCESSDENIED);
-        return;
-    }
-    if (service->SubfuncAvail) {
-        uint8 subFunction;
+                    if (context->reqDataLen < 1u) {
+                        Dcm_SetNegativeResponse(DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
+                        retDone = TRUE;
+                    } else {
+                        subFunction = (uint8)(context->reqData[0] & (uint8)~DCM_SUPPRESS_POS_RSP_BIT);
+                        context->msgAddInfo.suppressPosResponse =
+                            ((context->reqData[0] & DCM_SUPPRESS_POS_RSP_BIT) != 0u) ? 1u : 0u;
+                        context->reqData[0] = subFunction;
 
-        if (context->reqDataLen < 1u) {
-            Dcm_SetNegativeResponse(DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
-            return;
-        }
-        subFunction = (uint8)(context->reqData[0] & (uint8)~DCM_SUPPRESS_POS_RSP_BIT);
-        context->msgAddInfo.suppressPosResponse =
-            ((context->reqData[0] & DCM_SUPPRESS_POS_RSP_BIT) != 0u) ? 1u : 0u;
-        context->reqData[0] = subFunction;
+                        if (service->SubServices != NULL_PTR) {
+                            const Dcm_SubServiceCfgType* sub = NULL_PTR;
+                            uint8 i;
 
-        if (service->SubServices != NULL_PTR) {
-            const Dcm_SubServiceCfgType* sub = NULL_PTR;
-            uint8 i;
-
-            for (i = 0u; i < service->NumSubServices; i++) {
-                if (service->SubServices[i].SubFunction == subFunction) {
-                    sub = &service->SubServices[i];
-                    break;
+                            for (i = 0u; i < service->NumSubServices; i++) {
+                                if (service->SubServices[i].SubFunction == subFunction) {
+                                    sub = &service->SubServices[i];
+                                    break;
+                                }
+                            }
+                            if (sub == NULL_PTR) {
+                                Dcm_SetNegativeResponse(DCM_E_SUBFUNCTIONNOTSUPPORTED);
+                                retDone = TRUE;
+                            } else if (!Dcm_Int_SessionAllowed(sub->SessionMask)) {
+                                Dcm_SetNegativeResponse(DCM_E_SUBFUNCTIONNOTSUPPORTEDINACTIVESESSION);
+                                retDone = TRUE;
+                            } else if (!Dcm_Int_SecurityAllowed(sub->SecurityMask)) {
+                                Dcm_SetNegativeResponse(DCM_E_SECURITYACCESSDENIED);
+                                retDone = TRUE;
+                            } else {
+                                /* nothing to do */
+                            }
+                        }
+                    }
+                }
+                if (retDone == FALSE) {
+                    Dcm_Msg.Service = service;
+                    Dcm_CallHandler(DCM_INITIAL);
                 }
             }
-            if (sub == NULL_PTR) {
-                Dcm_SetNegativeResponse(DCM_E_SUBFUNCTIONNOTSUPPORTED);
-                return;
-            }
-            if (!Dcm_Int_SessionAllowed(sub->SessionMask)) {
-                Dcm_SetNegativeResponse(DCM_E_SUBFUNCTIONNOTSUPPORTEDINACTIVESESSION);
-                return;
-            }
-            if (!Dcm_Int_SecurityAllowed(sub->SecurityMask)) {
-                Dcm_SetNegativeResponse(DCM_E_SECURITYACCESSDENIED);
-                return;
-            }
         }
     }
-
-    Dcm_Msg.Service = service;
-    Dcm_CallHandler(DCM_INITIAL);
 }
 
 /** P2Server / P2*Server expired while no final response has been started. */
@@ -683,6 +708,7 @@ void Dcm_GetVersionInfo(Std_VersionInfoType* versionInfo)
 Std_ReturnType Dcm_GetSecurityLevel(Dcm_SecLevelType* SecLevel)
 {
     Std_ReturnType retVal;
+
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_GETSECURITYLEVEL, DCM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -700,6 +726,7 @@ Std_ReturnType Dcm_GetSecurityLevel(Dcm_SecLevelType* SecLevel)
 Std_ReturnType Dcm_GetSesCtrlType(Dcm_SesCtrlType* SesCtrlType)
 {
     Std_ReturnType retVal;
+
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_GETSESCTRLTYPE, DCM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -755,6 +782,7 @@ Std_ReturnType Dcm_GetActiveProtocol(Dcm_ProtocolType* ActiveProtocolType, uint1
 Std_ReturnType Dcm_ResetToDefaultSession(void)
 {
     Std_ReturnType retVal;
+
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_RESETTODEFAULTSESSION, DCM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -769,6 +797,7 @@ Std_ReturnType Dcm_ResetToDefaultSession(void)
 Std_ReturnType Dcm_SetActiveDiagnostic(boolean active)
 {
     Std_ReturnType retVal;
+
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_SETACTIVEDIAGNOSTIC, DCM_E_UNINIT);
         retVal = E_NOT_OK;
@@ -854,46 +883,54 @@ BufReq_ReturnType Dcm_StartOfReception(PduIdType id, const PduInfoType* info, Pd
 
 BufReq_ReturnType Dcm_CopyRxData(PduIdType id, const PduInfoType* info, PduLengthType* bufferSizePtr)
 {
+    BufReq_ReturnType retVal;
+    boolean retDone = FALSE;
+
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_COPYRXDATA, DCM_E_UNINIT);
-        return BUFREQ_E_NOT_OK;
-    }
-    if ((info == NULL_PTR) || (bufferSizePtr == NULL_PTR)) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if ((info == NULL_PTR) || (bufferSizePtr == NULL_PTR)) {
         DCM_DET(DCM_SID_COPYRXDATA, DCM_E_PARAM_POINTER);
-        return BUFREQ_E_NOT_OK;
-    }
-
-    if ((Dcm_Msg.State == DCM_MSG_RX) && (Dcm_Msg.RxPduId == id)) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if ((Dcm_Msg.State == DCM_MSG_RX) && (Dcm_Msg.RxPduId == id)) {
         PduLengthType remaining = (PduLengthType)(Dcm_Msg.RxLength - Dcm_Msg.RxPos);
 
         if (info->SduLength > remaining) {
-            return BUFREQ_E_NOT_OK;
-        }
-        if (info->SduLength > 0u) {
-            if (info->SduDataPtr == NULL_PTR) {
-                DCM_DET(DCM_SID_COPYRXDATA, DCM_E_PARAM_POINTER);
-                return BUFREQ_E_NOT_OK;
+            retVal = BUFREQ_E_NOT_OK;
+        } else {
+            if (info->SduLength > 0u) {
+                if (info->SduDataPtr == NULL_PTR) {
+                    DCM_DET(DCM_SID_COPYRXDATA, DCM_E_PARAM_POINTER);
+                    retVal = BUFREQ_E_NOT_OK;
+                    retDone = TRUE;
+                } else {
+                    (void)memcpy(&Dcm_RxBuffer[Dcm_Msg.RxPos], info->SduDataPtr, info->SduLength);
+                    Dcm_Msg.RxPos = (PduLengthType)(Dcm_Msg.RxPos + info->SduLength);
+                }
             }
-            (void)memcpy(&Dcm_RxBuffer[Dcm_Msg.RxPos], info->SduDataPtr, info->SduLength);
-            Dcm_Msg.RxPos = (PduLengthType)(Dcm_Msg.RxPos + info->SduLength);
+            if (retDone == FALSE) {
+                *bufferSizePtr = (PduLengthType)(DCM_RX_BUFFER_SIZE - Dcm_Msg.RxPos);
+                retVal = BUFREQ_OK;
+            }
         }
-        *bufferSizePtr = (PduLengthType)(DCM_RX_BUFFER_SIZE - Dcm_Msg.RxPos);
-        return BUFREQ_OK;
-    }
-    if (Dcm_KeepAlive.Active && (Dcm_KeepAlive.RxPduId == id)) {
+    } else if (Dcm_KeepAlive.Active && (Dcm_KeepAlive.RxPduId == id)) {
         PduLengthType remaining = (PduLengthType)(DCM_KEEP_ALIVE_LENGTH - Dcm_KeepAlive.Pos);
 
         if ((info->SduLength > remaining) || ((info->SduLength > 0u) && (info->SduDataPtr == NULL_PTR))) {
-            return BUFREQ_E_NOT_OK;
+            retVal = BUFREQ_E_NOT_OK;
+        } else {
+            if (info->SduLength > 0u) {
+                (void)memcpy(&Dcm_KeepAlive.Data[Dcm_KeepAlive.Pos], info->SduDataPtr, info->SduLength);
+                Dcm_KeepAlive.Pos = (PduLengthType)(Dcm_KeepAlive.Pos + info->SduLength);
+            }
+            *bufferSizePtr = (PduLengthType)(DCM_KEEP_ALIVE_LENGTH - Dcm_KeepAlive.Pos);
+            retVal = BUFREQ_OK;
         }
-        if (info->SduLength > 0u) {
-            (void)memcpy(&Dcm_KeepAlive.Data[Dcm_KeepAlive.Pos], info->SduDataPtr, info->SduLength);
-            Dcm_KeepAlive.Pos = (PduLengthType)(Dcm_KeepAlive.Pos + info->SduLength);
-        }
-        *bufferSizePtr = (PduLengthType)(DCM_KEEP_ALIVE_LENGTH - Dcm_KeepAlive.Pos);
-        return BUFREQ_OK;
+    } else {
+        retVal = BUFREQ_E_NOT_OK;
     }
-    return BUFREQ_E_NOT_OK;
+
+    return retVal;
 }
 
 void Dcm_TpRxIndication(PduIdType id, Std_ReturnType result)
@@ -920,58 +957,74 @@ void Dcm_TpRxIndication(PduIdType id, Std_ReturnType result)
     } else if (Dcm_KeepAlive.Active && (Dcm_KeepAlive.RxPduId == id)) {
         /* The running request already keeps the session alive. */
         Dcm_KeepAlive.Active = FALSE;
+    } else {
+        /* nothing to do */
     }
 }
 
 BufReq_ReturnType Dcm_CopyTxData(PduIdType id, const PduInfoType* info, const RetryInfoType* retry,
                                  PduLengthType* availableDataPtr)
 {
+    BufReq_ReturnType retVal;
+    boolean retDone = FALSE;
     const uint8*   source;
     PduLengthType  length;
     PduLengthType* position;
 
     if (!Dcm_Initialized) {
         DCM_DET(DCM_SID_COPYTXDATA, DCM_E_UNINIT);
-        return BUFREQ_E_NOT_OK;
-    }
-    if ((info == NULL_PTR) || (availableDataPtr == NULL_PTR)) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else if ((info == NULL_PTR) || (availableDataPtr == NULL_PTR)) {
         DCM_DET(DCM_SID_COPYTXDATA, DCM_E_PARAM_POINTER);
-        return BUFREQ_E_NOT_OK;
-    }
-    if (!Dcm_IsActiveTxPdu(id)) {
-        return BUFREQ_E_NOT_OK;
-    }
-    if (Dcm_Msg.RcrrpTxActive) {
-        source   = Dcm_Msg.RcrrpBuffer;
-        length   = DCM_RCRRP_LENGTH;
-        position = &Dcm_Msg.RcrrpPos;
-    } else if (Dcm_Msg.State == DCM_MSG_TX) {
-        source   = Dcm_TxBuffer;
-        length   = Dcm_Msg.TxLength;
-        position = &Dcm_Msg.TxPos;
+        retVal = BUFREQ_E_NOT_OK;
+    } else if (!Dcm_IsActiveTxPdu(id)) {
+        retVal = BUFREQ_E_NOT_OK;
     } else {
-        return BUFREQ_E_NOT_OK;
+        if (Dcm_Msg.RcrrpTxActive) {
+            source   = Dcm_Msg.RcrrpBuffer;
+            length   = DCM_RCRRP_LENGTH;
+            position = &Dcm_Msg.RcrrpPos;
+        } else if (Dcm_Msg.State == DCM_MSG_TX) {
+            source   = Dcm_TxBuffer;
+            length   = Dcm_Msg.TxLength;
+            position = &Dcm_Msg.TxPos;
+        } else {
+            retVal = BUFREQ_E_NOT_OK;
+            retDone = TRUE;
+        }
+        if (retDone == FALSE) {
+            if ((retry != NULL_PTR) && (retry->TpDataState == TP_DATARETRY)) {
+                if (retry->TxTpDataCnt > *position) {
+                    retVal = BUFREQ_E_NOT_OK;
+                    retDone = TRUE;
+                } else {
+                    *position = (PduLengthType)(*position - retry->TxTpDataCnt);
+                }
+            }
+            if (retDone == FALSE) {
+                if (info->SduLength > (PduLengthType)(length - *position)) {
+                    retVal = BUFREQ_E_NOT_OK;
+                } else {
+                    if (info->SduLength > 0u) {
+                        if (info->SduDataPtr == NULL_PTR) {
+                            DCM_DET(DCM_SID_COPYTXDATA, DCM_E_PARAM_POINTER);
+                            retVal = BUFREQ_E_NOT_OK;
+                            retDone = TRUE;
+                        } else {
+                            (void)memcpy(info->SduDataPtr, &source[*position], info->SduLength);
+                            *position = (PduLengthType)(*position + info->SduLength);
+                        }
+                    }
+                    if (retDone == FALSE) {
+                        *availableDataPtr = (PduLengthType)(length - *position);
+                        retVal = BUFREQ_OK;
+                    }
+                }
+            }
+        }
     }
 
-    if ((retry != NULL_PTR) && (retry->TpDataState == TP_DATARETRY)) {
-        if (retry->TxTpDataCnt > *position) {
-            return BUFREQ_E_NOT_OK;
-        }
-        *position = (PduLengthType)(*position - retry->TxTpDataCnt);
-    }
-    if (info->SduLength > (PduLengthType)(length - *position)) {
-        return BUFREQ_E_NOT_OK;
-    }
-    if (info->SduLength > 0u) {
-        if (info->SduDataPtr == NULL_PTR) {
-            DCM_DET(DCM_SID_COPYTXDATA, DCM_E_PARAM_POINTER);
-            return BUFREQ_E_NOT_OK;
-        }
-        (void)memcpy(info->SduDataPtr, &source[*position], info->SduLength);
-        *position = (PduLengthType)(*position + info->SduLength);
-    }
-    *availableDataPtr = (PduLengthType)(length - *position);
-    return BUFREQ_OK;
+    return retVal;
 }
 
 void Dcm_TpTxConfirmation(PduIdType id, Std_ReturnType result)

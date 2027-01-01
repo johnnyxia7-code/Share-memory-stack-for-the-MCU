@@ -38,7 +38,9 @@ sources.
 
 ## Result
 
-The tool reports no finding for a mandatory rule.
+The tool reports no finding for a mandatory rule, and no finding for a
+required or advisory rule in the code in scope apart from the deviations and
+false positives listed below.
 
 Findings for required rules that were fixed:
 
@@ -55,6 +57,35 @@ Findings for required rules that were fixed:
 | 17.2 | Recursion | The SOME/IP serializer and deserializer walk the data types with an explicit stack |
 | 21.15 | `memcpy` argument types | Objects are copied through pointers to `uint8` |
 
+Findings for advisory rules that were fixed:
+
+| Rule | Subject | Fix |
+|------|---------|-----|
+| 15.5 | Single point of exit | All 561 functions that returned early now assign a result and return once (see below) |
+| 8.9 | Objects used by one function | Tables and buffers are defined in the function that uses them |
+| 8.11 | Size of an external array | The MemIf device table is declared with its size in the configuration header |
+| 8.13 | Pointers to `const` | Four local pointers that only read are `const` |
+| 13.3 | Increment with other side effects | Increments are statements of their own |
+| 15.4 | One `break` per loop | Two loops leave through their condition |
+| 17.8 | Modified parameters | Parameters are copied to a local variable before they are changed |
+| 18.4 | Pointer arithmetic | Array indexing is used in the shared-memory channel |
+| Dir 4.3 | Assembly language | The instructions of the Cortex-M port are in functions of their own |
+
+### How the single exit is written
+
+A function that can end in several ways has a local variable `retVal` for its
+result and one `return retVal;` at its end. Checks at the start of a function
+form an `if` / `else if` chain whose last `else` holds the normal path.
+
+Where the original code returned from inside a loop or a `switch`, the flag
+`retDone` is set together with `retVal`. The loop condition tests the flag
+first, so the original condition is not evaluated again, and the code behind
+the loop or `switch` is enclosed in `if (retDone == FALSE)`.
+
+The conversion was done with a script and checked with the complete test
+suite under AddressSanitizer and UBSan, with Clang, and on the emulated
+Cortex-M4.
+
 ## Deviations
 
 These rules are not followed. Each entry names the reason and what limits
@@ -62,12 +93,10 @@ the risk.
 
 | No. | Rule | Category | Where | Reason | Risk control |
 |-----|------|----------|-------|--------|--------------|
-| D1 | 15.5 single point of exit | Advisory | All modules, about 1,250 places | Parameter and state checks return early, as the AUTOSAR specifications describe the error handling | Functions are short; every early return is a rejected request without side effects |
-| D2 | 11.5 conversion from `void*` | Advisory | `E2EXf.c`, `Com.c`, `ComXf.c`, `SomeIpXf.c`, `ShmChannel.c`, `NvM.c`, about 80 places | Configuration structures and the NvM interface carry pointers to data of a type that is selected by a field of the same structure | The type selector and the pointer are set together in the configuration |
-| D3 | 20.7 macro parameters in parentheses | Required | `Compiler.h` (8 macros), `SomeIpXf.h` (1 macro) | The parameters are type names or structure member names, which cannot be put in parentheses | The macros are only used in declarations, `sizeof` and `offsetof` |
-| D4 | 20.10 `#` and `##` operators | Advisory | `Os.h`, 4 macros | The macros build the names of task and alarm callback functions from the names the OSEK API uses | One fixed pattern, no nesting |
-| D5 | 1.2 language extensions, Dir 4.3 assembly | Advisory / Required | `ShmChannel.c` (atomic built-ins), `Compiler.h` (attributes), `Os_Port_CortexM.c` (inline assembly) | Memory ordering between two cores and the interrupt lock cannot be expressed in standard C99 | Each use is behind a macro or in a port file; `ShmChannel.c` has a fallback for other compilers |
-| D6 | 8.9, 8.11, 13.3, 15.4, 17.8, 18.4 | Advisory | About 40 places in total | Constant tables at file scope, post-increment in an index expression, loops with two exits, modified parameters, pointer addition in the ring buffer | Accepted as they are |
+| D1 | 11.5 conversion from `void*` | Advisory | `E2EXf.c` (54), `Com.c` (19), `ShmChannel.c`, `ComXf.c`, `SomeIpXf.c`, `NvM.c`, 82 places | The AUTOSAR interfaces of Com and NvM pass data as `void*`, and configuration structures carry pointers to data whose type is selected by a field of the same structure | The type selector and the pointer are set together in the configuration. The share of `E2EXf.c` could be removed by giving its configuration one typed pointer per profile; the Com and NvM interfaces cannot be changed |
+| D2 | 20.7 macro parameters in parentheses | Required | `Compiler.h` (8 macros), `SomeIpXf.h` (1 macro) | The parameters are type names or structure member names, which cannot be put in parentheses | The macros are only used in declarations, `sizeof` and `offsetof` |
+| D3 | 20.10 `#` and `##` operators | Advisory | `Os.h`, 4 macros | The macros build the names of task and alarm callback functions from the names the OSEK API uses; a task name is also the macro of its identifier, so it cannot be used as the function name directly | One fixed pattern, no nesting |
+| D4 | 1.2 language extensions | Advisory | `ShmChannel.c` (atomic built-ins), `Compiler.h` (attributes), `Os_Port_CortexM.c` (inline assembly) | Memory ordering between two cores and the interrupt lock cannot be expressed in standard C99 | Each use is behind a macro or in a function of its own in a port file; `ShmChannel.c` has a fallback for other compilers |
 
 ## Tool results that are not violations
 
@@ -76,6 +105,7 @@ the risk.
 | 11.8 cast removes `const` | 33 | False positives: the tool flags access to a non-`const` pointer member of a `const` structure. GCC `-Wcast-qual` reports none |
 | 20.9 undefined identifier in `#if` | 1 | `UINTPTR_MAX` comes from `<stdint.h>`, which the tool does not read |
 | 14.3 invariant condition | 3 places | State variables that are read again after a function call or inside a critical section, in `CanSM.c`, `ComM.c` and `CanTp.c` |
+| 8.9 object used by one function | 6 | Transformer configurations in `Xfrm_Lcfg.c` that are also referenced from the configuration tables of their module |
 
 ## Not covered
 

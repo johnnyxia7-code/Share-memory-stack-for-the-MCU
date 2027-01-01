@@ -126,6 +126,7 @@ LOCAL_INLINE void Bsw_WriteBits(uint8* buf, uint32 bitPos, uint16 bitSize, boole
 LOCAL_INLINE uint32 Bsw_LastByteOf(uint32 bitPos, uint16 bitSize, boolean bigEndian)
 {
     uint32 retVal;
+
     if (bigEndian != FALSE) {
         uint32 firstByte   = bitPos >> 3;
         uint32 bitsInFirst = (bitPos & 7u) + 1u;

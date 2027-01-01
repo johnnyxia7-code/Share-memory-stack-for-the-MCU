@@ -29,6 +29,7 @@ static boolean E2EXf_IsLegacyProfile(E2EXf_ProfileType profile)
 static uint32 E2EXf_LegacyDataLength(const E2EXf_TransformerConfigType* config)
 {
     uint32 retVal;
+
     if (config->profile == E2EXF_PROFILE_01) {
         retVal = (uint32)((const E2E_P01ConfigType*)config->profileConfig)->DataLength / 8u;
     } else {
@@ -251,24 +252,27 @@ static void E2EXf_FillUnusedNibble(const E2EXf_TransformerConfigType* config, ui
 
 void E2EXf_Init(const E2EXf_ConfigType* config)
 {
+    boolean retDone = FALSE;
     uint16 i;
 
     E2EXf_Initialized = FALSE;
     if ((config == NULL_PTR) || ((config->numTransformers > 0u) && (config->transformers == NULL_PTR))) {
         E2EXF_DET_REPORT(E2EXF_SID_INIT, E2EXF_E_INIT_FAILED);
-        return;
-    }
-    for (i = 0u; i < config->numTransformers; i++) {
-        const E2EXf_TransformerConfigType* xf = config->transformers[i];
+    } else {
+        for (i = 0u; (retDone == FALSE) && (i < config->numTransformers); i++) {
+            const E2EXf_TransformerConfigType* xf = config->transformers[i];
 
-        if ((xf == NULL_PTR) || (xf->profileConfig == NULL_PTR) ||
-            ((xf->headerLength % 8u) != 0u) || ((xf->upperHeaderBitsToShift % 8u) != 0u) ||
-            (E2EXf_ProfileInit(xf) != E2E_E_OK)) {
-            E2EXF_DET_REPORT(E2EXF_SID_INIT, E2EXF_E_INIT_FAILED);
-            return;
+            if ((xf == NULL_PTR) || (xf->profileConfig == NULL_PTR) ||
+                ((xf->headerLength % 8u) != 0u) || ((xf->upperHeaderBitsToShift % 8u) != 0u) ||
+                (E2EXf_ProfileInit(xf) != E2E_E_OK)) {
+                E2EXF_DET_REPORT(E2EXF_SID_INIT, E2EXF_E_INIT_FAILED);
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            E2EXf_Initialized = TRUE;
         }
     }
-    E2EXf_Initialized = TRUE;
 }
 
 void E2EXf_DeInit(void)
@@ -345,6 +349,8 @@ uint8 E2EXf_Protect(const E2EXf_TransformerConfigType* config, uint8* buffer, ui
 uint8 E2EXf_Check(const E2EXf_TransformerConfigType* config, uint8* buffer, uint32* bufferLength,
                   const uint8* inputBuffer, uint32 inputBufferLength)
 {
+    uint8 retVal;
+    boolean retDone = FALSE;
     const uint8*         data;
     uint32               headerBytes;
     uint32               upperBytes;
@@ -353,61 +359,66 @@ uint8 E2EXf_Check(const E2EXf_TransformerConfigType* config, uint8* buffer, uint
 
     if ((E2EXf_Initialized == FALSE) || (config == NULL_PTR)) {
         E2EXF_DET_REPORT(E2EXF_SID_INV_TRANSFORMER, E2EXF_E_UNINIT);
-        return E_SAFETY_HARD_RUNTIMEERROR;
-    }
-    headerBytes = (uint32)config->headerLength / 8u;
-    upperBytes  = (uint32)config->upperHeaderBitsToShift / 8u;
-    data        = (config->inPlace == TRUE) ? buffer : inputBuffer;
-
-    /* SWS_E2EXf_00105 / SWS_E2EXf_00103 */
-    if ((bufferLength == NULL_PTR) || (config->checkState == NULL_PTR) ||
-        ((config->inPlace == FALSE) && (buffer == NULL_PTR)) ||
-        ((data == NULL_PTR) && (inputBufferLength != 0u)) ||
-        ((data != NULL_PTR) && (inputBufferLength < (headerBytes + upperBytes)))) {
-        E2EXF_DET_REPORT(E2EXF_SID_INV_TRANSFORMER, E2EXF_E_PARAM_POINTER);
-        return E_SAFETY_HARD_RUNTIMEERROR;
-    }
-    if ((data != NULL_PTR) && (inputBufferLength == 0u)) {
-        data = NULL_PTR;                                /* an empty buffer is "no new data" as well */
-    }
-
-    if (config->disableEndToEndCheck == TRUE) {
-        result = E_OK;                                                             /* SWS_E2EXf_00154 */
+        retVal = E_SAFETY_HARD_RUNTIMEERROR;
     } else {
-        if ((data != NULL_PTR) && (E2EXf_IsLegacyProfile(config->profile) == TRUE) &&
-            (inputBufferLength != E2EXf_LegacyDataLength(config))) {
-            return E_SAFETY_HARD_RUNTIMEERROR;                                     /* SWS_E2EXf_00140/141 */
-        }
-        if ((config->profile != E2EXF_PROFILE_07) && (inputBufferLength > 0xFFFFu)) {
-            return E_SAFETY_HARD_RUNTIMEERROR;
-        }
-        status = E2EXf_ProfileCheck(config, data, (data != NULL_PTR) ? inputBufferLength : 0u);
+        headerBytes = (uint32)config->headerLength / 8u;
+        upperBytes  = (uint32)config->upperHeaderBitsToShift / 8u;
+        data        = (config->inPlace == TRUE) ? buffer : inputBuffer;
 
-        if (config->smConfig == NULL_PTR) {
-            result = (uint8)(0x60u | ((uint8)status & 0x0Fu));                     /* SWS_E2EXf_00169 */
-        } else if (E2E_SMCheck(status, config->smConfig, config->smState) != E2E_E_OK) {
-            result = E_SAFETY_SOFT_RUNTIMEERROR;                                   /* SWS_E2EXf_00027 */
+        /* SWS_E2EXf_00105 / SWS_E2EXf_00103 */
+        if ((bufferLength == NULL_PTR) || (config->checkState == NULL_PTR) ||
+            ((config->inPlace == FALSE) && (buffer == NULL_PTR)) ||
+            ((data == NULL_PTR) && (inputBufferLength != 0u)) ||
+            ((data != NULL_PTR) && (inputBufferLength < (headerBytes + upperBytes)))) {
+            E2EXF_DET_REPORT(E2EXF_SID_INV_TRANSFORMER, E2EXF_E_PARAM_POINTER);
+            retVal = E_SAFETY_HARD_RUNTIMEERROR;
         } else {
-            result = (uint8)((((uint8)config->smState->SMState & 0x0Fu) << 4) | ((uint8)status & 0x0Fu));
+            if ((data != NULL_PTR) && (inputBufferLength == 0u)) {
+                data = NULL_PTR;                                /* an empty buffer is "no new data" as well */
+            }
+
+            if (config->disableEndToEndCheck == TRUE) {
+                result = E_OK;                                                             /* SWS_E2EXf_00154 */
+            } else if ((data != NULL_PTR) && (E2EXf_IsLegacyProfile(config->profile) == TRUE) &&
+                (inputBufferLength != E2EXf_LegacyDataLength(config))) {
+                retVal = E_SAFETY_HARD_RUNTIMEERROR;                                     /* SWS_E2EXf_00140/141 */
+                retDone = TRUE;
+            } else if ((config->profile != E2EXF_PROFILE_07) && (inputBufferLength > 0xFFFFu)) {
+                retVal = E_SAFETY_HARD_RUNTIMEERROR;
+                retDone = TRUE;
+            } else {
+                status = E2EXf_ProfileCheck(config, data, (data != NULL_PTR) ? inputBufferLength : 0u);
+
+                if (config->smConfig == NULL_PTR) {
+                    result = (uint8)(0x60u | ((uint8)status & 0x0Fu));                     /* SWS_E2EXf_00169 */
+                } else if (E2E_SMCheck(status, config->smConfig, config->smState) != E2E_E_OK) {
+                    result = E_SAFETY_SOFT_RUNTIMEERROR;                                   /* SWS_E2EXf_00027 */
+                } else {
+                    result = (uint8)((((uint8)config->smState->SMState & 0x0Fu) << 4) | ((uint8)status & 0x0Fu));
+                }
+            }
+            if (retDone == FALSE) {
+                /* Remove the E2E header from the data handed on to the next transformer. */
+                if (data == NULL_PTR) {
+                    *bufferLength = 0u;                                                        /* SWS_E2EXf_00114 */
+                } else {
+                    if (config->inPlace == TRUE) {
+                        if ((upperBytes > 0u) && (headerBytes > 0u)) {
+                            (void)memmove(&buffer[headerBytes], buffer, (size_t)upperBytes);   /* SWS_E2EXf_00112 */
+                        }
+                    } else {
+                        if (upperBytes > 0u) {
+                            (void)memcpy(buffer, inputBuffer, (size_t)upperBytes);             /* SWS_E2EXf_00113 */
+                        }
+                        (void)memcpy(&buffer[upperBytes], &inputBuffer[upperBytes + headerBytes],
+                                     (size_t)(inputBufferLength - upperBytes - headerBytes));  /* SWS_E2EXf_00116 */
+                    }
+                    *bufferLength = inputBufferLength - headerBytes;
+                }
+                retVal = result;
+            }
         }
     }
 
-    /* Remove the E2E header from the data handed on to the next transformer. */
-    if (data == NULL_PTR) {
-        *bufferLength = 0u;                                                        /* SWS_E2EXf_00114 */
-    } else {
-        if (config->inPlace == TRUE) {
-            if ((upperBytes > 0u) && (headerBytes > 0u)) {
-                (void)memmove(&buffer[headerBytes], buffer, (size_t)upperBytes);   /* SWS_E2EXf_00112 */
-            }
-        } else {
-            if (upperBytes > 0u) {
-                (void)memcpy(buffer, inputBuffer, (size_t)upperBytes);             /* SWS_E2EXf_00113 */
-            }
-            (void)memcpy(&buffer[upperBytes], &inputBuffer[upperBytes + headerBytes],
-                         (size_t)(inputBufferLength - upperBytes - headerBytes));  /* SWS_E2EXf_00116 */
-        }
-        *bufferLength = inputBufferLength - headerBytes;
-    }
-    return result;
+    return retVal;
 }

@@ -30,6 +30,7 @@ void Mcu_Init(const Mcu_ConfigType* ConfigPtr)
 Std_ReturnType Mcu_InitClock(Mcu_ClockType ClockSetting)
 {
     Std_ReturnType retVal;
+
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_INIT_CLOCK, MCU_E_UNINIT);
         retVal = E_NOT_OK;
@@ -46,6 +47,7 @@ Std_ReturnType Mcu_InitClock(Mcu_ClockType ClockSetting)
 Std_ReturnType Mcu_DistributePllClock(void)
 {
     Std_ReturnType retVal;
+
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_DISTRIBUTE_PLL_CLOCK, MCU_E_UNINIT);
         retVal = E_NOT_OK;
@@ -63,6 +65,7 @@ Std_ReturnType Mcu_DistributePllClock(void)
 Mcu_PllStatusType Mcu_GetPllStatus(void)
 {
     Mcu_PllStatusType retVal;
+
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_GET_PLL_STATUS, MCU_E_UNINIT);
         retVal = MCU_PLL_STATUS_UNDEFINED;
@@ -76,6 +79,7 @@ Mcu_PllStatusType Mcu_GetPllStatus(void)
 Mcu_ResetType Mcu_GetResetReason(void)
 {
     Mcu_ResetType retVal;
+
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_GET_RESET_REASON, MCU_E_UNINIT);
         retVal = MCU_RESET_UNDEFINED;
@@ -89,6 +93,7 @@ Mcu_ResetType Mcu_GetResetReason(void)
 Mcu_RawResetType Mcu_GetResetRawValue(void)
 {
     Mcu_RawResetType retVal;
+
     if (Mcu_ConfigPtr == NULL_PTR) {
         MCU_DET_REPORT(MCU_SID_GET_RESET_RAW_VALUE, MCU_E_UNINIT);
         retVal = 0u;
