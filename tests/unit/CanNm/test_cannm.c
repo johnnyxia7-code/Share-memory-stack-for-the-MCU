@@ -47,21 +47,25 @@ static NetworkHandleType nm_last_handle;
 
 Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
 {
+    Std_ReturnType retVal;
+
     if (tx_fail_next > 0) {
         tx_fail_next--;
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else if (tx_result != E_OK) {
+        retVal = tx_result;
+    } else {
+        tx_count++;
+        tx_pdu_id = TxPduId;
+        tx_length = PduInfoPtr->SduLength;
+        memcpy(tx_data, PduInfoPtr->SduDataPtr, (PduInfoPtr->SduLength <= 8u) ? PduInfoPtr->SduLength : 8u);
+        if (tx_auto_confirm == TRUE) {
+            CanNm_TxConfirmation(TX_CONF_PDU, E_OK);
+        }
+        retVal = E_OK;
     }
-    if (tx_result != E_OK) {
-        return tx_result;
-    }
-    tx_count++;
-    tx_pdu_id = TxPduId;
-    tx_length = PduInfoPtr->SduLength;
-    memcpy(tx_data, PduInfoPtr->SduDataPtr, (PduInfoPtr->SduLength <= 8u) ? PduInfoPtr->SduLength : 8u);
-    if (tx_auto_confirm == TRUE) {
-        CanNm_TxConfirmation(TX_CONF_PDU, E_OK);
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 void Nm_NetworkStartIndication(NetworkHandleType h)  { nm_start_ind++; nm_last_handle = h; }

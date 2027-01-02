@@ -65,12 +65,16 @@ static int run_job(void)
 
 static uint8 last_det_error(void)
 {
+    uint8 retVal;
     Det_LogEntryType entry;
 
     if (Det_GetLastEntry(&entry) != E_OK) {
-        return 0u;
+        retVal = 0u;
+    } else {
+        retVal = entry.ErrorId;
     }
-    return entry.ErrorId;
+
+    return retVal;
 }
 
 static void test_init(void)

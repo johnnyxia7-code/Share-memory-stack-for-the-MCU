@@ -226,22 +226,27 @@ static uint16 stored_length(uint16 number)
 
 static Std_ReturnType stub_accept(op_type op, uint16 number, uint8* rptr, const uint8* wptr, uint16 length)
 {
+    Std_ReturnType retVal;
+
     if ((reject_requests > 0) || (job_op != OP_NONE) || (number >= SLOTS)) {
         if (reject_requests > 0) {
             reject_requests--;
         }
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        job_op        = op;
+        job_block     = number;
+        job_read_ptr  = rptr;
+        job_write_ptr = wptr;
+        job_length    = length;
+        if (op_count < 64) {
+            op_log[op_count] = number;
+            op_count++;
+        }
+        retVal = E_OK;
     }
-    job_op        = op;
-    job_block     = number;
-    job_read_ptr  = rptr;
-    job_write_ptr = wptr;
-    job_length    = length;
-    if (op_count < 64) {
-        op_log[op_count] = number;
-        op_count++;
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType MemIf_Read(uint16 DeviceIndex, uint16 BlockNumber, uint16 BlockOffset, uint8* DataBufferPtr,
@@ -272,11 +277,15 @@ Std_ReturnType MemIf_EraseImmediateBlock(uint16 DeviceIndex, uint16 BlockNumber)
 
 MemIf_StatusType MemIf_GetStatus(uint16 DeviceIndex)
 {
+    MemIf_StatusType retVal;
     (void)DeviceIndex;
     if (job_op != OP_NONE) {
-        return MEMIF_BUSY;
+        retVal = MEMIF_BUSY;
+    } else {
+        retVal = (busy_internal_ticks > 0) ? MEMIF_BUSY_INTERNAL : MEMIF_IDLE;
     }
-    return (busy_internal_ticks > 0) ? MEMIF_BUSY_INTERNAL : MEMIF_IDLE;
+
+    return retVal;
 }
 
 MemIf_JobResultType MemIf_GetJobResult(uint16 DeviceIndex)
@@ -294,34 +303,35 @@ static void memif_tick(void)
         busy_internal_ticks--;
     }
     if (job_op == OP_NONE) {
-        return;
-    }
-    if ((fault_count > 0) && (fault_block == job_block) && (fault_on_write == is_write)) {
-        fault_count--;
-        last_result = fault_result;
-    } else if (job_op == OP_READ) {
-        read_count++;
-        if (store[job_block].state == SLOT_NEVER) {
-            last_result = MEMIF_BLOCK_INCONSISTENT;
-        } else if (store[job_block].state == SLOT_INVALID) {
-            last_result = MEMIF_BLOCK_INVALID;
+        /* nothing to do */
+    } else {
+        if ((fault_count > 0) && (fault_block == job_block) && (fault_on_write == is_write)) {
+            fault_count--;
+            last_result = fault_result;
+        } else if (job_op == OP_READ) {
+            read_count++;
+            if (store[job_block].state == SLOT_NEVER) {
+                last_result = MEMIF_BLOCK_INCONSISTENT;
+            } else if (store[job_block].state == SLOT_INVALID) {
+                last_result = MEMIF_BLOCK_INVALID;
+            } else {
+                (void)memcpy(job_read_ptr, store[job_block].data, job_length);
+                last_result = MEMIF_JOB_OK;
+            }
+        } else if (job_op == OP_WRITE) {
+            (void)memcpy(store[job_block].data, job_write_ptr, job_length);
+            store[job_block].state = SLOT_VALID;
+            if (write_count < 64) {
+                write_log[write_count] = job_block;
+            }
+            write_count++;
+            last_result = MEMIF_JOB_OK;
         } else {
-            (void)memcpy(job_read_ptr, store[job_block].data, job_length);
+            store[job_block].state = SLOT_INVALID;
             last_result = MEMIF_JOB_OK;
         }
-    } else if (job_op == OP_WRITE) {
-        (void)memcpy(store[job_block].data, job_write_ptr, job_length);
-        store[job_block].state = SLOT_VALID;
-        if (write_count < 64) {
-            write_log[write_count] = job_block;
-        }
-        write_count++;
-        last_result = MEMIF_JOB_OK;
-    } else {
-        store[job_block].state = SLOT_INVALID;
-        last_result = MEMIF_JOB_OK;
+        job_op = OP_NONE;
     }
-    job_op = OP_NONE;
 }
 
 static void inject_fault(uint16 number, boolean on_write, MemIf_JobResultType result, int count)
@@ -346,14 +356,21 @@ static NvM_RequestResultType status(NvM_BlockIdType block)
 
 static boolean anything_pending(void)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     NvM_BlockIdType block;
 
-    for (block = 0u; block <= NUM_BLOCKS; block++) {
+    for (block = 0u; (retDone == FALSE) && (block <= NUM_BLOCKS); block++) {
         if (status(block) == NVM_REQ_PENDING) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* Runs NvM and the memory stub until no request is pending; returns the number of cycles. */

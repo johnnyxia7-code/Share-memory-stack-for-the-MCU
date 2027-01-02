@@ -58,11 +58,67 @@ typedef enum {
 } E2EXf_ProfileType;
 
 /** One E2E protected data element (sender side, receiver side or both). */
+/* Configuration and state objects of one profile instance.  A transformer
+ * refers to exactly one of these, through the member that belongs to its
+ * profile, so every object is reached with its own type.                     */
+typedef struct {
+    const E2E_P01ConfigType* config;
+    E2E_P01ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P01CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P01Type;
+
+typedef struct {
+    const E2E_P02ConfigType* config;
+    E2E_P02ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P02CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P02Type;
+
+typedef struct {
+    const E2E_P04ConfigType* config;
+    E2E_P04ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P04CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P04Type;
+
+typedef struct {
+    const E2E_P05ConfigType* config;
+    E2E_P05ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P05CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P05Type;
+
+typedef struct {
+    const E2E_P06ConfigType* config;
+    E2E_P06ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P06CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P06Type;
+
+typedef struct {
+    const E2E_P07ConfigType* config;
+    E2E_P07ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P07CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P07Type;
+
+typedef struct {
+    const E2E_P11ConfigType* config;
+    E2E_P11ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P11CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P11Type;
+
+typedef struct {
+    const E2E_P22ConfigType* config;
+    E2E_P22ProtectStateType* protectState;     /**< NULL_PTR on a receiver */
+    E2E_P22CheckStateType*   checkState;       /**< NULL_PTR on a sender   */
+} E2EXf_P22Type;
+
 typedef struct {
     E2EXf_ProfileType       profile;
-    const void*             profileConfig;      /**< const E2E_PxxConfigType of the profile            */
-    void*                   protectState;       /**< E2E_PxxProtectStateType, NULL_PTR on a receiver   */
-    void*                   checkState;         /**< E2E_PxxCheckStateType, NULL_PTR on a sender       */
+    const E2EXf_P01Type*    p01;                /**< profile 1, else NULL_PTR */
+    const E2EXf_P02Type*    p02;                /**< profile 2, else NULL_PTR */
+    const E2EXf_P04Type*    p04;                /**< profile 4, else NULL_PTR */
+    const E2EXf_P05Type*    p05;                /**< profile 5, else NULL_PTR */
+    const E2EXf_P06Type*    p06;                /**< profile 6, else NULL_PTR */
+    const E2EXf_P07Type*    p07;                /**< profile 7, else NULL_PTR */
+    const E2EXf_P11Type*    p11;                /**< profile 11, else NULL_PTR */
+    const E2EXf_P22Type*    p22;                /**< profile 22, else NULL_PTR */
     const E2E_SMConfigType* smConfig;           /**< NULL_PTR: disableEndToEndStateMachine             */
     E2E_SMCheckStateType*   smState;
     uint8*                  smWindow;           /**< smConfig->WindowSizeValid bytes                   */

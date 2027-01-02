@@ -84,33 +84,42 @@ static int                     bus_off_delay_calls;
 
 Std_ReturnType CanIf_SetControllerMode(uint8 ControllerId, Can_ControllerStateType ControllerMode)
 {
+    Std_ReturnType retVal;
     log_call('M', ControllerId, (unsigned)ControllerMode);
     if (set_mode_result != E_OK) {
-        return set_mode_result;
+        retVal = set_mode_result;
+    } else {
+        switch (indication_kind) {
+        case INDICATE_SYNC:
+            ctrl_mode[ControllerId] = ControllerMode;
+            CanSM_ControllerModeIndication(ControllerId, ControllerMode);
+            break;
+        case INDICATE_DEFERRED:
+            ctrl_pending[ControllerId]       = ControllerMode;
+            ctrl_pending_valid[ControllerId] = TRUE;
+            break;
+        default:
+            ctrl_mode[ControllerId] = ControllerMode;
+            break;
+        }
+        retVal = E_OK;
     }
-    switch (indication_kind) {
-    case INDICATE_SYNC:
-        ctrl_mode[ControllerId] = ControllerMode;
-        CanSM_ControllerModeIndication(ControllerId, ControllerMode);
-        break;
-    case INDICATE_DEFERRED:
-        ctrl_pending[ControllerId]       = ControllerMode;
-        ctrl_pending_valid[ControllerId] = TRUE;
-        break;
-    default:
-        ctrl_mode[ControllerId] = ControllerMode;
-        break;
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanIf_GetControllerMode(uint8 ControllerId, Can_ControllerStateType* ControllerModePtr)
 {
+    Std_ReturnType retVal;
+
     if (poll_supported == FALSE) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *ControllerModePtr = ctrl_mode[ControllerId];
+        retVal = E_OK;
     }
-    *ControllerModePtr = ctrl_mode[ControllerId];
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType CanIf_SetPduMode(uint8 ControllerId, CanIf_PduModeType PduModeRequest)

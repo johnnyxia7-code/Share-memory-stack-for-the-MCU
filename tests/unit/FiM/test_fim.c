@@ -14,12 +14,16 @@ static int                   monitor_calls;
 
 Std_ReturnType Dem_GetMonitorStatus(Dem_EventIdType EventID, Dem_MonitorStatusType* MonitorStatus)
 {
+    Std_ReturnType retVal;
     monitor_calls++;
     if ((EventID == 0u) || (EventID >= EV_MISSING)) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        *MonitorStatus = monitor_status[EventID];
+        retVal = E_OK;
     }
-    *MonitorStatus = monitor_status[EventID];
-    return E_OK;
+
+    return retVal;
 }
 
 static const FiM_InhibitionCfgType fuel_pump[] = {

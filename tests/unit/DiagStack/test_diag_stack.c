@@ -215,21 +215,25 @@ static void tester_send(const uint8* data, PduLengthType length)
 
 static PduLengthType tester_receive(void)
 {
+    PduLengthType retVal;
     PduLengthType available = 0u;
     PduInfoType   info;
 
     if (!tx_pending) {
-        return 0u;
+        retVal = 0u;
+    } else {
+        memset(tx_data, 0, sizeof(tx_data));
+        info.SduDataPtr  = tx_data;
+        info.MetaDataPtr = NULL_PTR;
+        info.SduLength   = tx_len;
+        UT_CHECK_EQ(Dcm_CopyTxData(TX_CONF, &info, NULL_PTR, &available), BUFREQ_OK);
+        tx_pending = FALSE;
+        Dcm_TpTxConfirmation(TX_CONF, E_OK);
+        Dcm_MainFunction();
+        retVal = tx_len;
     }
-    memset(tx_data, 0, sizeof(tx_data));
-    info.SduDataPtr  = tx_data;
-    info.MetaDataPtr = NULL_PTR;
-    info.SduLength   = tx_len;
-    UT_CHECK_EQ(Dcm_CopyTxData(TX_CONF, &info, NULL_PTR, &available), BUFREQ_OK);
-    tx_pending = FALSE;
-    Dcm_TpTxConfirmation(TX_CONF, E_OK);
-    Dcm_MainFunction();
-    return tx_len;
+
+    return retVal;
 }
 
 #define REQ(...) \

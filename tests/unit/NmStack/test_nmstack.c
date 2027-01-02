@@ -31,12 +31,17 @@ static uint8                   nm_frame[8];
 
 Std_ReturnType CanIf_SetControllerMode(uint8 ControllerId, Can_ControllerStateType ControllerMode)
 {
+    Std_ReturnType retVal;
+    boolean retDone = FALSE;
+
     switch (ControllerMode) {
     case CAN_CS_STARTED:
         if (can_mode != CAN_CS_STOPPED) {
-            return E_NOT_OK;                        /* only possible from STOPPED */
+            retVal = E_NOT_OK;                        /* only possible from STOPPED */
+            retDone = TRUE;
+        } else {
+            can_start_requests++;
         }
-        can_start_requests++;
         break;
     case CAN_CS_STOPPED:
         can_stop_requests++;
@@ -44,15 +49,21 @@ Std_ReturnType CanIf_SetControllerMode(uint8 ControllerId, Can_ControllerStateTy
         break;
     default:
         if (can_mode == CAN_CS_STARTED) {
-            return E_NOT_OK;
+            retVal = E_NOT_OK;
+            retDone = TRUE;
+        } else {
+            can_sleep_requests++;
+            can_pdu_mode = CANIF_OFFLINE;
         }
-        can_sleep_requests++;
-        can_pdu_mode = CANIF_OFFLINE;
         break;
     }
-    can_mode = ControllerMode;
-    CanSM_ControllerModeIndication(ControllerId, ControllerMode);
-    return E_OK;
+    if (retDone == FALSE) {
+        can_mode = ControllerMode;
+        CanSM_ControllerModeIndication(ControllerId, ControllerMode);
+        retVal = E_OK;
+    }
+
+    return retVal;
 }
 
 Std_ReturnType CanIf_GetControllerMode(uint8 ControllerId, Can_ControllerStateType* ControllerModePtr)
@@ -64,12 +75,16 @@ Std_ReturnType CanIf_GetControllerMode(uint8 ControllerId, Can_ControllerStateTy
 
 Std_ReturnType CanIf_SetPduMode(uint8 ControllerId, CanIf_PduModeType PduModeRequest)
 {
+    Std_ReturnType retVal;
     (void)ControllerId;
     if (can_mode != CAN_CS_STARTED) {
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        can_pdu_mode = PduModeRequest;
+        retVal = E_OK;
     }
-    can_pdu_mode = PduModeRequest;
-    return E_OK;
+
+    return retVal;
 }
 
 CanIf_NotifStatusType CanIf_GetTxConfirmationState(uint8 ControllerId)
@@ -80,16 +95,21 @@ CanIf_NotifStatusType CanIf_GetTxConfirmationState(uint8 ControllerId)
 
 Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
 {
+    Std_ReturnType retVal;
+
     if ((TxPduId != NMSTACK_CANIF_TX_NM_PDU) || (can_mode != CAN_CS_STARTED) || (can_pdu_mode != CANIF_ONLINE)) {
         nm_frames_refused++;
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        nm_frames++;
+        memcpy(nm_frame, PduInfoPtr->SduDataPtr, 8u);
+        if (can_confirm == TRUE) {
+            CanNm_TxConfirmation(NMSTACK_CANNM_TX_CONFIRMATION, E_OK);
+        }
+        retVal = E_OK;
     }
-    nm_frames++;
-    memcpy(nm_frame, PduInfoPtr->SduDataPtr, 8u);
-    if (can_confirm == TRUE) {
-        CanNm_TxConfirmation(NMSTACK_CANNM_TX_CONFIRMATION, E_OK);
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 /* An NM PDU of another node arrives (only seen while the controller receives). */

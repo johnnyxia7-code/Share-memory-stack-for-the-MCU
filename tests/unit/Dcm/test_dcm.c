@@ -35,14 +35,18 @@ static uint8          tx_data[256];
 
 Std_ReturnType PduR_DcmTransmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
 {
+    Std_ReturnType retVal;
     tx_calls++;
     if (tx_return != E_OK) {
-        return tx_return;
+        retVal = tx_return;
+    } else {
+        tx_pending = TRUE;
+        tx_pdu     = TxPduId;
+        tx_len     = PduInfoPtr->SduLength;
+        retVal = E_OK;
     }
-    tx_pending = TRUE;
-    tx_pdu     = TxPduId;
-    tx_len     = PduInfoPtr->SduLength;
-    return E_OK;
+
+    return retVal;
 }
 
 static int   comm_active_calls;
@@ -159,28 +163,35 @@ Std_ReturnType Dem_GetNumberOfFilteredDTC(uint8 ClientId, uint16* NumberOfFilter
 
 Std_ReturnType Dem_GetNextFilteredDTC(uint8 ClientId, uint32* DTC, uint8* DTCStatus)
 {
+    Std_ReturnType retVal;
     (void)ClientId;
     if ((int)dem_filter_pos == dem_filter_pending_at) {
         dem_filter_pending_at = -1;
-        return DEM_PENDING;
+        retVal = DEM_PENDING;
+    } else if (dem_filter_pos >= dem_filter_count) {
+        retVal = DEM_NO_SUCH_ELEMENT;
+    } else {
+        *DTC       = 0x100000u + dem_filter_pos;
+        *DTCStatus = (uint8)(0x08u + dem_filter_pos);
+        dem_filter_pos++;
+        retVal = E_OK;
     }
-    if (dem_filter_pos >= dem_filter_count) {
-        return DEM_NO_SUCH_ELEMENT;
-    }
-    *DTC       = 0x100000u + dem_filter_pos;
-    *DTCStatus = (uint8)(0x08u + dem_filter_pos);
-    dem_filter_pos++;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dem_DisableDTCRecordUpdate(uint8 ClientId)
 {
+    Std_ReturnType retVal;
     (void)ClientId;
     if (dem_selected_dtc == 0xBAD000u) {
-        return DEM_WRONG_DTC;
+        retVal = DEM_WRONG_DTC;
+    } else {
+        dem_record_lock++;
+        retVal = E_OK;
     }
-    dem_record_lock++;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dem_EnableDTCRecordUpdate(uint8 ClientId)
@@ -230,37 +241,43 @@ Std_ReturnType Dem_GetSizeOfExtendedDataRecordSelection(uint8 ClientId, uint32* 
 
 Std_ReturnType Dem_GetNextFreezeFrameData(uint8 ClientId, uint8* DestBuffer, uint16* BufSize)
 {
+    Std_ReturnType retVal;
     (void)ClientId;
     if (dem_records_pos >= dem_records_available) {
-        return DEM_NO_SUCH_ELEMENT;
+        retVal = DEM_NO_SUCH_ELEMENT;
+    } else if (*BufSize < 4u) {
+        retVal = DEM_BUFFER_TOO_SMALL;
+    } else {
+        DestBuffer[0] = (uint8)(dem_records_pos + 1u);  /* record number */
+        DestBuffer[1] = 0x01u;                          /* one DID */
+        DestBuffer[2] = 0xF1u;
+        DestBuffer[3] = 0x90u;
+        *BufSize      = 4u;
+        dem_records_pos++;
+        retVal = E_OK;
     }
-    if (*BufSize < 4u) {
-        return DEM_BUFFER_TOO_SMALL;
-    }
-    DestBuffer[0] = (uint8)(dem_records_pos + 1u);  /* record number */
-    DestBuffer[1] = 0x01u;                          /* one DID */
-    DestBuffer[2] = 0xF1u;
-    DestBuffer[3] = 0x90u;
-    *BufSize      = 4u;
-    dem_records_pos++;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dem_GetNextExtendedDataRecord(uint8 ClientId, uint8* DestBuffer, uint16* BufSize)
 {
+    Std_ReturnType retVal;
     (void)ClientId;
     if (dem_records_pos >= dem_records_available) {
-        return DEM_NO_SUCH_ELEMENT;
+        retVal = DEM_NO_SUCH_ELEMENT;
+    } else if (*BufSize < 3u) {
+        retVal = DEM_BUFFER_TOO_SMALL;
+    } else {
+        DestBuffer[0] = (uint8)(dem_records_pos + 1u);
+        DestBuffer[1] = 0xEEu;
+        DestBuffer[2] = 0xDDu;
+        *BufSize      = 3u;
+        dem_records_pos++;
+        retVal = E_OK;
     }
-    if (*BufSize < 3u) {
-        return DEM_BUFFER_TOO_SMALL;
-    }
-    DestBuffer[0] = (uint8)(dem_records_pos + 1u);
-    DestBuffer[1] = 0xEEu;
-    DestBuffer[2] = 0xDDu;
-    *BufSize      = 3u;
-    dem_records_pos++;
-    return E_OK;
+
+    return retVal;
 }
 
 Std_ReturnType Dem_EnableDTCSetting(uint8 ClientId)
@@ -302,17 +319,20 @@ static Std_ReturnType f190_read(Dcm_OpStatusType op, uint8* data, Dcm_NegativeRe
 static Std_ReturnType f190_write(const uint8* data, uint16 length, Dcm_OpStatusType op,
                                  Dcm_NegativeResponseCodeType* nrc)
 {
+    Std_ReturnType retVal;
     (void)op;
     if (f190_write_pending > 0) {
         f190_write_pending--;
-        return DCM_E_PENDING;
-    }
-    if (f190_write_return != E_OK) {
+        retVal = DCM_E_PENDING;
+    } else if (f190_write_return != E_OK) {
         *nrc = f190_write_nrc;
-        return f190_write_return;
+        retVal = f190_write_return;
+    } else {
+        memcpy(f190_value, data, (length <= 4u) ? length : 4u);
+        retVal = E_OK;
     }
-    memcpy(f190_value, data, (length <= 4u) ? length : 4u);
-    return E_OK;
+
+    return retVal;
 }
 
 static Std_ReturnType f191_condition(Dcm_OpStatusType op, Dcm_NegativeResponseCodeType* nrc)
@@ -364,21 +384,24 @@ static Std_ReturnType f194_read(Dcm_OpStatusType op, uint8* data, Dcm_NegativeRe
 
 static Std_ReturnType f195_read(Dcm_OpStatusType op, uint8* data, Dcm_NegativeResponseCodeType* nrc)
 {
+    Std_ReturnType retVal;
     (void)nrc;
     f195_calls++;
     f195_last_op = op;
     if (op == DCM_CANCEL) {
         f195_cancelled++;
-        return E_OK;
-    }
-    if (f195_pending != 0) {
+        retVal = E_OK;
+    } else if (f195_pending != 0) {
         if (f195_pending > 0) {
             f195_pending--;
         }
-        return DCM_E_PENDING;
+        retVal = DCM_E_PENDING;
+    } else {
+        data[0] = 0x95u;
+        retVal = E_OK;
     }
-    data[0] = 0x95u;
-    return E_OK;
+
+    return retVal;
 }
 
 static Std_ReturnType big_read(Dcm_OpStatusType op, uint8* data, Dcm_NegativeResponseCodeType* nrc)
@@ -409,11 +432,16 @@ static Std_ReturnType get_seed_l1(const uint8* adr, Dcm_OpStatusType op, uint8* 
 
 static Std_ReturnType compare_key(const uint8* key, Dcm_OpStatusType op, Dcm_NegativeResponseCodeType* nrc)
 {
-    (void)op; (void)nrc;
+    Std_ReturnType retVal;
+    (void)op;
+    (void)nrc;
     if (key_result != E_OK) {
-        return key_result;
+        retVal = key_result;
+    } else {
+        retVal = ((key[0] == 0xEEu) && (key[1] == 0xDDu)) ? E_OK : DCM_E_COMPARE_KEY_FAILED;
     }
-    return ((key[0] == 0xEEu) && (key[1] == 0xDDu)) ? E_OK : DCM_E_COMPARE_KEY_FAILED;
+
+    return retVal;
 }
 
 static Std_ReturnType get_seed_l2(const uint8* adr, Dcm_OpStatusType op, uint8* seed,
@@ -432,22 +460,25 @@ static Dcm_OpStatusType routine_last_op;
 static Std_ReturnType routine_start(Dcm_OpStatusType op, uint8* data, uint16* length,
                                     Dcm_NegativeResponseCodeType* nrc)
 {
+    Std_ReturnType retVal;
     (void)nrc;
     routine_last_op = op;
     if (op == DCM_CANCEL) {
-        return E_OK;
-    }
-    if (routine_pending > 0) {
+        retVal = E_OK;
+    } else if (routine_pending > 0) {
         routine_pending--;
-        return DCM_E_PENDING;
+        retVal = DCM_E_PENDING;
+    } else {
+        /* Status record: option record incremented, followed by 0x5A. */
+        if (*length > 0u) {
+            data[0] = (uint8)(data[0] + 1u);
+        }
+        data[*length] = 0x5Au;
+        *length = (uint16)(*length + 1u);
+        retVal = E_OK;
     }
-    /* Status record: option record incremented, followed by 0x5A. */
-    if (*length > 0u) {
-        data[0] = (uint8)(data[0] + 1u);
-    }
-    data[*length] = 0x5Au;
-    *length = (uint16)(*length + 1u);
-    return E_OK;
+
+    return retVal;
 }
 
 static Std_ReturnType routine_stop(Dcm_OpStatusType op, uint8* data, uint16* length,
@@ -482,35 +513,35 @@ static uint8 custom_ops[16];
 static Std_ReturnType custom_handler(Dcm_ExtendedOpStatusType op, Dcm_MsgContextType* ctx,
                                      Dcm_NegativeResponseCodeType* nrc)
 {
+    Std_ReturnType retVal;
+
     if (custom_calls < 16) {
         custom_ops[custom_calls] = op;
     }
     custom_calls++;
     if (op >= DCM_POS_RESPONSE_SENT) {
-        return E_OK;
-    }
-    if (op == DCM_CANCEL) {
-        return E_OK;
-    }
-    if ((custom_mode == CUSTOM_PENDING) && (custom_pending > 0)) {
+        retVal = E_OK;
+    } else if (op == DCM_CANCEL) {
+        retVal = E_OK;
+    } else if ((custom_mode == CUSTOM_PENDING) && (custom_pending > 0)) {
         custom_pending--;
-        return DCM_E_PENDING;
-    }
-    if ((custom_mode == CUSTOM_FORCE_RCRRP) && (op == DCM_INITIAL)) {
-        return DCM_E_FORCE_RCRRP;
-    }
-    if (custom_mode == CUSTOM_FAIL_NO_NRC) {
-        return E_NOT_OK;
-    }
-    if (custom_final_nrc != 0u) {
+        retVal = DCM_E_PENDING;
+    } else if ((custom_mode == CUSTOM_FORCE_RCRRP) && (op == DCM_INITIAL)) {
+        retVal = DCM_E_FORCE_RCRRP;
+    } else if (custom_mode == CUSTOM_FAIL_NO_NRC) {
+        retVal = E_NOT_OK;
+    } else if (custom_final_nrc != 0u) {
         *nrc = custom_final_nrc;
-        return E_NOT_OK;
+        retVal = E_NOT_OK;
+    } else {
+        /* Echo: sub-function (if any) and addressing information. */
+        ctx->resData[0] = (ctx->reqDataLen > 0u) ? ctx->reqData[0] : 0u;
+        ctx->resData[1] = (uint8)ctx->msgAddInfo.reqType;
+        ctx->resDataLen = 2u;
+        retVal = E_OK;
     }
-    /* Echo: sub-function (if any) and addressing information. */
-    ctx->resData[0] = (ctx->reqDataLen > 0u) ? ctx->reqData[0] : 0u;
-    ctx->resData[1] = (uint8)ctx->msgAddInfo.reqType;
-    ctx->resDataLen = 2u;
-    return E_OK;
+
+    return retVal;
 }
 
 /* Notifications and mode switches */
@@ -751,6 +782,7 @@ static void run(int ticks)
 /* Delivers a request like a transport protocol: first chunk of up to 6 bytes, then 7 byte chunks. */
 static BufReq_ReturnType receive(PduIdType rxId, const uint8* data, PduLengthType length)
 {
+    BufReq_ReturnType retVal;
     PduLengthType     available = 0u;
     PduLengthType     pos       = 0u;
     PduLengthType     chunk     = 6u;
@@ -760,54 +792,66 @@ static BufReq_ReturnType receive(PduIdType rxId, const uint8* data, PduLengthTyp
 
     result = Dcm_StartOfReception(rxId, NULL_PTR, length, &available);
     if (result != BUFREQ_OK) {
-        return result;
-    }
-    memcpy(copy, data, length);
-    while (pos < length) {
-        if (chunk > (PduLengthType)(length - pos)) {
-            chunk = (PduLengthType)(length - pos);
+        retVal = result;
+    } else {
+        memcpy(copy, data, length);
+        while (pos < length) {
+            if (chunk > (PduLengthType)(length - pos)) {
+                chunk = (PduLengthType)(length - pos);
+            }
+            info.SduDataPtr  = &copy[pos];
+            info.MetaDataPtr = NULL_PTR;
+            info.SduLength   = chunk;
+            UT_CHECK_EQ(Dcm_CopyRxData(rxId, &info, &available), BUFREQ_OK);
+            pos   = (PduLengthType)(pos + chunk);
+            chunk = 7u;
         }
-        info.SduDataPtr  = &copy[pos];
-        info.MetaDataPtr = NULL_PTR;
-        info.SduLength   = chunk;
-        UT_CHECK_EQ(Dcm_CopyRxData(rxId, &info, &available), BUFREQ_OK);
-        pos   = (PduLengthType)(pos + chunk);
-        chunk = 7u;
+        Dcm_TpRxIndication(rxId, E_OK);
+        retVal = BUFREQ_OK;
     }
-    Dcm_TpRxIndication(rxId, E_OK);
-    return BUFREQ_OK;
+
+    return retVal;
 }
 
 /* Fetches a pending transmission in 7 byte chunks and confirms it. */
 static PduLengthType fetch(void)
 {
+    PduLengthType retVal;
+    boolean retDone = FALSE;
     PduIdType     confId    = (tx_pdu == PDUR_TX_0) ? TX_CONF : TX_CONF_1;
     PduLengthType pos       = 0u;
     PduLengthType available = 0u;
     PduInfoType   info;
 
     if (!tx_pending) {
-        return 0u;
-    }
-    memset(tx_data, 0, sizeof(tx_data));
-    while (pos < tx_len) {
-        PduLengthType chunk = (PduLengthType)(tx_len - pos);
+        retVal = 0u;
+    } else {
+        memset(tx_data, 0, sizeof(tx_data));
+        while ((retDone == FALSE) && (pos < tx_len)) {
+            PduLengthType chunk = (PduLengthType)(tx_len - pos);
 
-        if (chunk > 7u) {
-            chunk = 7u;
-        }
+            if (chunk > 7u) {
+                chunk = 7u;
+            }
 
-        info.SduDataPtr  = &tx_data[pos];
-        info.MetaDataPtr = NULL_PTR;
-        info.SduLength   = chunk;
-        if (Dcm_CopyTxData(confId, &info, NULL_PTR, &available) != BUFREQ_OK) {
-            return 0u;
+            info.SduDataPtr  = &tx_data[pos];
+            info.MetaDataPtr = NULL_PTR;
+            info.SduLength   = chunk;
+            if (Dcm_CopyTxData(confId, &info, NULL_PTR, &available) != BUFREQ_OK) {
+                retVal = 0u;
+                retDone = TRUE;
+            } else {
+                pos = (PduLengthType)(pos + chunk);
+            }
         }
-        pos = (PduLengthType)(pos + chunk);
+        if (retDone == FALSE) {
+            tx_pending = FALSE;
+            Dcm_TpTxConfirmation(confId, E_OK);
+            retVal = tx_len;
+        }
     }
-    tx_pending = FALSE;
-    Dcm_TpTxConfirmation(confId, E_OK);
-    return tx_len;
+
+    return retVal;
 }
 
 /* Request on the given Rx PDU followed by one main function call. */

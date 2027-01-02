@@ -92,29 +92,38 @@ static void test_full_too_long_and_small_buffer(void)
 
 static void test_wrap_around(void)
 {
+    boolean retDone = FALSE;
     uint8  out[64], in[64];
     uint16 id = 0u, len = 0u;
     uint32 seed = 12345u;
     int    i, j;
 
     setup();
-    for (i = 0; i < 2000; i++) {
+    for (i = 0; (retDone == FALSE) && (i < 2000); i++) {
         uint16 length;
         seed = (seed * 1103515245u) + 12345u;
         length = (uint16)((seed >> 16) % 61u);
         for (j = 0; j < (int)length; j++) { out[j] = (uint8)(i + j); }
         UT_REQUIRE_EQ(ShmChannel_Send(&A, (uint16)i, out, length), SHMCHANNEL_OK);
-        if ((i % 3) == 2) {                         /* let the ring fill a little before draining */
+        if ((i % 3) == 2) {
+            /* let the ring fill a little before draining */
             int k;
-            for (k = 0; k < 3; k++) {
+            for (k = 0; (retDone == FALSE) && (k < 3); k++) {
                 int n = i - 2 + k;
                 UT_REQUIRE_EQ(ShmChannel_Receive(&B, &id, in, 64u, &len), SHMCHANNEL_OK);
                 UT_REQUIRE_EQ(id, (uint16)n);
-                for (j = 0; j < (int)len; j++) { if (in[j] != (uint8)(n + j)) { UT_CHECK(0); return; } }
+                for (j = 0; (retDone == FALSE) && (j < (int)len); j++) {
+                    if (in[j] != (uint8)(n + j)) {
+                        UT_CHECK(0);
+                        retDone = TRUE;
+                    }
+                }
             }
         }
     }
-    UT_CHECK_EQ(ShmChannel_RxAvailable(&B), TRUE);
+    if (retDone == FALSE) {
+        UT_CHECK_EQ(ShmChannel_RxAvailable(&B), TRUE);
+    }
 }
 
 static void test_corrupted_indices_are_contained(void)

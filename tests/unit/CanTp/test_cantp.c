@@ -93,19 +93,24 @@ static PduIdType confirmation_id(PduIdType canif_id)
 
 Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
 {
+    Std_ReturnType retVal;
+
     if (canif_result != E_OK) {
-        return canif_result;
+        retVal = canif_result;
+    } else {
+        if (frame_count < MAX_FRAMES) {
+            frames[frame_count].id     = TxPduId;
+            frames[frame_count].length = (uint8)PduInfoPtr->SduLength;
+            memcpy(frames[frame_count].data, PduInfoPtr->SduDataPtr, PduInfoPtr->SduLength);
+        }
+        frame_count++;
+        if (canif_auto_confirm) {
+            CanTp_TxConfirmation(confirmation_id(TxPduId), E_OK);
+        }
+        retVal = E_OK;
     }
-    if (frame_count < MAX_FRAMES) {
-        frames[frame_count].id     = TxPduId;
-        frames[frame_count].length = (uint8)PduInfoPtr->SduLength;
-        memcpy(frames[frame_count].data, PduInfoPtr->SduDataPtr, PduInfoPtr->SduLength);
-    }
-    frame_count++;
-    if (canif_auto_confirm) {
-        CanTp_TxConfirmation(confirmation_id(TxPduId), E_OK);
-    }
-    return E_OK;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -153,20 +158,23 @@ BufReq_ReturnType PduR_CanTpStartOfReception(PduIdType id, const PduInfoType* in
 
 BufReq_ReturnType PduR_CanTpCopyRxData(PduIdType id, const PduInfoType* info, PduLengthType* bufferSizePtr)
 {
+    BufReq_ReturnType retVal;
     up_rx_id = id;
     if (info->SduLength == 0u) {
         up_query_count++;
         *bufferSizePtr = up_rx_room;
-        return up_copy_rx_result;
+        retVal = up_copy_rx_result;
+    } else if ((up_copy_rx_result != BUFREQ_OK) || (info->SduLength > up_rx_room)) {
+        retVal = BUFREQ_E_NOT_OK;
+    } else {
+        memcpy(&up_rx[up_rx_pos], info->SduDataPtr, info->SduLength);
+        up_rx_pos  = (PduLengthType)(up_rx_pos + info->SduLength);
+        up_rx_room = (PduLengthType)(up_rx_room - info->SduLength);
+        *bufferSizePtr = up_rx_room;
+        retVal = BUFREQ_OK;
     }
-    if ((up_copy_rx_result != BUFREQ_OK) || (info->SduLength > up_rx_room)) {
-        return BUFREQ_E_NOT_OK;
-    }
-    memcpy(&up_rx[up_rx_pos], info->SduDataPtr, info->SduLength);
-    up_rx_pos  = (PduLengthType)(up_rx_pos + info->SduLength);
-    up_rx_room = (PduLengthType)(up_rx_room - info->SduLength);
-    *bufferSizePtr = up_rx_room;
-    return BUFREQ_OK;
+
+    return retVal;
 }
 
 void PduR_CanTpRxIndication(PduIdType id, Std_ReturnType result)
@@ -179,24 +187,27 @@ void PduR_CanTpRxIndication(PduIdType id, Std_ReturnType result)
 BufReq_ReturnType PduR_CanTpCopyTxData(PduIdType id, const PduInfoType* info, const RetryInfoType* retry,
                                        PduLengthType* availableDataPtr)
 {
+    BufReq_ReturnType retVal;
     up_copy_tx_count++;
     up_tx_id          = id;
     up_retry_was_null = (boolean)(retry == NULL_PTR);
     if (up_copy_tx_busy > 0) {
         up_copy_tx_busy--;
-        return BUFREQ_E_BUSY;
+        retVal = BUFREQ_E_BUSY;
+    } else if (up_copy_tx_result != BUFREQ_OK) {
+        retVal = up_copy_tx_result;
+    } else {
+        if (up_cancel_in_copy) {
+            up_cancel_in_copy = FALSE;
+            (void)CanTp_CancelTransmit(TXS_PHYS);
+        }
+        memcpy(info->SduDataPtr, &up_tx[up_tx_pos], info->SduLength);
+        up_tx_pos = (PduLengthType)(up_tx_pos + info->SduLength);
+        *availableDataPtr = 0u;
+        retVal = BUFREQ_OK;
     }
-    if (up_copy_tx_result != BUFREQ_OK) {
-        return up_copy_tx_result;
-    }
-    if (up_cancel_in_copy) {
-        up_cancel_in_copy = FALSE;
-        (void)CanTp_CancelTransmit(TXS_PHYS);
-    }
-    memcpy(info->SduDataPtr, &up_tx[up_tx_pos], info->SduLength);
-    up_tx_pos = (PduLengthType)(up_tx_pos + info->SduLength);
-    *availableDataPtr = 0u;
-    return BUFREQ_OK;
+
+    return retVal;
 }
 
 void PduR_CanTpTxConfirmation(PduIdType id, Std_ReturnType result)
@@ -277,12 +288,16 @@ static void expect_frame(int index, PduIdType id, const uint8* bytes, uint8 leng
 
 static uint8 last_error(Det_ErrorKindType kind)
 {
+    uint8 retVal;
     Det_LogEntryType entry;
 
     if ((Det_GetLastEntry(&entry) == E_OK) && (entry.Kind == kind) && (entry.ModuleId == CANTP_MODULE_ID)) {
-        return entry.ErrorId;
+        retVal = entry.ErrorId;
+    } else {
+        retVal = 0u;
     }
-    return 0u;
+
+    return retVal;
 }
 
 /* A consecutive frame of a classic CAN message with 7 payload bytes counting up from @p first. */

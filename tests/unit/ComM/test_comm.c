@@ -90,12 +90,16 @@ void Dcm_ComM_FullComModeEntered(uint8 NetworkId)   { dcm_full[NetworkId]++; }
 
 static Std_ReturnType BusSM_RequestComMode(NetworkHandleType Network, ComM_ModeType ComM_Mode)
 {
+    Std_ReturnType retVal;
     bussm_request_count[Network]++;
     if (bussm_result != E_OK) {
-        return bussm_result;
+        retVal = bussm_result;
+    } else {
+        bussm_requested[Network] = ComM_Mode;
+        retVal = E_OK;
     }
-    bussm_requested[Network] = ComM_Mode;
-    return E_OK;
+
+    return retVal;
 }
 
 static Std_ReturnType BusSM_GetCurrentComMode(NetworkHandleType Network, ComM_ModeType* ComM_ModePtr)

@@ -10,15 +10,23 @@ static E2E_P04CheckStateType   P04Rx;
 static const E2E_SMConfigType  SmCfg = { 5u, 1u, 1u, 1u, 2u, 3u, 1u, 3u, 5u, FALSE, TRUE };
 static E2E_SMCheckStateType    Sm04;
 static uint8                   Sm04Window[5];
+static const E2EXf_P04Type Xf04_Objects = { &P04Cfg, &P04Tx, &P04Rx };
 static const E2EXf_TransformerConfigType Xf04 = {
-    E2EXF_PROFILE_04, &P04Cfg, &P04Tx, &P04Rx, &SmCfg, &Sm04, Sm04Window, FALSE, 96u, 64u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_04, .p04 = &Xf04_Objects,
+    .smConfig = &SmCfg, .smState = &Sm04, .smWindow = Sm04Window,
+    .inPlace = FALSE, .headerLength = 96u, .upperHeaderBitsToShift = 64u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 /* ---- the same, in-place and without state machine ---- */
 static E2E_P04ProtectStateType P04TxIp;
 static E2E_P04CheckStateType   P04RxIp;
+static const E2EXf_P04Type Xf04Ip_Objects = { &P04Cfg, &P04TxIp, &P04RxIp };
 static const E2EXf_TransformerConfigType Xf04Ip = {
-    E2EXF_PROFILE_04, &P04Cfg, &P04TxIp, &P04RxIp, NULL_PTR, NULL_PTR, NULL_PTR, TRUE, 96u, 64u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_04, .p04 = &Xf04Ip_Objects,
+    .smConfig = NULL_PTR, .smState = NULL_PTR, .smWindow = NULL_PTR,
+    .inPlace = TRUE, .headerLength = 96u, .upperHeaderBitsToShift = 64u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 /* ---- profile 5 inside a signal group array (COM based transformer): no header inserted ---- */
@@ -27,8 +35,12 @@ static E2E_P05ProtectStateType P05Tx;
 static E2E_P05CheckStateType   P05Rx;
 static E2E_SMCheckStateType    Sm05;
 static uint8                   Sm05Window[5];
+static const E2EXf_P05Type Xf05_Objects = { &P05Cfg, &P05Tx, &P05Rx };
 static const E2EXf_TransformerConfigType Xf05 = {
-    E2EXF_PROFILE_05, &P05Cfg, &P05Tx, &P05Rx, &SmCfg, &Sm05, Sm05Window, TRUE, 0u, 0u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_05, .p05 = &Xf05_Objects,
+    .smConfig = &SmCfg, .smState = &Sm05, .smWindow = Sm05Window,
+    .inPlace = TRUE, .headerLength = 0u, .upperHeaderBitsToShift = 0u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 /* ---- profile 2 (fixed data length, no length parameter) ---- */
@@ -37,15 +49,23 @@ static const E2E_P02ConfigType P02Cfg = {
 };
 static E2E_P02ProtectStateType P02Tx;
 static E2E_P02CheckStateType   P02Rx;
+static const E2EXf_P02Type Xf02_Objects = { &P02Cfg, &P02Tx, &P02Rx };
 static const E2EXf_TransformerConfigType Xf02 = {
-    E2EXF_PROFILE_02, &P02Cfg, &P02Tx, &P02Rx, NULL_PTR, NULL_PTR, NULL_PTR, TRUE, 0u, 0u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_02, .p02 = &Xf02_Objects,
+    .smConfig = NULL_PTR, .smState = NULL_PTR, .smWindow = NULL_PTR,
+    .inPlace = TRUE, .headerLength = 0u, .upperHeaderBitsToShift = 0u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 /* ---- buffer handling only ---- */
 static E2E_P04ProtectStateType P04TxOff;
 static E2E_P04CheckStateType   P04RxOff;
+static const E2EXf_P04Type XfOff_Objects = { &P04Cfg, &P04TxOff, &P04RxOff };
 static const E2EXf_TransformerConfigType XfOff = {
-    E2EXF_PROFILE_04, &P04Cfg, &P04TxOff, &P04RxOff, NULL_PTR, NULL_PTR, NULL_PTR, FALSE, 96u, 64u, TRUE, TRUE
+    .profile = E2EXF_PROFILE_04, .p04 = &XfOff_Objects,
+    .smConfig = NULL_PTR, .smState = NULL_PTR, .smWindow = NULL_PTR,
+    .inPlace = FALSE, .headerLength = 96u, .upperHeaderBitsToShift = 64u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = TRUE
 };
 
 static const E2EXf_TransformerConfigType* const List[] = { &Xf04, &Xf04Ip, &Xf05, &Xf02, &XfOff };

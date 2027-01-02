@@ -147,21 +147,27 @@ static app_connection* app_of_tx(PduIdType id)
 BufReq_ReturnType PduR_CanTpStartOfReception(PduIdType id, const PduInfoType* info, PduLengthType TpSduLength,
                                              PduLengthType* bufferSizePtr)
 {
+    BufReq_ReturnType retVal;
     app_connection* a = app_of_rx(id);
 
     (void)info;
     if (TpSduLength > APP_BUFFER) {
-        return BUFREQ_E_OVFL;
+        retVal = BUFREQ_E_OVFL;
+    } else {
+        a->last_rx_id     = id;
+        a->request_length = TpSduLength;
+        a->request_pos    = 0u;
+        *bufferSizePtr    = a->room;
+        retVal = BUFREQ_OK;
     }
-    a->last_rx_id     = id;
-    a->request_length = TpSduLength;
-    a->request_pos    = 0u;
-    *bufferSizePtr    = a->room;
-    return BUFREQ_OK;
+
+    return retVal;
 }
 
 BufReq_ReturnType PduR_CanTpCopyRxData(PduIdType id, const PduInfoType* info, PduLengthType* bufferSizePtr)
 {
+    BufReq_ReturnType retVal;
+    boolean retDone = FALSE;
     app_connection* a = app_of_rx(id);
 
     if (info->SduLength == 0u) {
@@ -169,16 +175,20 @@ BufReq_ReturnType PduR_CanTpCopyRxData(PduIdType id, const PduInfoType* info, Pd
         if ((APP_BUFFER - a->room) >= a->room_step) {
             a->room = (PduLengthType)(a->room + a->room_step);
         }
+    } else if (info->SduLength > a->room) {
+        retVal = BUFREQ_E_NOT_OK;
+        retDone = TRUE;
     } else {
-        if (info->SduLength > a->room) {
-            return BUFREQ_E_NOT_OK;
-        }
         memcpy(&a->request[a->request_pos], info->SduDataPtr, info->SduLength);
         a->request_pos = (PduLengthType)(a->request_pos + info->SduLength);
         a->room        = (PduLengthType)(a->room - info->SduLength);
     }
-    *bufferSizePtr = a->room;
-    return BUFREQ_OK;
+    if (retDone == FALSE) {
+        *bufferSizePtr = a->room;
+        retVal = BUFREQ_OK;
+    }
+
+    return retVal;
 }
 
 void PduR_CanTpRxIndication(PduIdType id, Std_ReturnType result)
@@ -187,19 +197,19 @@ void PduR_CanTpRxIndication(PduIdType id, Std_ReturnType result)
 
     if (result != E_OK) {
         a->requests_failed++;
-        return;
-    }
-    a->requests_done++;
-    if (a->response_length > 0u) {
-        PduInfoType info;
+    } else {
+        a->requests_done++;
+        if (a->response_length > 0u) {
+            PduInfoType info;
 
-        /* Answer from the indication context, the hardest case for the layers below. */
-        info.SduDataPtr  = NULL_PTR;
-        info.MetaDataPtr = NULL_PTR;
-        info.SduLength   = a->response_length;
-        a->response_pos  = 0u;
-        if (CanTp_Transmit((id == PDUR_RX_B) ? TXS_B : TXS_A, &info) != E_OK) {
-            a->responses_failed++;
+            /* Answer from the indication context, the hardest case for the layers below. */
+            info.SduDataPtr  = NULL_PTR;
+            info.MetaDataPtr = NULL_PTR;
+            info.SduLength   = a->response_length;
+            a->response_pos  = 0u;
+            if (CanTp_Transmit((id == PDUR_RX_B) ? TXS_B : TXS_A, &info) != E_OK) {
+                a->responses_failed++;
+            }
         }
     }
 }
@@ -344,27 +354,28 @@ static void tester_step(tester_t* t)
     uint16 count;
 
     if ((t->state != T_SEND_CF) || (t->manual != FALSE)) {
-        return;
-    }
-    count = (uint16)(t->request_length - t->request_pos);
-    if (count > (uint16)(t->dl - 1u)) {
-        count = (uint16)(t->dl - 1u);
-    }
-    frame[0] = (uint8)(0x20u | t->sn);
-    memcpy(&frame[1], &t->request[t->request_pos], count);
-    t->sn          = (uint8)((t->sn + 1u) & 0x0Fu);
-    t->request_pos = (uint16)(t->request_pos + count);
-    if (t->request_pos >= t->request_length) {
-        t->state = T_SENT;
-    } else if (t->block_unlimited == FALSE) {
-        t->block_left--;
-        if (t->block_left == 0u) {
-            t->state = T_WAIT_FC;
-        }
+        /* nothing to do */
     } else {
-        /* keep sending */
+        count = (uint16)(t->request_length - t->request_pos);
+        if (count > (uint16)(t->dl - 1u)) {
+            count = (uint16)(t->dl - 1u);
+        }
+        frame[0] = (uint8)(0x20u | t->sn);
+        memcpy(&frame[1], &t->request[t->request_pos], count);
+        t->sn          = (uint8)((t->sn + 1u) & 0x0Fu);
+        t->request_pos = (uint16)(t->request_pos + count);
+        if (t->request_pos >= t->request_length) {
+            t->state = T_SENT;
+        } else if (t->block_unlimited == FALSE) {
+            t->block_left--;
+            if (t->block_left == 0u) {
+                t->state = T_WAIT_FC;
+            }
+        } else {
+            /* keep sending */
+        }
+        tester_inject(t, t->request_id, frame, (uint8)(1u + count));
     }
-    tester_inject(t, t->request_id, frame, (uint8)(1u + count));
 }
 
 static void tester_handle(tester_t* t, const Can_HwFrameType* f)
@@ -372,7 +383,8 @@ static void tester_handle(tester_t* t, const Can_HwFrameType* f)
     const uint8 pci = (uint8)(f->data[0] >> 4);
 
     t->frames_seen++;
-    if (pci == 3u) {                                    /* flow control from the ECU */
+    if (pci == 3u) {
+        /* flow control from the ECU */
         const uint8 fs = (uint8)(f->data[0] & 0x0Fu);
 
         if (f->length != 8u) {
@@ -392,7 +404,8 @@ static void tester_handle(tester_t* t, const Can_HwFrameType* f)
         } else {
             t->state = T_ERROR;
         }
-    } else if (pci == 0u) {                             /* single frame response */
+    } else if (pci == 0u) {
+        /* single frame response */
         uint8 offset = 1u;
         uint8 length = (uint8)(f->data[0] & 0x0Fu);
 
@@ -404,7 +417,8 @@ static void tester_handle(tester_t* t, const Can_HwFrameType* f)
         t->response_length = length;
         t->response_pos    = length;
         t->response_done   = TRUE;
-    } else if (pci == 1u) {                             /* first frame of the response */
+    } else if (pci == 1u) {
+        /* first frame of the response */
         uint8 offset = 2u;
 
         t->response_length = (((uint32)f->data[0] & 0x0Fu) << 8) | f->data[1];
@@ -415,13 +429,14 @@ static void tester_handle(tester_t* t, const Can_HwFrameType* f)
         }
         if ((f->length != t->dl) || (t->response_length > APP_BUFFER)) {
             t->errors++;
-            return;
+        } else {
+            memcpy(t->response, &f->data[offset], (size_t)(f->length - offset));
+            t->response_pos = (uint32)(f->length - offset);
+            t->expected_sn  = 1u;
+            tester_send_flow_control(t);
         }
-        memcpy(t->response, &f->data[offset], (size_t)(f->length - offset));
-        t->response_pos = (uint32)(f->length - offset);
-        t->expected_sn  = 1u;
-        tester_send_flow_control(t);
-    } else if (pci == 2u) {                             /* consecutive frame of the response */
+    } else if (pci == 2u) {
+        /* consecutive frame of the response */
         uint32 count = t->response_length - t->response_pos;
 
         if (count > (uint32)(t->dl - 1u)) {
@@ -430,20 +445,20 @@ static void tester_handle(tester_t* t, const Can_HwFrameType* f)
         if (((f->data[0] & 0x0Fu) != t->expected_sn) || (t->response_done != FALSE) ||
             (f->length < (count + 1u))) {
             t->errors++;
-            return;
-        }
-        memcpy(&t->response[t->response_pos], &f->data[1], count);
-        t->response_pos += count;
-        t->expected_sn   = (uint8)((t->expected_sn + 1u) & 0x0Fu);
-        if (t->response_pos >= t->response_length) {
-            t->response_done = TRUE;
-        } else if (t->my_bs > 0u) {
-            t->my_block_left--;
-            if (t->my_block_left == 0u) {
-                tester_send_flow_control(t);
-            }
         } else {
-            /* no further flow control */
+            memcpy(&t->response[t->response_pos], &f->data[1], count);
+            t->response_pos += count;
+            t->expected_sn   = (uint8)((t->expected_sn + 1u) & 0x0Fu);
+            if (t->response_pos >= t->response_length) {
+                t->response_done = TRUE;
+            } else if (t->my_bs > 0u) {
+                t->my_block_left--;
+                if (t->my_block_left == 0u) {
+                    tester_send_flow_control(t);
+                }
+            } else {
+                /* no further flow control */
+            }
         }
     } else {
         t->errors++;

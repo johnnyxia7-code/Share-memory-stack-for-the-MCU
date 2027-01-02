@@ -43,11 +43,20 @@ static int count_calls(const char* fn)
 
 static const Call* find_call(const char* fn, int nth)
 {
+    const Call* retVal;
+    boolean retDone = FALSE;
     int i;
-    for (i = 0; i < ncalls; i++) {
-        if ((strcmp(calls[i].fn, fn) == 0) && (nth-- == 0)) { return &calls[i]; }
+    for (i = 0; (retDone == FALSE) && (i < ncalls); i++) {
+        if ((strcmp(calls[i].fn, fn) == 0) && (nth-- == 0)) {
+            retVal = &calls[i];
+            retDone = TRUE;
+        }
     }
-    return NULL_PTR;
+    if (retDone == FALSE) {
+        retVal = NULL_PTR;
+    }
+
+    return retVal;
 }
 
 /* ---- mocked modules ------------------------------------------------------ */

@@ -140,9 +140,12 @@ static const E2E_SMConfigType E2EXf_StateMachine = { 5u, 1u, 1u, 1u, 2u, 2u, 1u,
 /* WheelSpeeds: sender only */
 static const E2E_P05ConfigType E2EXf_P05_WheelSpeeds = { 0u, 64u, E2EXF_DATAID_WheelSpeeds, 2u };
 static E2E_P05ProtectStateType E2EXf_Protect_WheelSpeeds;
+static const E2EXf_P05Type E2EXf_Cfg_WheelSpeeds_Objects = { &E2EXf_P05_WheelSpeeds, &E2EXf_Protect_WheelSpeeds, NULL_PTR };
 static const E2EXf_TransformerConfigType E2EXf_Cfg_WheelSpeeds = {
-    E2EXF_PROFILE_05, &E2EXf_P05_WheelSpeeds, &E2EXf_Protect_WheelSpeeds, NULL_PTR,
-    NULL_PTR, NULL_PTR, NULL_PTR, TRUE, 0u, 0u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_05, .p05 = &E2EXf_Cfg_WheelSpeeds_Objects,
+    .smConfig = NULL_PTR, .smState = NULL_PTR, .smWindow = NULL_PTR,
+    .inPlace = TRUE, .headerLength = 0u, .upperHeaderBitsToShift = 0u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 /* TorqueRequest: receiver only */
@@ -150,17 +153,23 @@ static const E2E_P05ConfigType E2EXf_P05_TorqueRequest = { 0u, 64u, E2EXF_DATAID
 static E2E_P05CheckStateType E2EXf_Check_TorqueRequest;
 static E2E_SMCheckStateType  E2EXf_Sm_TorqueRequest;
 static uint8                 E2EXf_Window_TorqueRequest[5];
+static const E2EXf_P05Type E2EXf_Cfg_TorqueRequest_Objects = { &E2EXf_P05_TorqueRequest, NULL_PTR, &E2EXf_Check_TorqueRequest };
 static const E2EXf_TransformerConfigType E2EXf_Cfg_TorqueRequest = {
-    E2EXF_PROFILE_05, &E2EXf_P05_TorqueRequest, NULL_PTR, &E2EXf_Check_TorqueRequest,
-    &E2EXf_StateMachine, &E2EXf_Sm_TorqueRequest, E2EXf_Window_TorqueRequest, TRUE, 0u, 0u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_05, .p05 = &E2EXf_Cfg_TorqueRequest_Objects,
+    .smConfig = &E2EXf_StateMachine, .smState = &E2EXf_Sm_TorqueRequest, .smWindow = E2EXf_Window_TorqueRequest,
+    .inPlace = TRUE, .headerLength = 0u, .upperHeaderBitsToShift = 0u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 /* VehicleStatus: sender only, header behind the SOME/IP header */
 static const E2E_P04ConfigType E2EXf_P04_VehicleStatus = { E2EXF_DATAID_VehicleStatus, 64u, 160u, 1024u, 2u };
 static E2E_P04ProtectStateType E2EXf_Protect_VehicleStatus;
+static const E2EXf_P04Type E2EXf_Cfg_VehicleStatus_Objects = { &E2EXf_P04_VehicleStatus, &E2EXf_Protect_VehicleStatus, NULL_PTR };
 static const E2EXf_TransformerConfigType E2EXf_Cfg_VehicleStatus = {
-    E2EXF_PROFILE_04, &E2EXf_P04_VehicleStatus, &E2EXf_Protect_VehicleStatus, NULL_PTR,
-    NULL_PTR, NULL_PTR, NULL_PTR, FALSE, 96u, 64u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_04, .p04 = &E2EXf_Cfg_VehicleStatus_Objects,
+    .smConfig = NULL_PTR, .smState = NULL_PTR, .smWindow = NULL_PTR,
+    .inPlace = FALSE, .headerLength = 96u, .upperHeaderBitsToShift = 64u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 /* DriverCommand: receiver only */
@@ -168,9 +177,12 @@ static const E2E_P04ConfigType E2EXf_P04_DriverCommand = { E2EXF_DATAID_DriverCo
 static E2E_P04CheckStateType E2EXf_Check_DriverCommand;
 static E2E_SMCheckStateType  E2EXf_Sm_DriverCommand;
 static uint8                 E2EXf_Window_DriverCommand[5];
+static const E2EXf_P04Type E2EXf_Cfg_DriverCommand_Objects = { &E2EXf_P04_DriverCommand, NULL_PTR, &E2EXf_Check_DriverCommand };
 static const E2EXf_TransformerConfigType E2EXf_Cfg_DriverCommand = {
-    E2EXF_PROFILE_04, &E2EXf_P04_DriverCommand, NULL_PTR, &E2EXf_Check_DriverCommand,
-    &E2EXf_StateMachine, &E2EXf_Sm_DriverCommand, E2EXf_Window_DriverCommand, FALSE, 96u, 64u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_04, .p04 = &E2EXf_Cfg_DriverCommand_Objects,
+    .smConfig = &E2EXf_StateMachine, .smState = &E2EXf_Sm_DriverCommand, .smWindow = E2EXf_Window_DriverCommand,
+    .inPlace = FALSE, .headerLength = 96u, .upperHeaderBitsToShift = 64u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 static const E2EXf_TransformerConfigType* const E2EXf_Transformers[] = {

@@ -71,10 +71,7 @@ static uint8   Sim_Ignition;
 static sint8   Sim_Ambient;
 
 /* ---- E2E on the partner side ---- */
-static const E2E_P05ConfigType Sim_P05_TorqueRequest = { 0u, 64u, E2EXF_DATAID_TorqueRequest, 2u };
 static E2E_P05ProtectStateType Sim_P05_TorqueState;
-static const E2E_P04ConfigType Sim_P04_VehicleStatus = { E2EXF_DATAID_VehicleStatus, 64u, 160u, 1024u, 0xFFFFu };
-static const E2E_P04ConfigType Sim_P04_DriverCommand = { E2EXF_DATAID_DriverCommand, 64u, 160u, 1024u, 2u };
 static E2E_P04ProtectStateType Sim_P04_CommandState;
 static uint16                  Sim_SetLimitSession;
 
@@ -106,17 +103,23 @@ static void Sim_OnCanTx(uint8 HwChannel, const Can_HwFrameType* Frame)
 
 static boolean Sim_DiagPop(uint8* frame)
 {
+    boolean retVal;
+
     if (Sim_DiagCount == 0u) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        (void)memcpy(frame, Sim_DiagQueue[Sim_DiagHead], 8u);
+        Sim_DiagHead = (uint8)((Sim_DiagHead + 1u) % SIM_DIAG_QUEUE);
+        Sim_DiagCount--;
+        retVal = TRUE;
     }
-    (void)memcpy(frame, Sim_DiagQueue[Sim_DiagHead], 8u);
-    Sim_DiagHead = (uint8)((Sim_DiagHead + 1u) % SIM_DIAG_QUEUE);
-    Sim_DiagCount--;
-    return TRUE;
+
+    return retVal;
 }
 
 static void Sim_SendTorqueRequest(void)
 {
+    static const E2E_P05ConfigType Sim_P05_TorqueRequest = { 0u, 64u, E2EXF_DATAID_TorqueRequest, 2u };
     uint8 frame[8];
 
     frame[0] = 0u;                                  /* CRC, filled by E2E_P05Protect */
@@ -152,6 +155,7 @@ static void Sim_SendBodyStatus(void)
 
 static void Sim_PollShm(void)
 {
+    boolean retDone = FALSE;
     uint8  buffer[128];
     uint16 wireId = 0u;
     uint16 length = 0u;
@@ -161,16 +165,19 @@ static void Sim_PollShm(void)
         /* The ECU formats the region during its start-up. */
         if ((DemoEcu_IsRunning() == FALSE) ||
             (ShmChannel_Attach(&Sim_Peer, CddShm_SharedRegion, CDDSHM_REGION_SIZE, 1u) != SHMCHANNEL_OK)) {
-            return;
+            retDone = TRUE;
+        } else {
+            Sim_PeerAttached = TRUE;
         }
-        Sim_PeerAttached = TRUE;
     }
-    while (ShmChannel_Receive(&Sim_Peer, &wireId, buffer, sizeof(buffer), &length) == SHMCHANNEL_OK) {
-        for (i = 0u; i < SIM_NUM_WIRE_IDS; i++) {
-            if (Sim_ShmStats[i].wireId == wireId) {
-                Sim_ShmStats[i].count++;
-                Sim_ShmStats[i].length = length;
-                (void)memcpy(Sim_ShmStats[i].data, buffer, length);
+    if (retDone == FALSE) {
+        while (ShmChannel_Receive(&Sim_Peer, &wireId, buffer, sizeof(buffer), &length) == SHMCHANNEL_OK) {
+            for (i = 0u; i < SIM_NUM_WIRE_IDS; i++) {
+                if (Sim_ShmStats[i].wireId == wireId) {
+                    Sim_ShmStats[i].count++;
+                    Sim_ShmStats[i].length = length;
+                    (void)memcpy(Sim_ShmStats[i].data, buffer, length);
+                }
             }
         }
     }
@@ -178,14 +185,21 @@ static void Sim_PollShm(void)
 
 static Sim_ShmStat* Sim_FindShm(uint16 wireId)
 {
+    Sim_ShmStat* retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < SIM_NUM_WIRE_IDS; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < SIM_NUM_WIRE_IDS); i++) {
         if (Sim_ShmStats[i].wireId == wireId) {
-            return &Sim_ShmStats[i];
+            retVal = &Sim_ShmStats[i];
+            retDone = TRUE;
         }
     }
-    return NULL_PTR;
+    if (retDone == FALSE) {
+        retVal = NULL_PTR;
+    }
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -311,28 +325,42 @@ void DemoSim_SetBodyStatus(boolean active, uint8 ignitionState, sint8 ambientTem
 
 uint32 DemoSim_CanTxCount(Can_IdType id)
 {
+    uint32 retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < SIM_NUM_CAN_IDS; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < SIM_NUM_CAN_IDS); i++) {
         if (Sim_CanStats[i].id == id) {
-            return Sim_CanStats[i].count;
+            retVal = Sim_CanStats[i].count;
+            retDone = TRUE;
         }
     }
-    return 0u;
+    if (retDone == FALSE) {
+        retVal = 0u;
+    }
+
+    return retVal;
 }
 
 boolean DemoSim_CanLastTx(Can_IdType id, uint8* data, uint8* length)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8 i;
 
-    for (i = 0u; i < SIM_NUM_CAN_IDS; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < SIM_NUM_CAN_IDS); i++) {
         if ((Sim_CanStats[i].id == id) && (Sim_CanStats[i].count > 0u)) {
             (void)memcpy(data, Sim_CanStats[i].data, Sim_CanStats[i].length);
             *length = Sim_CanStats[i].length;
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -351,19 +379,29 @@ static void Sim_TpSend(Can_IdType id, const uint8* payload, uint8 length)
 /* Waits for the next frame from the ECU on the diagnostic response identifier. */
 static boolean Sim_TpWait(uint8* frame, uint32 timeoutMs)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint32 elapsed;
 
-    for (elapsed = 0u; elapsed <= timeoutMs; elapsed++) {
+    for (elapsed = 0u; (retDone == FALSE) && (elapsed <= timeoutMs); elapsed++) {
         if (Sim_DiagPop(frame) == TRUE) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
+        } else {
+            DemoSim_Run(1u);
         }
-        DemoSim_Run(1u);
     }
-    return Sim_DiagPop(frame);
+    if (retDone == FALSE) {
+        retVal = Sim_DiagPop(frame);
+    }
+
+    return retVal;
 }
 
 static boolean Sim_TpSendRequest(Can_IdType id, const uint8* request, uint16 length)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     uint8  frame[8];
     uint16 sent;
     uint8  sn = 1u;
@@ -374,42 +412,51 @@ static boolean Sim_TpSendRequest(Can_IdType id, const uint8* request, uint16 len
         frame[0] = (uint8)length;                               /* single frame */
         (void)memcpy(&frame[1], request, length);
         Sim_TpSend(id, frame, (uint8)(length + 1u));
-        return TRUE;
-    }
-    frame[0] = (uint8)(0x10u | ((length >> 8) & 0x0Fu));         /* first frame */
-    frame[1] = (uint8)length;
-    (void)memcpy(&frame[2], request, 6u);
-    Sim_TpSend(id, frame, 8u);
-    sent = 6u;
+        retVal = TRUE;
+    } else {
+        frame[0] = (uint8)(0x10u | ((length >> 8) & 0x0Fu));         /* first frame */
+        frame[1] = (uint8)length;
+        (void)memcpy(&frame[2], request, 6u);
+        Sim_TpSend(id, frame, 8u);
+        sent = 6u;
 
-    if ((Sim_TpWait(frame, SIM_FC_TIMEOUT_MS) == FALSE) || (frame[0] != 0x30u)) {
-        return FALSE;                                           /* no flow control "continue to send" */
-    }
-    blockSize = frame[1];
-    while (sent < length) {
-        uint16 rest  = (uint16)(length - sent);
-        uint8  chunk = (uint8)((rest > 7u) ? 7u : rest);
+        if ((Sim_TpWait(frame, SIM_FC_TIMEOUT_MS) == FALSE) || (frame[0] != 0x30u)) {
+            retVal = FALSE;                                           /* no flow control "continue to send" */
+        } else {
+            blockSize = frame[1];
+            while ((retDone == FALSE) && (sent < length)) {
+                uint16 rest  = (uint16)(length - sent);
+                uint8  chunk = (uint8)((rest > 7u) ? 7u : rest);
 
-        frame[0] = (uint8)(0x20u | (sn & 0x0Fu));                /* consecutive frame */
-        (void)memcpy(&frame[1], &request[sent], chunk);
-        Sim_TpSend(id, frame, (uint8)(chunk + 1u));
-        DemoSim_Run(1u);
-        sent = (uint16)(sent + chunk);
-        sn++;
-        inBlock++;
-        if ((blockSize != 0u) && (inBlock == blockSize) && (sent < length)) {
-            inBlock = 0u;
-            if ((Sim_TpWait(frame, SIM_FC_TIMEOUT_MS) == FALSE) || (frame[0] != 0x30u)) {
-                return FALSE;
+                frame[0] = (uint8)(0x20u | (sn & 0x0Fu));                /* consecutive frame */
+                (void)memcpy(&frame[1], &request[sent], chunk);
+                Sim_TpSend(id, frame, (uint8)(chunk + 1u));
+                DemoSim_Run(1u);
+                sent = (uint16)(sent + chunk);
+                sn++;
+                inBlock++;
+                if ((blockSize != 0u) && (inBlock == blockSize) && (sent < length)) {
+                    inBlock = 0u;
+                    if ((Sim_TpWait(frame, SIM_FC_TIMEOUT_MS) == FALSE) || (frame[0] != 0x30u)) {
+                        retVal = FALSE;
+                        retDone = TRUE;
+                    }
+                }
+            }
+            if (retDone == FALSE) {
+                retVal = TRUE;
             }
         }
     }
-    return TRUE;
+
+    return retVal;
 }
 
 /* Receives one complete response message; returns its length, 0 on timeout, -1 on protocol error. */
 static sint32 Sim_TpReceive(uint8* response, uint16 responseSize, uint32 timeoutMs)
 {
+    sint32 retVal;
+    boolean retDone = FALSE;
     static const uint8 flowControl[3] = { 0x30u, 0x00u, 0x00u };
     uint8  frame[8];
     uint16 total;
@@ -417,61 +464,76 @@ static sint32 Sim_TpReceive(uint8* response, uint16 responseSize, uint32 timeout
     uint8  sn = 1u;
 
     if (Sim_TpWait(frame, timeoutMs) == FALSE) {
-        return 0;
-    }
-    if ((frame[0] & 0xF0u) == 0x00u) {                           /* single frame */
+        retVal = 0;
+    } else if ((frame[0] & 0xF0u) == 0x00u) {
+        /* single frame */
         total = (uint16)(frame[0] & 0x0Fu);
         if ((total == 0u) || (total > 7u) || (total > responseSize)) {
-            return -1;
+            retVal = -1;
+        } else {
+            (void)memcpy(response, &frame[1], total);
+            retVal = (sint32)total;
         }
-        (void)memcpy(response, &frame[1], total);
-        return (sint32)total;
-    }
-    if ((frame[0] & 0xF0u) != 0x10u) {
-        return -1;
-    }
-    total = (uint16)((((uint16)frame[0] & 0x0Fu) << 8) | frame[1]);
-    if ((total < 8u) || (total > responseSize)) {
-        return -1;
-    }
-    (void)memcpy(response, &frame[2], 6u);
-    received = 6u;
-    Sim_TpSend(CANIF_CANID_DIAG_REQUEST_PHYS, flowControl, 3u);
-    while (received < total) {
-        uint16 rest  = (uint16)(total - received);
-        uint8  chunk = (uint8)((rest > 7u) ? 7u : rest);
+    } else if ((frame[0] & 0xF0u) != 0x10u) {
+        retVal = -1;
+    } else {
+        total = (uint16)((((uint16)frame[0] & 0x0Fu) << 8) | frame[1]);
+        if ((total < 8u) || (total > responseSize)) {
+            retVal = -1;
+        } else {
+            (void)memcpy(response, &frame[2], 6u);
+            received = 6u;
+            Sim_TpSend(CANIF_CANID_DIAG_REQUEST_PHYS, flowControl, 3u);
+            while ((retDone == FALSE) && (received < total)) {
+                uint16 rest  = (uint16)(total - received);
+                uint8  chunk = (uint8)((rest > 7u) ? 7u : rest);
 
-        if ((Sim_TpWait(frame, SIM_CF_TIMEOUT_MS) == FALSE) || (frame[0] != (uint8)(0x20u | (sn & 0x0Fu)))) {
-            return -1;
+                if ((Sim_TpWait(frame, SIM_CF_TIMEOUT_MS) == FALSE) || (frame[0] != (uint8)(0x20u | (sn & 0x0Fu)))) {
+                    retVal = -1;
+                    retDone = TRUE;
+                } else {
+                    (void)memcpy(&response[received], &frame[1], chunk);
+                    received = (uint16)(received + chunk);
+                    sn++;
+                }
+            }
+            if (retDone == FALSE) {
+                retVal = (sint32)total;
+            }
         }
-        (void)memcpy(&response[received], &frame[1], chunk);
-        received = (uint16)(received + chunk);
-        sn++;
     }
-    return (sint32)total;
+
+    return retVal;
 }
 
 sint32 DemoSim_Uds(boolean functional, const uint8* request, uint16 requestLength, uint8* response,
                    uint16 responseSize, uint32 timeoutMs)
 {
-    Can_IdType id = (functional == TRUE) ? CANIF_CANID_DIAG_REQUEST_FUNC : CANIF_CANID_DIAG_REQUEST_PHYS;
+    sint32 retVal;
+    boolean retDone = FALSE;
+    Can_IdType id = (functional == TRUE) ? (Can_IdType)CANIF_CANID_DIAG_REQUEST_FUNC
+                                            : (Can_IdType)CANIF_CANID_DIAG_REQUEST_PHYS;
     sint32     length;
 
     Sim_DiagHead  = 0u;
     Sim_DiagCount = 0u;
     if (Sim_TpSendRequest(id, request, requestLength) == FALSE) {
-        return -1;
-    }
-    for (;;) {
-        length = Sim_TpReceive(response, responseSize, timeoutMs);
-        /* 0x7F <SID> 0x78: response pending, the final response follows */
-        if ((length == 3) && (response[0] == 0x7Fu) && (response[2] == 0x78u)) {
-            continue;
+        retVal = -1;
+    } else {
+        while (retDone == FALSE) {
+            length = Sim_TpReceive(response, responseSize, timeoutMs);
+            /* 0x7F <SID> 0x78: response pending, the final response follows */
+            if ((length == 3) && (response[0] == 0x7Fu) && (response[2] == 0x78u)) {
+                continue;
+            }
+            /* The ECU still has to process the confirmation of its last frame. */
+            DemoSim_Run(SIM_REQUEST_GAP_MS);
+            retVal = length;
+            retDone = TRUE;
         }
-        /* The ECU still has to process the confirmation of its last frame. */
-        DemoSim_Run(SIM_REQUEST_GAP_MS);
-        return length;
     }
+
+    return retVal;
 }
 
 void DemoSim_ComputeKey(const uint8* seed, uint8* key)
@@ -498,14 +560,18 @@ uint32 DemoSim_ShmRxCount(uint16 wireId)
 
 boolean DemoSim_ShmLastRx(uint16 wireId, uint8* data, uint16* length)
 {
+    boolean retVal;
     const Sim_ShmStat* stat = Sim_FindShm(wireId);
 
     if ((stat == NULL_PTR) || (stat->count == 0u)) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        (void)memcpy(data, stat->data, stat->length);
+        *length = stat->length;
+        retVal = TRUE;
     }
-    (void)memcpy(data, stat->data, stat->length);
-    *length = stat->length;
-    return TRUE;
+
+    return retVal;
 }
 
 static uint16 Sim_Get16(const uint8* p) { return (uint16)(((uint16)p[0] << 8) | p[1]); }
@@ -516,6 +582,8 @@ static uint32 Sim_Get32(const uint8* p)
 
 boolean DemoSim_GetVehicleStatus(VehicleStatus_T* status)
 {
+    static const E2E_P04ConfigType Sim_P04_VehicleStatus = { E2EXF_DATAID_VehicleStatus, 64u, 160u, 1024u, 0xFFFFu };
+    boolean retVal;
     const Sim_ShmStat*    stat = Sim_FindShm(CDDSHM_WIRE_ID_VEHICLE_STATUS);
     E2E_P04CheckStateType check;
     const uint8*          payload;
@@ -524,94 +592,109 @@ boolean DemoSim_GetVehicleStatus(VehicleStatus_T* status)
 
     /* [0..7] SOME/IP header, [8..19] E2E profile 4 header, [20..] payload */
     if ((stat == NULL_PTR) || (stat->count == 0u) || (stat->length < (20u + 12u + 4u))) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        /* A fresh check state accepts any counter: only CRC, length and data ID are verified here. */
+        (void)E2E_P04CheckInit(&check);
+        if ((E2E_P04Check(&Sim_P04_VehicleStatus, &check, stat->data, stat->length) != E2E_E_OK) ||
+            (check.Status == E2E_P04STATUS_ERROR)) {
+            retVal = FALSE;
+        } else if ((stat->data[4] != 0x01u) || (stat->data[5] != SOMEIPXF_INTERFACE_VERSION) ||
+            (stat->data[6] != SOMEIPXF_MESSAGE_TYPE_NOTIFICATION) || (stat->data[7] != 0x00u)) {
+            retVal = FALSE;
+        } else {
+            payload = &stat->data[20];
+            status->Timestamp          = Sim_Get32(&payload[0]);
+            status->VehicleSpeed       = Sim_Get16(&payload[4]);
+            status->AppliedTorque      = (sint16)Sim_Get16(&payload[6]);
+            status->TorqueLimit        = Sim_Get16(&payload[8]);
+            status->TorqueRequestState = payload[10];
+            status->TorqueEnabled      = (boolean)(payload[11] != 0u);
+            arrayBytes                 = Sim_Get32(&payload[12]);          /* length field of the variable size array */
+            if ((arrayBytes > 8u) || ((arrayBytes % 2u) != 0u) || (stat->length < (36u + arrayBytes))) {
+                retVal = FALSE;
+            } else {
+                status->Samples.Size = (uint8)(arrayBytes / 2u);
+                for (i = 0u; i < status->Samples.Size; i++) {
+                    status->Samples.Values[i] = Sim_Get16(&payload[16u + (2u * i)]);
+                }
+                retVal = TRUE;
+            }
+        }
     }
-    /* A fresh check state accepts any counter: only CRC, length and data ID are verified here. */
-    (void)E2E_P04CheckInit(&check);
-    if ((E2E_P04Check(&Sim_P04_VehicleStatus, &check, stat->data, stat->length) != E2E_E_OK) ||
-        (check.Status == E2E_P04STATUS_ERROR)) {
-        return FALSE;
-    }
-    if ((stat->data[4] != 0x01u) || (stat->data[5] != SOMEIPXF_INTERFACE_VERSION) ||
-        (stat->data[6] != SOMEIPXF_MESSAGE_TYPE_NOTIFICATION) || (stat->data[7] != 0x00u)) {
-        return FALSE;
-    }
-    payload = &stat->data[20];
-    status->Timestamp          = Sim_Get32(&payload[0]);
-    status->VehicleSpeed       = Sim_Get16(&payload[4]);
-    status->AppliedTorque      = (sint16)Sim_Get16(&payload[6]);
-    status->TorqueLimit        = Sim_Get16(&payload[8]);
-    status->TorqueRequestState = payload[10];
-    status->TorqueEnabled      = (boolean)(payload[11] != 0u);
-    arrayBytes                 = Sim_Get32(&payload[12]);          /* length field of the variable size array */
-    if ((arrayBytes > 8u) || ((arrayBytes % 2u) != 0u) || (stat->length < (36u + arrayBytes))) {
-        return FALSE;
-    }
-    status->Samples.Size = (uint8)(arrayBytes / 2u);
-    for (i = 0u; i < status->Samples.Size; i++) {
-        status->Samples.Values[i] = Sim_Get16(&payload[16u + (2u * i)]);
-    }
-    return TRUE;
+
+    return retVal;
 }
 
 boolean DemoSim_SendDriverCommand(uint8 command, uint16 parameter, boolean corrupt)
 {
+    static const E2E_P04ConfigType Sim_P04_DriverCommand = { E2EXF_DATAID_DriverCommand, 64u, 160u, 1024u, 2u };
+    boolean retVal;
     uint8 message[23];
 
     if (Sim_PeerAttached == FALSE) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        /* SOME/IP header: request ID 0, protocol 1, interface version, NOTIFICATION, return code 0 */
+        (void)memset(message, 0, sizeof(message));
+        message[4] = 0x01u;
+        message[5] = SOMEIPXF_INTERFACE_VERSION;
+        message[6] = SOMEIPXF_MESSAGE_TYPE_NOTIFICATION;
+        /* [8..19] E2E header, then the payload: Command (uint8), Parameter (uint16, big endian) */
+        message[20] = command;
+        message[21] = (uint8)(parameter >> 8);
+        message[22] = (uint8)parameter;
+        (void)E2E_P04Protect(&Sim_P04_DriverCommand, &Sim_P04_CommandState, message, sizeof(message));
+        if (corrupt == TRUE) {
+            message[22] ^= 0x01u;
+        }
+        retVal = (boolean)(ShmChannel_Send(&Sim_Peer, CDDSHM_WIRE_ID_DRIVER_COMMAND, message, sizeof(message)) == SHMCHANNEL_OK);
     }
-    /* SOME/IP header: request ID 0, protocol 1, interface version, NOTIFICATION, return code 0 */
-    (void)memset(message, 0, sizeof(message));
-    message[4] = 0x01u;
-    message[5] = SOMEIPXF_INTERFACE_VERSION;
-    message[6] = SOMEIPXF_MESSAGE_TYPE_NOTIFICATION;
-    /* [8..19] E2E header, then the payload: Command (uint8), Parameter (uint16, big endian) */
-    message[20] = command;
-    message[21] = (uint8)(parameter >> 8);
-    message[22] = (uint8)parameter;
-    (void)E2E_P04Protect(&Sim_P04_DriverCommand, &Sim_P04_CommandState, message, sizeof(message));
-    if (corrupt == TRUE) {
-        message[22] ^= 0x01u;
-    }
-    return (boolean)(ShmChannel_Send(&Sim_Peer, CDDSHM_WIRE_ID_DRIVER_COMMAND, message, sizeof(message)) == SHMCHANNEL_OK);
+
+    return retVal;
 }
 
 boolean DemoSim_CallSetTorqueLimit(uint16 limit, uint16* applied, uint8* returnCode)
 {
+    boolean retVal;
     const Sim_ShmStat* stat = Sim_FindShm(CDDSHM_WIRE_ID_SET_LIMIT_RESPONSE);
     uint8  request[10];
     uint32 before;
     uint32 waited;
 
     if ((Sim_PeerAttached == FALSE) || (stat == NULL_PTR)) {
-        return FALSE;
-    }
-    Sim_SetLimitSession++;
-    request[0] = 0x00u;                             /* client ID */
-    request[1] = 0x42u;
-    request[2] = (uint8)(Sim_SetLimitSession >> 8); /* session ID */
-    request[3] = (uint8)Sim_SetLimitSession;
-    request[4] = 0x01u;
-    request[5] = SOMEIPXF_INTERFACE_VERSION;
-    request[6] = SOMEIPXF_MESSAGE_TYPE_REQUEST;
-    request[7] = 0x00u;
-    request[8] = (uint8)(limit >> 8);
-    request[9] = (uint8)limit;
+        retVal = FALSE;
+    } else {
+        Sim_SetLimitSession++;
+        request[0] = 0x00u;                             /* client ID */
+        request[1] = 0x42u;
+        request[2] = (uint8)(Sim_SetLimitSession >> 8); /* session ID */
+        request[3] = (uint8)Sim_SetLimitSession;
+        request[4] = 0x01u;
+        request[5] = SOMEIPXF_INTERFACE_VERSION;
+        request[6] = SOMEIPXF_MESSAGE_TYPE_REQUEST;
+        request[7] = 0x00u;
+        request[8] = (uint8)(limit >> 8);
+        request[9] = (uint8)limit;
 
-    before = stat->count;
-    if (ShmChannel_Send(&Sim_Peer, CDDSHM_WIRE_ID_SET_LIMIT_REQUEST, request, sizeof(request)) != SHMCHANNEL_OK) {
-        return FALSE;
+        before = stat->count;
+        if (ShmChannel_Send(&Sim_Peer, CDDSHM_WIRE_ID_SET_LIMIT_REQUEST, request, sizeof(request)) != SHMCHANNEL_OK) {
+            retVal = FALSE;
+        } else {
+            for (waited = 0u; (waited < 50u) && (stat->count == before); waited++) {
+                DemoSim_Run(1u);
+            }
+            /* The response must carry the request ID of this call. */
+            if ((stat->count == before) || (stat->length < 8u) || (memcmp(stat->data, request, 4u) != 0) ||
+                (stat->data[6] != SOMEIPXF_MESSAGE_TYPE_RESPONSE)) {
+                retVal = FALSE;
+            } else {
+                *returnCode = stat->data[7];
+                *applied    = (stat->length >= 10u) ? Sim_Get16(&stat->data[8]) : 0u;
+                retVal = TRUE;
+            }
+        }
     }
-    for (waited = 0u; (waited < 50u) && (stat->count == before); waited++) {
-        DemoSim_Run(1u);
-    }
-    /* The response must carry the request ID of this call. */
-    if ((stat->count == before) || (stat->length < 8u) || (memcmp(stat->data, request, 4u) != 0) ||
-        (stat->data[6] != SOMEIPXF_MESSAGE_TYPE_RESPONSE)) {
-        return FALSE;
-    }
-    *returnCode = stat->data[7];
-    *applied    = (stat->length >= 10u) ? Sim_Get16(&stat->data[8]) : 0u;
-    return TRUE;
+
+    return retVal;
 }

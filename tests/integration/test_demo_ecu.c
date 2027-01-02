@@ -60,31 +60,50 @@ static void start_ecu(boolean eraseFlash)
 
 static boolean unlock_security(void)
 {
+    boolean retVal;
     uint8 key[4];
 
     UDS(0x10u, 0x03u);
-    if ((rsp_len != 6) || (rsp[0] != 0x50u)) { return FALSE; }
-    UDS(0x27u, 0x01u);
-    if ((rsp_len != 6) || (rsp[0] != 0x67u)) { return FALSE; }
-    DemoSim_ComputeKey(&rsp[2], key);
-    UDS(0x27u, 0x02u, key[0], key[1], key[2], key[3]);
-    return (boolean)((rsp_len == 2) && (rsp[0] == 0x67u) && (rsp[1] == 0x02u));
+    if ((rsp_len != 6) || (rsp[0] != 0x50u)) {
+        retVal = FALSE;
+    } else {
+        UDS(0x27u, 0x01u);
+        if ((rsp_len != 6) || (rsp[0] != 0x67u)) {
+            retVal = FALSE;
+        } else {
+            DemoSim_ComputeKey(&rsp[2], key);
+            UDS(0x27u, 0x02u, key[0], key[1], key[2], key[3]);
+            retVal = (boolean)((rsp_len == 2) && (rsp[0] == 0x67u) && (rsp[1] == 0x02u));
+        }
+    }
+
+    return retVal;
 }
 
 /* TRUE if a ReadDTCInformation (0x19 0x02) response lists the DTC; returns its status byte. */
 static boolean dtc_reported(uint32 dtc, uint8 statusMask, uint8* status)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     sint32 i;
 
     UDS(0x19u, 0x02u, statusMask);
-    if ((rsp_len < 3) || (rsp[0] != 0x59u) || (rsp[1] != 0x02u)) { return FALSE; }
-    for (i = 3; (i + 3) < rsp_len; i += 4) {
-        if ((((uint32)rsp[i] << 16) | ((uint32)rsp[i + 1] << 8) | rsp[i + 2]) == dtc) {
-            if (status != NULL_PTR) { *status = rsp[i + 3]; }
-            return TRUE;
+    if ((rsp_len < 3) || (rsp[0] != 0x59u) || (rsp[1] != 0x02u)) {
+        retVal = FALSE;
+    } else {
+        for (i = 3; (retDone == FALSE) && ((i + 3) < rsp_len); i += 4) {
+            if ((((uint32)rsp[i] << 16) | ((uint32)rsp[i + 1] << 8) | rsp[i + 2]) == dtc) {
+                if (status != NULL_PTR) { *status = rsp[i + 3]; }
+                retVal = TRUE;
+                retDone = TRUE;
+            }
+        }
+        if (retDone == FALSE) {
+            retVal = FALSE;
         }
     }
-    return FALSE;
+
+    return retVal;
 }
 
 /* ------------------------------------------------------------------------- */

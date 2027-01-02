@@ -103,48 +103,68 @@ static void fill(uint8* buffer, uint16 length, uint8 seed)
 
 static uint16 block_size(uint16 block)
 {
+    uint16 retVal;
+    boolean retDone = FALSE;
     uint16 i;
 
-    for (i = 0u; i < 5u; i++) {
+    for (i = 0u; (retDone == FALSE) && (i < 5u); i++) {
         if (blocks[i].BlockNumber == block) {
-            return blocks[i].BlockSize;
+            retVal = blocks[i].BlockSize;
+            retDone = TRUE;
         }
     }
-    return 0u;
+    if (retDone == FALSE) {
+        retVal = 0u;
+    }
+
+    return retVal;
 }
 
 static MemIf_JobResultType write_block(uint16 block, uint8 seed)
 {
+    MemIf_JobResultType retVal;
     static uint8 buffer[128];
 
     fill(buffer, block_size(block), seed);
     if (Fee_Write(block, buffer) != E_OK) {
-        return MEMIF_JOB_FAILED;
+        retVal = MEMIF_JOB_FAILED;
+    } else {
+        (void)pump();
+        retVal = Fee_GetJobResult();
     }
-    (void)pump();
-    return Fee_GetJobResult();
+
+    return retVal;
 }
 
 static MemIf_JobResultType read_block(uint16 block, uint8* buffer)
 {
+    MemIf_JobResultType retVal;
+
     if (Fee_Read(block, 0u, buffer, block_size(block)) != E_OK) {
-        return MEMIF_JOB_FAILED;
+        retVal = MEMIF_JOB_FAILED;
+    } else {
+        (void)pump();
+        retVal = Fee_GetJobResult();
     }
-    (void)pump();
-    return Fee_GetJobResult();
+
+    return retVal;
 }
 
 /* Returns TRUE if the block reads back with the content generated from seed. */
 static boolean block_has(uint16 block, uint8 seed)
 {
+    boolean retVal;
     uint8 expected[128];
     uint8 actual[128];
 
     fill(expected, block_size(block), seed);
     if (read_block(block, actual) != MEMIF_JOB_OK) {
-        return FALSE;
+        retVal = FALSE;
+    } else {
+        retVal = (boolean)(memcmp(expected, actual, block_size(block)) == 0);
     }
-    return (boolean)(memcmp(expected, actual, block_size(block)) == 0);
+
+    return retVal;
 }
 
 static uint8 last_det_error(void)
@@ -765,17 +785,25 @@ static void test_busy_and_jobs_during_startup(void)
 /* Writes BLK_ONE until a write has to swap sectors; returns the number of writes done. */
 static int write_until_swap(uint8* seed)
 {
+    int retVal;
+    boolean retDone = FALSE;
     uint32 erases = Fls_Hw_Sim_GetEraseCount();
     int writes = 0;
 
-    while ((Fls_Hw_Sim_GetEraseCount() == erases) && (writes < 50)) {
+    while ((retDone == FALSE) && ((Fls_Hw_Sim_GetEraseCount() == erases) && (writes < 50))) {
         if (write_block(BLK_ONE, *seed) != MEMIF_JOB_OK) {
-            return -1;
+            retVal = -1;
+            retDone = TRUE;
+        } else {
+            (*seed)++;
+            writes++;
         }
-        (*seed)++;
-        writes++;
     }
-    return writes;
+    if (retDone == FALSE) {
+        retVal = writes;
+    }
+
+    return retVal;
 }
 
 static void test_immediate_block_never_waits_for_swap(void)

@@ -31,8 +31,12 @@ static E2E_P04CheckStateType   StatusRx;
 static const E2E_SMConfigType  Sm = { 4u, 1u, 1u, 2u, 1u, 2u, 1u, 2u, 4u, FALSE, TRUE };
 static E2E_SMCheckStateType    StatusSm;
 static uint8                   StatusWindow[4];
+static const E2EXf_P04Type StatusE2E_Objects = { &StatusP04, &StatusTx, &StatusRx };
 static const E2EXf_TransformerConfigType StatusE2E = {
-    E2EXF_PROFILE_04, &StatusP04, &StatusTx, &StatusRx, &Sm, &StatusSm, StatusWindow, FALSE, 96u, 64u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_04, .p04 = &StatusE2E_Objects,
+    .smConfig = &Sm, .smState = &StatusSm, .smWindow = StatusWindow,
+    .inPlace = FALSE, .headerLength = 96u, .upperHeaderBitsToShift = 64u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 typedef struct { uint16 front; uint16 rear; uint8 quality; } Speeds;
@@ -48,8 +52,12 @@ static E2E_P05ProtectStateType SpeedsTx;
 static E2E_P05CheckStateType   SpeedsRx;
 static E2E_SMCheckStateType    SpeedsSm;
 static uint8                   SpeedsWindow[4];
+static const E2EXf_P05Type SpeedsE2E_Objects = { &SpeedsP05, &SpeedsTx, &SpeedsRx };
 static const E2EXf_TransformerConfigType SpeedsE2E = {
-    E2EXF_PROFILE_05, &SpeedsP05, &SpeedsTx, &SpeedsRx, &Sm, &SpeedsSm, SpeedsWindow, TRUE, 0u, 0u, TRUE, FALSE
+    .profile = E2EXF_PROFILE_05, .p05 = &SpeedsE2E_Objects,
+    .smConfig = &Sm, .smState = &SpeedsSm, .smWindow = SpeedsWindow,
+    .inPlace = TRUE, .headerLength = 0u, .upperHeaderBitsToShift = 0u,
+    .profileBehaviorR4_2 = TRUE, .disableEndToEndCheck = FALSE
 };
 
 static const E2EXf_TransformerConfigType* const E2EList[] = { &StatusE2E, &SpeedsE2E };

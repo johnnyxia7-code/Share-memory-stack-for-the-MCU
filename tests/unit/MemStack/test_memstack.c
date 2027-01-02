@@ -84,14 +84,21 @@ static NvM_RequestResultType status(NvM_BlockIdType block)
 
 static boolean nvm_pending(void)
 {
+    boolean retVal;
+    boolean retDone = FALSE;
     NvM_BlockIdType block;
 
-    for (block = 0u; block <= NUM_BLOCKS; block++) {
+    for (block = 0u; (retDone == FALSE) && (block <= NUM_BLOCKS); block++) {
         if (status(block) == NVM_REQ_PENDING) {
-            return TRUE;
+            retVal = TRUE;
+            retDone = TRUE;
         }
     }
-    return FALSE;
+    if (retDone == FALSE) {
+        retVal = FALSE;
+    }
+
+    return retVal;
 }
 
 /* One scheduling cycle of the memory stack, upper layer first. */
@@ -184,12 +191,16 @@ static boolean holds(const uint8* buffer, uint16 length, uint8 seed)
 /* Stores the odometer with a single-block request and returns its result. */
 static NvM_RequestResultType store_odometer(uint32 value)
 {
+    NvM_RequestResultType retVal;
     set_odometer(value);
     if (NvM_WriteBlock(B_ODOMETER, NULL_PTR) != E_OK) {
-        return NVM_REQ_NOT_OK;
+        retVal = NVM_REQ_NOT_OK;
+    } else {
+        (void)run();
+        retVal = status(B_ODOMETER);
     }
-    (void)run();
-    return status(B_ODOMETER);
+
+    return retVal;
 }
 
 /* Start of the active Fee sector in the flash image. */

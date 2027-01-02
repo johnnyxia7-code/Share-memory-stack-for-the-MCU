@@ -164,6 +164,8 @@ static uint16         baud_id;
 
 Std_ReturnType Can_Write(Can_HwHandleType Hth, const Can_PduType* PduInfo)
 {
+    Std_ReturnType retVal;
+
     if (write_count < MAX_EVENTS) {
         write_record* record = &writes[write_count];
 
@@ -179,9 +181,12 @@ Std_ReturnType Can_Write(Can_HwHandleType Hth, const Can_PduType* PduInfo)
     write_count++;
     if (write_busy_once) {
         write_busy_once = FALSE;
-        return CAN_BUSY;
+        retVal = CAN_BUSY;
+    } else {
+        retVal = write_result;
     }
-    return write_result;
+
+    return retVal;
 }
 
 Std_ReturnType Can_SetControllerMode(uint8 Controller, Can_ControllerStateType Transition)
@@ -275,12 +280,16 @@ static void receive(uint8 can_controller, Can_HwHandleType hrh, Can_IdType id, c
 
 static uint8 last_error(Det_ErrorKindType kind)
 {
+    uint8 retVal;
     Det_LogEntryType entry;
 
     if ((Det_GetLastEntry(&entry) == E_OK) && (entry.Kind == kind) && (entry.ModuleId == CANIF_MODULE_ID)) {
-        return entry.ErrorId;
+        retVal = entry.ErrorId;
+    } else {
+        retVal = 0u;
     }
-    return 0u;
+
+    return retVal;
 }
 
 static const uint8 payload[8] = { 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u, 0x88u };

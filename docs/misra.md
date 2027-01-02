@@ -13,7 +13,7 @@ qualified MISRA checker and a review of the deviations below by the project.
 | Item | Value |
 |------|-------|
 | Code in scope | `bsw/`, `platform/cortex-m/`, and the configuration, RTE, components and integration code under `examples/demo_ecu/` |
-| Out of scope | `tests/`, `platform/sim/`, `platform/qemu-mps2/`, `examples/demo_ecu/sim/` (test and simulation support) |
+| Not assessed | `tests/`, `platform/sim/`, `platform/qemu-mps2/`, `examples/demo_ecu/sim/` (test and simulation support). This code follows the same single-exit style, but it uses `<stdio.h>` and was not checked rule by rule |
 | Tool | cppcheck 2.13 with its MISRA add-on, about 134 rule checks |
 | Supplements | GCC 13 with `-Wconversion -Wsign-conversion -Wcast-qual -Wswitch-default -Wmissing-prototypes`, clang-tidy 18 (`misc-no-recursion`, declaration/definition parameter names, braces, switch coverage), and scripts for Rule 5.1 and Rule 16.3 |
 | Configuration analysed | the demo ECU configuration, 32-bit data model (`--platform=unix32`) |
@@ -62,6 +62,7 @@ Findings for advisory rules that were fixed:
 | Rule | Subject | Fix |
 |------|---------|-----|
 | 15.5 | Single point of exit | All 561 functions that returned early now assign a result and return once (see below) |
+| 11.5 | Conversion from `void*` | The E2E transformer reaches the configuration and state objects of a profile through typed pointers (`E2EXf_P01Type` ... `E2EXf_P22Type`); 54 conversions are gone |
 | 8.9 | Objects used by one function | Tables and buffers are defined in the function that uses them |
 | 8.11 | Size of an external array | The MemIf device table is declared with its size in the configuration header |
 | 8.13 | Pointers to `const` | Four local pointers that only read are `const` |
@@ -93,7 +94,7 @@ the risk.
 
 | No. | Rule | Category | Where | Reason | Risk control |
 |-----|------|----------|-------|--------|--------------|
-| D1 | 11.5 conversion from `void*` | Advisory | `E2EXf.c` (54), `Com.c` (19), `ShmChannel.c`, `ComXf.c`, `SomeIpXf.c`, `NvM.c`, 82 places | The AUTOSAR interfaces of Com and NvM pass data as `void*`, and configuration structures carry pointers to data whose type is selected by a field of the same structure | The type selector and the pointer are set together in the configuration. The share of `E2EXf.c` could be removed by giving its configuration one typed pointer per profile; the Com and NvM interfaces cannot be changed |
+| D1 | 11.5 conversion from `void*` | Advisory | `Com.c` (20), `ShmChannel.c` (3), `ComXf.c` (2), `SomeIpXf.c` (2), `NvM.c` (1), 28 places | The AUTOSAR interfaces of Com and NvM pass data as `void*`, the transformers receive their data element through a generic pointer, and the shared-memory region is raw memory | Each conversion is at the place where the type of the data is known from the configuration or from the layout of the region |
 | D2 | 20.7 macro parameters in parentheses | Required | `Compiler.h` (8 macros), `SomeIpXf.h` (1 macro) | The parameters are type names or structure member names, which cannot be put in parentheses | The macros are only used in declarations, `sizeof` and `offsetof` |
 | D3 | 20.10 `#` and `##` operators | Advisory | `Os.h`, 4 macros | The macros build the names of task and alarm callback functions from the names the OSEK API uses; a task name is also the macro of its identifier, so it cannot be used as the function name directly | One fixed pattern, no nesting |
 | D4 | 1.2 language extensions | Advisory | `ShmChannel.c` (atomic built-ins), `Compiler.h` (attributes), `Os_Port_CortexM.c` (inline assembly) | Memory ordering between two cores and the interrupt lock cannot be expressed in standard C99 | Each use is behind a macro or in a function of its own in a port file; `ShmChannel.c` has a fallback for other compilers |
@@ -102,7 +103,7 @@ the risk.
 
 | Rule | Count | Assessment |
 |------|-------|------------|
-| 11.8 cast removes `const` | 33 | False positives: the tool flags access to a non-`const` pointer member of a `const` structure. GCC `-Wcast-qual` reports none |
+| 11.8 cast removes `const` | 57 | False positives: the tool flags access to a non-`const` pointer member of a `const` structure, mostly in `E2EXf.c` and `Com.c`. GCC `-Wcast-qual` reports none |
 | 20.9 undefined identifier in `#if` | 1 | `UINTPTR_MAX` comes from `<stdint.h>`, which the tool does not read |
 | 14.3 invariant condition | 3 places | State variables that are read again after a function call or inside a critical section, in `CanSM.c`, `ComM.c` and `CanTp.c` |
 | 8.9 object used by one function | 6 | Transformer configurations in `Xfrm_Lcfg.c` that are also referenced from the configuration tables of their module |

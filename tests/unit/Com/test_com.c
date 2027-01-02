@@ -33,9 +33,20 @@ static int count_tx(PduIdType id)
 
 static const TxRecord* last_tx(PduIdType id)
 {
+    const TxRecord* retVal;
+    boolean retDone = FALSE;
     int i;
-    for (i = ntx - 1; i >= 0; i--) { if (tx[i].id == id) { return &tx[i]; } }
-    return NULL_PTR;
+    for (i = ntx - 1; (retDone == FALSE) && (i >= 0); i--) {
+        if (tx[i].id == id) {
+            retVal = &tx[i];
+            retDone = TRUE;
+        }
+    }
+    if (retDone == FALSE) {
+        retVal = NULL_PTR;
+    }
+
+    return retVal;
 }
 
 /* ---- notifications -------------------------------------------------------- */

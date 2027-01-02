@@ -23,7 +23,7 @@ static int failures;
 
 static void check(boolean ok, const char* what)
 {
-    printf("    [%s] %s\n", ok ? " ok " : "FAIL", what);
+    (void)printf("    [%s] %s\n", ok ? " ok " : "FAIL", what);
     if (!ok) {
         failures++;
     }
@@ -33,11 +33,11 @@ static void print_bytes(const char* label, const uint8* data, uint32 length)
 {
     uint32 i;
 
-    printf("    %s", label);
+    (void)printf("    %s", label);
     for (i = 0u; i < length; i++) {
-        printf(" %02X", data[i]);
+        (void)printf(" %02X", data[i]);
     }
-    printf("\n");
+    (void)printf("\n");
 }
 
 static void print_status(void)
@@ -45,13 +45,13 @@ static void print_status(void)
     VehicleStatus_T status;
 
     if (DemoSim_GetVehicleStatus(&status)) {
-        printf("    VehicleStatus: t=%u ms, speed %u.%02u km/h, torque %d Nm (limit %u), "
+        (void)printf("    VehicleStatus: t=%u ms, speed %u.%02u km/h, torque %d Nm (limit %u), "
                "E2E state 0x%02X, enabled %d, %u samples\n",
                (unsigned)status.Timestamp, status.VehicleSpeed / 100u, status.VehicleSpeed % 100u,
                status.AppliedTorque, status.TorqueLimit, status.TorqueRequestState, (int)status.TorqueEnabled,
                status.Samples.Size);
     } else {
-        printf("    VehicleStatus: none received or E2E check failed\n");
+        (void)printf("    VehicleStatus: none received or E2E check failed\n");
     }
 }
 
@@ -59,12 +59,12 @@ static sint32 uds(const char* text, const uint8* request, uint16 length, uint8* 
 {
     sint32 n = DemoSim_Uds(FALSE, request, length, response, size, 2000u);
 
-    printf("    %s\n", text);
+    (void)printf("    %s\n", text);
     print_bytes("  request :", request, length);
     if (n > 0) {
         print_bytes("  response:", response, (uint32)n);
     } else {
-        printf("      response: none\n");
+        (void)printf("      response: none\n");
     }
     return n;
 }
@@ -88,20 +88,20 @@ int main(void)
     sint32 n;
     uint32 waited;
 
-    printf("AUTOSAR Classic stack - demo ECU on the host simulation\n");
-    printf("=======================================================\n\n");
+    (void)printf("AUTOSAR Classic stack - demo ECU on the host simulation\n");
+    (void)printf("=======================================================\n\n");
 
-    printf("1. Start-up (EcuM -> OS -> BswM: NvM_ReadAll, communication stack, RTE)\n");
+    (void)printf("1. Start-up (EcuM -> OS -> BswM: NvM_ReadAll, communication stack, RTE)\n");
     DemoSim_PowerOn(TRUE);
     IoHwAb_SetWheelSpeeds(5000u, 5020u);
     check(DemoSim_RunUntilStarted(1000u), "ECU reached RUN");
-    printf("    start-up took %u ms on blank data flash\n\n", (unsigned)DemoSim_Now());
+    (void)printf("    start-up took %u ms on blank data flash\n\n", (unsigned)DemoSim_Now());
 
-    printf("2. Cyclic communication on CAN (Com, CanNm) and to the application core (LdCom, shared memory)\n");
+    (void)printf("2. Cyclic communication on CAN (Com, CanNm) and to the application core (LdCom, shared memory)\n");
     DemoSim_SetBodyStatus(TRUE, 2u, 21);
     DemoSim_SetTorqueRequest(TRUE, 120, TRUE);
     DemoSim_Run(1000u);
-    printf("    after 1 s: 0x100 VehicleDynamics x%u, 0x101 WheelSpeeds x%u, NM x%u, VehicleStatus x%u, gateway x%u\n",
+    (void)printf("    after 1 s: 0x100 VehicleDynamics x%u, 0x101 WheelSpeeds x%u, NM x%u, VehicleStatus x%u, gateway x%u\n",
            (unsigned)DemoSim_CanTxCount(CANIF_CANID_VEHICLE_DYNAMICS), (unsigned)DemoSim_CanTxCount(CANIF_CANID_WHEEL_SPEEDS),
            (unsigned)DemoSim_CanTxCount(CANIF_CANID_NM_OWN), (unsigned)DemoSim_ShmRxCount(CDDSHM_WIRE_ID_VEHICLE_STATUS),
            (unsigned)DemoSim_ShmRxCount(CDDSHM_WIRE_ID_BODY_STATUS));
@@ -109,18 +109,18 @@ int main(void)
         print_bytes("WheelSpeeds frame (CRC16, counter | front, rear, quality):", frame, length);
     }
     check(DemoSim_CanTxCount(CANIF_CANID_WHEEL_SPEEDS) > 80u, "E2E protected signal group is sent every 10 ms");
-    printf("\n");
+    (void)printf("\n");
 
-    printf("3. Transformer chains: TorqueRequest (Com -> E2EXf -> ComXf) in, VehicleStatus (SomeIpXf -> E2EXf -> LdCom) out\n");
+    (void)printf("3. Transformer chains: TorqueRequest (Com -> E2EXf -> ComXf) in, VehicleStatus (SomeIpXf -> E2EXf -> LdCom) out\n");
     print_status();
     check(DemoSim_GetVehicleStatus(&status) && (status.AppliedTorque == 120), "requested torque is applied");
     DemoSim_SetTorqueRequest(TRUE, 500, TRUE);
     DemoSim_Run(200u);
     print_status();
     check(DemoSim_GetVehicleStatus(&status) && (status.AppliedTorque == 300), "torque is limited to the calibration value");
-    printf("\n");
+    (void)printf("\n");
 
-    printf("4. E2E error handling: eight corrupted TorqueRequest frames\n");
+    (void)printf("4. E2E error handling: eight corrupted TorqueRequest frames\n");
     DemoSim_CorruptTorqueRequests(8u);
     DemoSim_Run(200u);
     print_status();
@@ -130,9 +130,9 @@ int main(void)
     DemoSim_Run(600u);
     print_status();
     check(DemoSim_GetVehicleStatus(&status) && (status.AppliedTorque == 300), "function released after recovery");
-    printf("\n");
+    (void)printf("\n");
 
-    printf("5. Diagnostics over ISO-TP (CanTp, Dcm) with security access and a non-volatile write\n");
+    (void)printf("5. Diagnostics over ISO-TP (CanTp, Dcm) with security access and a non-volatile write\n");
     n = uds("ReadDataByIdentifier 0xF190 (VIN, segmented response)", readVin, 3u, response, sizeof(response));
     check(n == 20, "VIN read");
     (void)uds("DiagnosticSessionControl extended", extended, 2u, response, sizeof(response));
@@ -153,27 +153,27 @@ int main(void)
     check((n == 3) && (response[0] == 0x6Eu), "VIN written");
     n = uds("ClearDiagnosticInformation", clearDtcs, 4u, response, sizeof(response));
     check((n == 1) && (response[0] == 0x54u), "event memory cleared");
-    printf("\n");
+    (void)printf("\n");
 
-    printf("6. Client/server over SOME/IP on the shared memory channel\n");
+    (void)printf("6. Client/server over SOME/IP on the shared memory channel\n");
     check(DemoSim_CallSetTorqueLimit(180u, &applied, &returnCode) && (returnCode == 0u) && (applied == 180u),
           "CalibrationService.SetTorqueLimit(180) -> E_OK");
     check(DemoSim_CallSetTorqueLimit(5000u, &applied, &returnCode) && (returnCode == 0x20u),
           "SetTorqueLimit(5000) -> application error E_OUT_OF_RANGE (return code 0x20)");
     DemoSim_Run(200u);
     print_status();
-    printf("\n");
+    (void)printf("\n");
 
-    printf("7. ECU reset (UDS 0x11): Dem_Shutdown, NvM_WriteAll, EcuM shutdown, Mcu reset\n");
+    (void)printf("7. ECU reset (UDS 0x11): Dem_Shutdown, NvM_WriteAll, EcuM shutdown, Mcu reset\n");
     n = uds("ECUReset hardReset", ecuReset, 2u, response, sizeof(response));
     check((n == 2) && (response[0] == 0x51u), "positive response before the reset");
     for (waited = 0u; (waited < 3000u) && (Os_IsShutdown() == FALSE); waited++) {
         DemoSim_Run(1u);
     }
     check((Os_IsShutdown() == TRUE) && (McuSim_GetResetRequests() == 1u), "ECU went down and requested the reset");
-    printf("    shutdown took %u ms\n\n", (unsigned)waited);
+    (void)printf("    shutdown took %u ms\n\n", (unsigned)waited);
 
-    printf("8. Next power cycle on the same data flash\n");
+    (void)printf("8. Next power cycle on the same data flash\n");
     DemoSim_PowerOn(FALSE);
     check(DemoSim_RunUntilStarted(1000u), "ECU reached RUN");
     DemoSim_SetBodyStatus(TRUE, 2u, 21);
@@ -183,13 +183,13 @@ int main(void)
     check((n == 20) && (memcmp(&response[3], vin, sizeof(vin)) == 0), "VIN survived the reset");
     print_status();
     check(DemoSim_GetVehicleStatus(&status) && (status.TorqueLimit == 180u), "calibration survived the reset");
-    printf("\n");
+    (void)printf("\n");
 
-    printf("Development errors reported to the Det: %u, missed OS ticks: %u\n",
+    (void)printf("Development errors reported to the Det: %u, missed OS ticks: %u\n",
            (unsigned)Det_GetCount(DET_KIND_DEVELOPMENT), (unsigned)DemoSim_Port_TickOverruns());
     if ((Det_GetCount(DET_KIND_DEVELOPMENT) != 0u) || (DemoSim_Port_TickOverruns() != 0u)) {
         failures++;
     }
-    printf("%s\n", (failures == 0) ? "All steps passed." : "Some steps FAILED.");
+    (void)printf("%s\n", (failures == 0) ? "All steps passed." : "Some steps FAILED.");
     return (failures == 0) ? 0 : 1;
 }
