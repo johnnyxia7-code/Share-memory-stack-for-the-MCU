@@ -56,11 +56,12 @@ static const PduR_RoutingPathType* PduR_SrcPath(uint8 module, PduIdType id, uint
 {
     const PduR_RoutingPathType* retVal;
     const PduR_ModuleCfgType* mod = &PduR_ConfigPtr->modules[module];
-    uint16 pathIdx;
 
     if ((mod->srcPathTable == NULL_PTR) || (id >= mod->numSrcPdus)) {
         retVal = NULL_PTR;
     } else {
+        uint16 pathIdx;
+
         pathIdx = mod->srcPathTable[id];
         if ((pathIdx == PDUR_NO_ROUTING_PATH) || (pathIdx >= PduR_ConfigPtr->numPaths)) {
             retVal = NULL_PTR;
@@ -155,11 +156,12 @@ static void PduR_QueueFlush(PduR_QueueRamType* ram)
 static boolean PduR_QueuePush(const PduR_QueueCfgType* cfg, PduR_QueueRamType* ram, const PduInfoType* info)
 {
     boolean retVal;
-    uint8 slot;
 
     if ((ram->count >= cfg->depth) || (info->SduLength > cfg->maxLength)) {
         retVal = FALSE;
     } else {
+        uint8 slot;
+
         slot = (uint8)((ram->head + ram->count) % cfg->depth);
         if (info->SduLength > 0u) {
             (void)memcpy(&cfg->storage[(uint32)slot * cfg->maxLength], info->SduDataPtr, info->SduLength);
@@ -261,14 +263,15 @@ static void PduR_GatewayIf(const PduR_DestPduType* dest, const PduInfoType* info
 static void PduR_GatewayConfirmed(const PduR_DestPduType* dest)
 {
     const PduR_ModuleApiType* api = PduR_Api(dest->destModule);
-    const PduR_QueueCfgType*  cfg;
-    PduR_QueueRamType*        ram;
     PduInfoType               next;
     boolean                   more = TRUE;
 
     if ((dest->queueIdx == PDUR_NO_QUEUE) || (dest->queueIdx >= PduR_ConfigPtr->numQueues)) {
         /* nothing to do */
     } else {
+        const PduR_QueueCfgType* cfg;
+        PduR_QueueRamType* ram;
+
         cfg = &PduR_ConfigPtr->queues[dest->queueIdx];
         ram = &PduR_QueueRam[dest->queueIdx];
 
@@ -395,8 +398,6 @@ static Std_ReturnType PduR_RouteCancelTransmit(uint8 srcModule, PduIdType id)
     Std_ReturnType retVal;
     boolean retDone = FALSE;
     const PduR_RoutingPathType* path;
-    Std_ReturnType              result = E_NOT_OK;
-    uint8                       i;
 
     if (PduR_CheckCall(srcModule, PDUR_SID_CANCEL_TRANSMIT) == FALSE) {
         retVal = E_NOT_OK;
@@ -406,6 +407,9 @@ static Std_ReturnType PduR_RouteCancelTransmit(uint8 srcModule, PduIdType id)
             PDUR_DET_REPORT(PDUR_SID_CANCEL_TRANSMIT, PDUR_E_PDU_ID_INVALID);
             retVal = E_NOT_OK;
         } else {
+            Std_ReturnType result = E_NOT_OK;
+            uint8 i;
+
             /* E_OK only if every destination accepted the cancellation (SWS_PduR_00701). */
             for (i = 0u; (retDone == FALSE) && (i < path->numDests); i++) {
                 const PduR_ModuleApiType* api = PduR_Api(path->dests[i].destModule);
@@ -434,11 +438,12 @@ static Std_ReturnType PduR_RouteCancelReceive(uint8 upModule, PduIdType rxId)
 {
     Std_ReturnType retVal;
     boolean retDone = FALSE;
-    uint16 p;
 
     if (PduR_CheckCall(upModule, PDUR_SID_CANCEL_RECEIVE) == FALSE) {
         retVal = E_NOT_OK;
     } else {
+        uint16 p;
+
         /* Rarely used: search the reception path that ends at this upper-layer PDU. */
         for (p = 0u; (retDone == FALSE) && (p < PduR_ConfigPtr->numPaths); p++) {
             const PduR_RoutingPathType* path = &PduR_ConfigPtr->paths[p];
@@ -493,23 +498,26 @@ static void PduR_RouteRxIndication(uint8 srcModule, PduIdType id, const PduInfoT
 static void PduR_RouteTxConfirmation(uint8 loModule, PduIdType id, Std_ReturnType result)
 {
     const PduR_RoutingPathType* path    = NULL_PTR;
-    const PduR_DestPduType*     dest;
-    const PduR_ModuleApiType*   src;
     uint16                      pathIdx = 0u;
-    Std_ReturnType              upResult = result;
     boolean                     forward  = TRUE;
 
     if (PduR_CheckCall(loModule, PDUR_SID_TX_CONFIRMATION) == FALSE) {
         /* nothing to do */
     } else {
+        const PduR_DestPduType* dest;
+
         dest = PduR_DestByRef(loModule, id, &path, &pathIdx);
         if (dest == NULL_PTR) {
             PDUR_DET_REPORT(PDUR_SID_TX_CONFIRMATION, PDUR_E_PDU_ID_INVALID);
         } else {
+            const PduR_ModuleApiType* src;
+
             src = PduR_Api(path->srcModule);
             if ((src == NULL_PTR) || (src->TxConfirmation == NULL_PTR)) {
                 PduR_GatewayConfirmed(dest);                        /* source is a lower layer */
             } else {
+                Std_ReturnType upResult = result;
+
                 if (path->numDests > 1u) {
                     /* SWS_PduR_00589: confirm once, E_OK if at least one destination succeeded. */
                     SchM_Enter_PduR_PDUR_EXCLUSIVE_AREA_0();
@@ -728,8 +736,6 @@ static void PduR_RouteTpTxConfirmation(uint8 loModule, PduIdType id, Std_ReturnT
 
 void PduR_Init(const PduR_PBConfigType* ConfigPtr)
 {
-    uint16 i;
-
     PduR_State = PDUR_UNINIT;
     if ((ConfigPtr == NULL_PTR) ||
         (ConfigPtr->numPaths > PDUR_MAX_ROUTING_PATHS) ||
@@ -739,6 +745,8 @@ void PduR_Init(const PduR_PBConfigType* ConfigPtr)
         ((ConfigPtr->numQueues > 0u) && (ConfigPtr->queues == NULL_PTR))) {
         PDUR_DET_REPORT(PDUR_SID_INIT, PDUR_E_INIT_FAILED);
     } else {
+        uint16 i;
+
         PduR_ConfigPtr = ConfigPtr;
 
         for (i = 0u; i < PDUR_ARRAY_SIZE(PDUR_MAX_ROUTING_PATH_GROUPS); i++) {

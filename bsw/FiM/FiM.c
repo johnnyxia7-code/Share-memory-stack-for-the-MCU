@@ -34,13 +34,14 @@ static boolean FiM_InhibitionActive(const FiM_InhibitionCfgType* inhibition)
 {
     boolean retVal;
     Dem_MonitorStatusType status = 0u;
-    boolean failed;
-    boolean notTested;
-    boolean active;
 
     if (Dem_GetMonitorStatus(inhibition->EventId, &status) != E_OK) {
         retVal = FALSE;       /* event not available: not considered */
     } else {
+        boolean failed;
+        boolean notTested;
+        boolean active;
+
         failed    = (boolean)((status & DEM_MONITOR_STATUS_TF) != 0u);
         notTested = (boolean)((status & DEM_MONITOR_STATUS_TNCTOC) != 0u);
 

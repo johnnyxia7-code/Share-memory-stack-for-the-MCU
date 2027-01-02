@@ -128,12 +128,13 @@ uint8 ComXf_Serialize(const ComXf_TransformerConfigType* config, uint8* buffer, 
     uint8 retVal;
     boolean retDone = FALSE;
     const uint8* obj = (const uint8*)dataElement;
-    uint16       i;
 
     if (ComXf_EntryOk((boolean)((config != NULL_PTR) && (buffer != NULL_PTR) && (bufferLength != NULL_PTR) &&
                                 (dataElement != NULL_PTR)), COMXF_SID_TRANSFORMER) == FALSE) {
         retVal = E_SER_GENERIC_ERROR;
     } else {
+        uint16 i;
+
         for (i = 0u; (retDone == FALSE) && (i < config->numMappings); i++) {
             if (ComXf_MappingValid(&config->mappings[i], config->bufferLength) == FALSE) {
                 COMXF_DET_REPORT(COMXF_SID_TRANSFORMER, COMXF_E_PARAM);

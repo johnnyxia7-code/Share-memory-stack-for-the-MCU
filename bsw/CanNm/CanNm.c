@@ -85,13 +85,14 @@ static uint8 CanNm_FindChannel(NetworkHandleType nmChannelHandle)
 static uint8 CanNm_CheckChannel(NetworkHandleType nmChannelHandle, uint8 ApiId)
 {
     uint8 retVal;
-    uint8 index;
 
     (void)ApiId;
     if (CanNm_Initialized == FALSE) {
         CANNM_DET_REPORT(ApiId, CANNM_E_UNINIT);
         retVal = CANNM_INVALID_CHANNEL;
     } else {
+        uint8 index;
+
         index = CanNm_FindChannel(nmChannelHandle);
         if (index == CANNM_INVALID_CHANNEL) {
             CANNM_DET_REPORT(ApiId, CANNM_E_INVALID_CHANNEL);
@@ -523,12 +524,13 @@ static boolean CanNm_ConfigIsValid(const CanNm_ConfigType* ConfigPtr)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    uint8 i;
 
     if ((ConfigPtr->Channels == NULL_PTR) || (ConfigPtr->NumChannels == 0u) ||
         (ConfigPtr->NumChannels > CANNM_MAX_CHANNELS)) {
         retVal = FALSE;
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumChannels); i++) {
             const CanNm_ChannelConfigType* cfg = &ConfigPtr->Channels[i];
 
@@ -591,11 +593,12 @@ void CanNm_Init(const CanNm_ConfigType* cannmConfigPtr)
 void CanNm_DeInit(void)
 {
     boolean retDone = FALSE;
-    uint8 i;
 
     if (CanNm_Initialized == FALSE) {
         CANNM_DET_REPORT(CANNM_SID_DEINIT, CANNM_E_UNINIT);
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < CanNm_ConfigPtr->NumChannels); i++) {
             if (CanNm_Channels[i].State != NM_STATE_BUS_SLEEP) {
                 CANNM_DET_REPORT(CANNM_SID_DEINIT, CANNM_E_NOT_IN_BUS_SLEEP);
@@ -632,11 +635,12 @@ Std_ReturnType CanNm_NetworkRequest(NetworkHandleType nmChannelHandle)
 {
     Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_NETWORK_REQUEST);
-    CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
         retVal = E_NOT_OK;
     } else {
+        CanNm_ChannelRuntimeType* ch;
+
         ch = &CanNm_Channels[index];
         ch->NetworkRequested = TRUE;                                            /* SWS_CanNm_00104 */
 
@@ -657,11 +661,12 @@ Std_ReturnType CanNm_NetworkRelease(NetworkHandleType nmChannelHandle)
 {
     Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_NETWORK_RELEASE);
-    CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
         retVal = E_NOT_OK;
     } else {
+        CanNm_ChannelRuntimeType* ch;
+
         ch = &CanNm_Channels[index];
         ch->NetworkRequested = FALSE;                                           /* SWS_CanNm_00105 */
         if (ch->State == NM_STATE_NORMAL_OPERATION) {
@@ -677,12 +682,13 @@ Std_ReturnType CanNm_DisableCommunication(NetworkHandleType nmChannelHandle)
 {
     Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_DISABLE_COMMUNICATION);
-    CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->ComControlEnabled == FALSE) ||
         (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
         retVal = E_NOT_OK;
     } else {
+        CanNm_ChannelRuntimeType* ch;
+
         ch = &CanNm_Channels[index];
         if (CanNm_InNetworkMode(ch) == FALSE) {
             retVal = E_NOT_OK;                                                    /* SWS_CanNm_00172 */
@@ -701,12 +707,13 @@ Std_ReturnType CanNm_EnableCommunication(NetworkHandleType nmChannelHandle)
 {
     Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_ENABLE_COMMUNICATION);
-    CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->ComControlEnabled == FALSE) ||
         (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
         retVal = E_NOT_OK;
     } else {
+        CanNm_ChannelRuntimeType* ch;
+
         ch = &CanNm_Channels[index];
         if ((CanNm_InNetworkMode(ch) == FALSE) || (ch->TxEnabled == TRUE)) {
             retVal = E_NOT_OK;                                                    /* SWS_CanNm_00295, 00177 */
@@ -827,11 +834,12 @@ Std_ReturnType CanNm_RepeatMessageRequest(NetworkHandleType nmChannelHandle)
 {
     Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_REPEAT_MESSAGE_REQUEST);
-    const CanNm_ChannelRuntimeType* ch;
 
     if (index == CANNM_INVALID_CHANNEL) {
         retVal = E_NOT_OK;
     } else {
+        const CanNm_ChannelRuntimeType* ch;
+
         ch = &CanNm_Channels[index];
         if ((CanNm_ConfigPtr->Channels[index].NodeDetectionEnabled == FALSE) ||
             ((ch->State != NM_STATE_NORMAL_OPERATION) && (ch->State != NM_STATE_READY_SLEEP))) {
@@ -897,12 +905,13 @@ Std_ReturnType CanNm_RequestBusSynchronization(NetworkHandleType nmChannelHandle
 {
     Std_ReturnType retVal;
     uint8 index = CanNm_CheckChannel(nmChannelHandle, CANNM_SID_REQUEST_BUS_SYNCHRONIZATION);
-    CanNm_ChannelRuntimeType* ch;
 
     if ((index == CANNM_INVALID_CHANNEL) || (CanNm_ConfigPtr->BusSynchronizationEnabled == FALSE) ||
         (CanNm_ConfigPtr->PassiveModeEnabled == TRUE)) {
         retVal = E_NOT_OK;
     } else {
+        CanNm_ChannelRuntimeType* ch;
+
         ch = &CanNm_Channels[index];
         if ((CanNm_InNetworkMode(ch) == FALSE) || (ch->TxEnabled == FALSE)) {
             retVal = E_NOT_OK;                                                    /* SWS_CanNm_00187, 00181 */
@@ -1012,11 +1021,12 @@ void CanNm_RxIndication(PduIdType RxPduId, const PduInfoType* PduInfoPtr)
 void CanNm_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)
 {
     boolean retDone = FALSE;
-    uint8 i;
 
     if (CanNm_Initialized == FALSE) {
         CANNM_DET_REPORT(CANNM_SID_TX_CONFIRMATION, CANNM_E_UNINIT);
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < CanNm_ConfigPtr->NumChannels); i++) {
             if (CanNm_ConfigPtr->Channels[i].TxConfirmationPduId == TxPduId) {
                 /* With immediate Tx confirmation the request already counted (SWS_CanNm_00073). */
@@ -1044,11 +1054,11 @@ void CanNm_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)
 /* ------------------------------------------------------------------------- */
 void CanNm_MainFunction(void)
 {
-    uint8 i;
-
     if (CanNm_Initialized == FALSE) {
         /* nothing to do */
     } else {
+        uint8 i;
+
         for (i = 0u; i < CanNm_ConfigPtr->NumChannels; i++) {
             CanNm_MainFunctionChannel(i);
         }

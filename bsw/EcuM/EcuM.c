@@ -156,8 +156,6 @@ EcuM_StateType EcuM_GetState(void)
 
 void EcuM_MainFunction(void)
 {
-    EcuM_WakeupSourceType expired;
-
     if ((EcuM_Initialized == FALSE) || (EcuM_Pending == 0u)) {
         /* nothing to do */
     } else {
@@ -167,6 +165,8 @@ void EcuM_MainFunction(void)
         if (EcuM_Pending == 0u) {
             /* validated by the callout */
         } else {
+            EcuM_WakeupSourceType expired;
+
             /* EcuM_SetWakeupEvent() may be called from an interrupt: the timer and the
              * pending set are evaluated in one piece, so that a source which becomes
              * pending now is neither expired with the old timer nor dropped.         */
@@ -322,13 +322,13 @@ Std_ReturnType EcuM_GetBootTarget(EcuM_BootTargetType* target)
 
 void EcuM_SetWakeupEvent(EcuM_WakeupSourceType sources)
 {
-    EcuM_WakeupSourceType fresh;
-    EcuM_WakeupSourceType direct;
-    EcuM_WakeupSourceType toValidate;
-
     if (EcuM_CheckInit(ECUM_SID_SET_WAKEUP_EVENT) == FALSE) {
         /* nothing to do */
     } else {
+        EcuM_WakeupSourceType fresh;
+        EcuM_WakeupSourceType direct;
+        EcuM_WakeupSourceType toValidate;
+
         SchM_EnterCritical();
         fresh           = sources & ~(EcuM_Pending | EcuM_Validated);
         toValidate      = fresh & EcuM_Config.validationRequired;
@@ -355,11 +355,11 @@ void EcuM_SetWakeupEvent(EcuM_WakeupSourceType sources)
 
 void EcuM_ValidateWakeupEvent(EcuM_WakeupSourceType sources)
 {
-    EcuM_WakeupSourceType validated;
-
     if (EcuM_CheckInit(ECUM_SID_VALIDATE_WAKEUP_EVENT) == FALSE) {
         /* nothing to do */
     } else {
+        EcuM_WakeupSourceType validated;
+
         SchM_EnterCritical();
         validated       = sources & EcuM_Pending;
         EcuM_Pending   &= ~validated;

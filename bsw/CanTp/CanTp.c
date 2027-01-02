@@ -116,11 +116,12 @@ static uint8 CanTp_FdRoundUp(uint8 length)
     uint8 retVal;
     boolean retDone = FALSE;
     static const uint8 steps[] = { 12u, 16u, 20u, 24u, 32u, 48u, 64u };
-    uint8 i;
 
     if (length <= CANTP_CLASSIC_DL) {
         retVal = length;
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < (uint8)sizeof(steps)); i++) {
             if (length <= steps[i]) {
                 retVal = steps[i];
@@ -166,7 +167,6 @@ static uint16 CanTp_StminToTicks(uint8 stmin)
     uint16 retVal;
     uint32 micros;
     uint32 period = CanTp_ConfigPtr->MainFunctionPeriodUs;
-    uint32 ticks;
 
     if (stmin <= 0x7Fu) {
         micros = (uint32)stmin * 1000u;
@@ -178,6 +178,8 @@ static uint16 CanTp_StminToTicks(uint8 stmin)
     if (micros == 0u) {
         retVal = 0u;
     } else {
+        uint32 ticks;
+
         if (period == 0u) {
             period = 1000u;
         }
@@ -245,11 +247,12 @@ static PduLengthType CanTp_RxNextBlockSize(const CanTp_RxNSduConfigType* cfg, co
     PduLengthType retVal;
     const uint8 ae      = CanTp_AddressLength(cfg->AddressingFormat);
     const uint8 payload = (uint8)(conn->RxDl - 1u - ae);
-    uint32      block;
 
     if (conn->BlockSize == 0u) {
         retVal = conn->Remaining;
     } else {
+        uint32 block;
+
         block = (uint32)conn->BlockSize * payload;
         retVal = (block < conn->Remaining) ? (PduLengthType)block : conn->Remaining;
     }
@@ -352,7 +355,6 @@ static void CanTp_RxSingleFrame(PduIdType rxId, uint8* data, PduLengthType canDl
     PduLengthType     offset;
     PduLengthType     bufferSize = 0u;
     PduInfoType       info;
-    BufReq_ReturnType result;
 
     if (canDl <= CANTP_CLASSIC_DL) {
         sfDl   = (PduLengthType)(data[ae] & 0x0Fu);
@@ -377,6 +379,8 @@ static void CanTp_RxSingleFrame(PduIdType rxId, uint8* data, PduLengthType canDl
         }
     }
     if (retDone == FALSE) {
+        BufReq_ReturnType result;
+
         if ((offset + sfDl) > canDl) {
             /* nothing to do */
         } else if ((cfg->PaddingActivation != FALSE) && (canDl < CANTP_CLASSIC_DL)) {
@@ -773,11 +777,12 @@ static void CanTp_TxFlowControl(PduIdType txId, const uint8* data, PduLengthType
     const uint8 ae = CanTp_AddressLength(cfg->AddressingFormat);
     boolean aborted  = FALSE;
     boolean padError = FALSE;
-    uint8   fs;
 
     if (canDl < ((PduLengthType)ae + CANTP_FC_LENGTH)) {
         /* nothing to do */
     } else {
+        uint8 fs;
+
         fs = (uint8)(data[ae] & 0x0Fu);
 
         CANTP_ENTER();
@@ -877,12 +882,9 @@ static void CanTp_TxSendFrame(PduIdType txId)
     PduLengthType     available = 0u;
     PduLengthType     total     = 0u;
     PduLengthType     remaining = 0u;
-    PduLengthType     count;
-    BufReq_ReturnType result;
     uint8             kind    = CANTP_PCI_SF;
     uint8             sn      = 0u;
     uint8             pos     = 0u;
-    uint8             length;
     boolean           claimed = FALSE;
     boolean           timeout = FALSE;
 
@@ -899,6 +901,10 @@ static void CanTp_TxSendFrame(PduIdType txId)
     if (claimed == FALSE) {
         /* nothing to do */
     } else {
+        PduLengthType count;
+        BufReq_ReturnType result;
+        uint8 length;
+
         if (cfg->AddressingFormat != CANTP_STANDARD) {
             frame[pos] = cfg->TxAddress;
             pos++;
@@ -1054,7 +1060,6 @@ static boolean CanTp_ConfigIsValid(const CanTp_ConfigType* CfgPtr)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    PduIdType i;
 
     if ((CfgPtr == NULL_PTR) || (CfgPtr->RxNSduCount > CANTP_MAX_RX_NSDUS) ||
         (CfgPtr->TxNSduCount > CANTP_MAX_TX_NSDUS) ||
@@ -1062,6 +1067,8 @@ static boolean CanTp_ConfigIsValid(const CanTp_ConfigType* CfgPtr)
         ((CfgPtr->TxNSduCount > 0u) && (CfgPtr->TxNSdus == NULL_PTR))) {
         retVal = FALSE;
     } else {
+        PduIdType i;
+
         for (i = 0u; (retDone == FALSE) && (i < CfgPtr->RxNSduCount); i++) {
             if (CanTp_IsValidStmin(CfgPtr->RxNSdus[i].STmin) == FALSE) {
                 retVal = FALSE;
@@ -1086,12 +1093,12 @@ static boolean CanTp_ConfigIsValid(const CanTp_ConfigType* CfgPtr)
 
 void CanTp_Init(const CanTp_ConfigType* CfgPtr)
 {
-    PduIdType i;
-
     if (CanTp_ConfigIsValid(CfgPtr) == FALSE) {
         CanTp_ConfigPtr = NULL_PTR;
         CANTP_DET_REPORT(CANTP_SID_INIT, (CfgPtr == NULL_PTR) ? CANTP_E_PARAM_POINTER : CANTP_E_INIT_FAILED);
     } else {
+        PduIdType i;
+
         (void)memset(CanTp_Rx, 0, sizeof(CanTp_Rx));
         (void)memset(CanTp_Tx, 0, sizeof(CanTp_Tx));
         for (i = 0u; i < CfgPtr->RxNSduCount; i++) {
@@ -1335,11 +1342,11 @@ Std_ReturnType CanTp_ReadParameter(PduIdType id, TPParameterType parameter, uint
 
 void CanTp_MainFunction(void)
 {
-    PduIdType i;
-
     if (CanTp_ConfigPtr == NULL_PTR) {
         /* nothing to do */
     } else {
+        PduIdType i;
+
         for (i = 0u; i < CanTp_ConfigPtr->RxNSduCount; i++) {
             if (CanTp_Rx[i].State != CANTP_RX_IDLE) {
                 CanTp_RxMainFunction(i);
@@ -1431,11 +1438,12 @@ void CanTp_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)
 {
     boolean retDone = FALSE;
     boolean   known = FALSE;
-    PduIdType i;
 
     if (CanTp_ConfigPtr == NULL_PTR) {
         CANTP_DET_REPORT(CANTP_SID_TX_CONFIRMATION, CANTP_E_UNINIT);
     } else {
+        PduIdType i;
+
         for (i = 0u; (retDone == FALSE) && (i < CanTp_ConfigPtr->TxNSduCount); i++) {
             if (CanTp_ConfigPtr->TxNSdus[i].TxConfirmationId == TxPduId) {
                 known = TRUE;

@@ -340,15 +340,6 @@ static boolean Fee_IsConfigValid(const Fee_ConfigType* ConfigPtr)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    uint32 page;
-    uint32 used;
-    uint32 largest = 0u;
-    uint32 reserve = 0u;
-    uint32 hdrSpan;
-    uint32 commitSpan;
-    uint32 sectorHdrSpan;
-    uint16 i;
-    uint16 k;
 
     if ((ConfigPtr == NULL_PTR) || (ConfigPtr->Blocks == NULL_PTR) || (ConfigPtr->Sectors == NULL_PTR) ||
         (ConfigPtr->NumBlocks == 0u) || (ConfigPtr->NumBlocks > FEE_MAX_BLOCKS) ||
@@ -356,6 +347,11 @@ static boolean Fee_IsConfigValid(const Fee_ConfigType* ConfigPtr)
         (ConfigPtr->VirtualPageSize == 0u)) {
         retVal = FALSE;
     } else {
+        uint32 page;
+        uint32 hdrSpan;
+        uint32 commitSpan;
+        uint32 sectorHdrSpan;
+
         page          = ConfigPtr->VirtualPageSize;
         hdrSpan       = ((FEE_REC_HDR_BYTES + page - 1u) / page) * page;
         commitSpan    = ((FEE_COMMIT_BYTES + page - 1u) / page) * page;
@@ -366,6 +362,8 @@ static boolean Fee_IsConfigValid(const Fee_ConfigType* ConfigPtr)
             (FEE_WORK_BUFFER_SIZE < page)) {
             retVal = FALSE;
         } else {
+            uint16 i;
+
             for (i = 1u; (retDone == FALSE) && (i < ConfigPtr->NumSectors); i++) {
                 if (ConfigPtr->Sectors[i].Size != ConfigPtr->Sectors[0].Size) {
                     retVal = FALSE;
@@ -376,6 +374,11 @@ static boolean Fee_IsConfigValid(const Fee_ConfigType* ConfigPtr)
                 if ((ConfigPtr->Sectors[0].Size % page) != 0u) {
                     retVal = FALSE;
                 } else {
+                    uint32 used;
+                    uint32 largest = 0u;
+                    uint32 reserve = 0u;
+                    uint16 k;
+
                     used = sectorHdrSpan;
                     for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumBlocks); i++) {
                         const Fee_BlockConfigType* block = &ConfigPtr->Blocks[i];
@@ -1019,12 +1022,12 @@ static void Fee_OnFlsNotification(void)
 
 void Fee_Init(const Fee_ConfigType* ConfigPtr)
 {
-    uint16 i;
-
     Fee_Initialized = FALSE;
     if (Fee_IsConfigValid(ConfigPtr) == FALSE) {
         FEE_DET_REPORT(FEE_SID_INIT, FEE_E_INIT_FAILED);
     } else {
+        uint16 i;
+
         Fee_ConfigPtr        = ConfigPtr;
         Fee_PageSize         = ConfigPtr->VirtualPageSize;
         Fee_SectorSize       = ConfigPtr->Sectors[0].Size;
@@ -1106,12 +1109,13 @@ static Std_ReturnType Fee_AcceptJob(uint8 ServiceId, Fee_JobKindType Kind, uint1
 Std_ReturnType Fee_Read(uint16 BlockNumber, uint16 BlockOffset, uint8* DataBufferPtr, uint16 Length)
 {
     Std_ReturnType retVal;
-    uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_READ, FEE_E_UNINIT);
         retVal = E_NOT_OK;
     } else {
+        uint16 index;
+
         index = Fee_FindBlock(BlockNumber);
         if (index == FEE_NO_BLOCK) {
             FEE_DET_REPORT(FEE_SID_READ, FEE_E_INVALID_BLOCK_NO);
@@ -1136,12 +1140,13 @@ Std_ReturnType Fee_Read(uint16 BlockNumber, uint16 BlockOffset, uint8* DataBuffe
 Std_ReturnType Fee_Write(uint16 BlockNumber, const uint8* DataBufferPtr)
 {
     Std_ReturnType retVal;
-    uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_WRITE, FEE_E_UNINIT);
         retVal = E_NOT_OK;
     } else {
+        uint16 index;
+
         index = Fee_FindBlock(BlockNumber);
         if (index == FEE_NO_BLOCK) {
             FEE_DET_REPORT(FEE_SID_WRITE, FEE_E_INVALID_BLOCK_NO);
@@ -1161,12 +1166,13 @@ Std_ReturnType Fee_Write(uint16 BlockNumber, const uint8* DataBufferPtr)
 Std_ReturnType Fee_InvalidateBlock(uint16 BlockNumber)
 {
     Std_ReturnType retVal;
-    uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_INVALIDATE_BLOCK, FEE_E_UNINIT);
         retVal = E_NOT_OK;
     } else {
+        uint16 index;
+
         index = Fee_FindBlock(BlockNumber);
         if (index == FEE_NO_BLOCK) {
             FEE_DET_REPORT(FEE_SID_INVALIDATE_BLOCK, FEE_E_INVALID_BLOCK_NO);
@@ -1182,12 +1188,13 @@ Std_ReturnType Fee_InvalidateBlock(uint16 BlockNumber)
 Std_ReturnType Fee_EraseImmediateBlock(uint16 BlockNumber)
 {
     Std_ReturnType retVal;
-    uint16 index;
 
     if (Fee_Initialized == FALSE) {
         FEE_DET_REPORT(FEE_SID_ERASE_IMMEDIATE_BLOCK, FEE_E_UNINIT);
         retVal = E_NOT_OK;
     } else {
+        uint16 index;
+
         index = Fee_FindBlock(BlockNumber);
         if ((index == FEE_NO_BLOCK) || (Fee_ConfigPtr->Blocks[index].ImmediateData == FALSE)) {
             FEE_DET_REPORT(FEE_SID_ERASE_IMMEDIATE_BLOCK, FEE_E_INVALID_BLOCK_NO);

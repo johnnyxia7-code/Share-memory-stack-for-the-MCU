@@ -151,13 +151,14 @@ static boolean CanSM_FindController(uint8 ControllerId, uint8* NetworkIndex, uin
 static uint8 CanSM_CheckNetwork(NetworkHandleType network, uint8 ApiId)
 {
     uint8 retVal;
-    uint8 index;
 
     (void)ApiId;
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(ApiId, CANSM_E_UNINIT);
         retVal = CANSM_INVALID_INDEX;
     } else {
+        uint8 index;
+
         index = CanSM_FindNetwork(network);
         if (index == CANSM_INVALID_INDEX) {
             CANSM_DET_REPORT(ApiId, CANSM_E_INVALID_NETWORK_HANDLE);
@@ -273,7 +274,6 @@ static boolean CanSM_DriveControllers(uint8 Index, Can_ControllerStateType Targe
     const CanSM_NetworkConfigType* cfg = &CanSM_ConfigPtr->Networks[Index];
     CanSM_NetworkRuntimeType*      rt  = &CanSM_Networks[Index];
     boolean accepted = TRUE;
-    uint8 c;
 
     if (rt->ModeRequestWaiting == TRUE) {
         /* S_..._WAIT: T_..._INDICATED or T_..._TIMEOUT */
@@ -298,6 +298,8 @@ static boolean CanSM_DriveControllers(uint8 Index, Can_ControllerStateType Targe
         /* nothing to do */
     }
     if (retDone == FALSE) {
+        uint8 c;
+
         for (c = 0u; c < cfg->NumControllers; c++) {
             if (rt->ControllerModes[c] != Target) {
                 if (CanIf_SetControllerMode(cfg->ControllerIds[c], Target) != E_OK) {
@@ -448,9 +450,10 @@ static boolean CanSM_BusOffPassive(uint8 Index)
 {
     const CanSM_NetworkConfigType* cfg = &CanSM_ConfigPtr->Networks[Index];
     boolean passive = TRUE;
-    uint8 c;
 
     if (cfg->BorTxConfirmationPolling == TRUE) {
+        uint8 c;
+
         for (c = 0u; c < cfg->NumControllers; c++) {
             if (CanIf_GetTxConfirmationState(cfg->ControllerIds[c]) != CANIF_TX_RX_NOTIFICATION) {
                 passive = FALSE;                                                         /* SWS_CanSM_00497 */
@@ -676,12 +679,13 @@ static boolean CanSM_ConfigIsValid(const CanSM_ConfigType* ConfigPtr)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    uint8 i;
 
     if ((ConfigPtr->Networks == NULL_PTR) || (ConfigPtr->NumNetworks == 0u) ||
         (ConfigPtr->NumNetworks > CANSM_MAX_NETWORKS)) {
         retVal = FALSE;
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumNetworks); i++) {
             const CanSM_NetworkConfigType* cfg = &ConfigPtr->Networks[i];
 
@@ -742,11 +746,12 @@ void CanSM_Init(const CanSM_ConfigType* ConfigPtr)
 void CanSM_DeInit(void)
 {
     boolean retDone = FALSE;
-    uint8 i;
 
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_DEINIT, CANSM_E_UNINIT);
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < CanSM_ConfigPtr->NumNetworks); i++) {
             if (CanSM_Networks[i].State != CANSM_BSM_S_NOCOM) {
                 CANSM_DET_REPORT(CANSM_SID_DEINIT, CANSM_E_NOT_IN_NO_COM);
@@ -864,12 +869,13 @@ Std_ReturnType CanSM_StopWakeupSource(NetworkHandleType network)
 Std_ReturnType CanSM_SetEcuPassive(boolean CanSM_Passive)
 {
     Std_ReturnType retVal;
-    uint8 i;
 
     if (CanSM_Initialized == FALSE) {
         CANSM_DET_REPORT(CANSM_SID_SET_ECU_PASSIVE, CANSM_E_UNINIT);
         retVal = E_NOT_OK;
     } else {
+        uint8 i;
+
         CanSM_EcuPassive = (boolean)(CanSM_Passive != FALSE);                    /* SWS_CanSM_00646 */
 
         /* Networks whose Tx path currently is switched on follow at once (SWS_CanSM_00649, 00650). */
@@ -939,11 +945,11 @@ void CanSM_ControllerModeIndication(uint8 ControllerId, Can_ControllerStateType 
 /* ------------------------------------------------------------------------- */
 void CanSM_MainFunction(void)
 {
-    uint8 i;
-
     if (CanSM_Initialized == FALSE) {
         /* nothing to do */
     } else {
+        uint8 i;
+
         for (i = 0u; i < CanSM_ConfigPtr->NumNetworks; i++) {
             CanSM_MainFunctionNetwork(i);
         }

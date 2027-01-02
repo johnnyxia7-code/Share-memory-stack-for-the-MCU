@@ -27,12 +27,12 @@ static SpeedSamples_T SwcController_Samples;
 
 static void SwcController_AddSample(uint16 speed)
 {
-    uint8 i;
-
     if (SwcController_Samples.Size < 4u) {
         SwcController_Samples.Values[SwcController_Samples.Size] = speed;
         SwcController_Samples.Size++;
     } else {
+        uint8 i;
+
         for (i = 0u; i < 3u; i++) {
             SwcController_Samples.Values[i] = SwcController_Samples.Values[i + 1u];
         }

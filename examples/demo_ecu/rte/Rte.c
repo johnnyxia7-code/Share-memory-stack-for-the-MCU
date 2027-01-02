@@ -162,18 +162,17 @@ static void Rte_Server_SetTorqueLimit(void)
     Rte_Cs_TransactionHandleType handle = { 0u, 0u };
     uint8          request[RTE_RAW_SIZE_SetLimit];
     uint8          response[SOMEIPXF_BUFFER_SIZE_SetLimit];
-    uint32         requestLength;
     uint32         responseLength = 0u;
     uint16         limit   = 0u;
     uint16         applied = 0u;
-    uint8          xf;
-    Std_ReturnType returnValue;
     PduInfoType    info;
 
     SuspendOSInterrupts();
     if (Rte_Flag_SetLimit_Pending == FALSE) {
         ResumeOSInterrupts();
     } else {
+        uint32 requestLength;
+
         Rte_Flag_SetLimit_Pending = FALSE;
         requestLength = Rte_RawLength_SetLimit;
         (void)memcpy(request, Rte_Raw_SetLimit, (size_t)requestLength);
@@ -182,6 +181,9 @@ static void Rte_Server_SetTorqueLimit(void)
         if (requestLength < SOMEIPXF_HEADER_LENGTH) {
             /* no request ID: nothing to answer */
         } else {
+            uint8 xf;
+            Std_ReturnType returnValue;
+
             xf = SomeIpXf_Inv_LdCom_SetLimitRequest(&handle, request, requestLength, &limit);
             if (xf == E_OK) {
                 returnValue = SwcController_SetTorqueLimit(limit, &applied);

@@ -437,8 +437,6 @@ static void test_second_user_keeps_the_network_up(void)
 
 static void test_remote_node_keeps_the_bus_awake(void)
 {
-    unsigned i;
-
     setup();
     network_up();
     UT_CHECK_EQ(ComM_RequestComMode(NMSTACK_USER_APPLICATION, COMM_NO_COMMUNICATION), E_OK);
@@ -447,6 +445,7 @@ static void test_remote_node_keeps_the_bus_awake(void)
 
     /* another node still needs the bus: this node stays in Ready Sleep without sending */
     {
+        unsigned i;
         int frames = nm_frames;
 
         for (i = 0u; i < 20u; i++) {

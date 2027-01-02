@@ -216,11 +216,12 @@ boolean Dcm_Int_SecurityAllowed(uint32 SecurityMask)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    uint8 i;
 
     if (Dcm_SecurityLevel == DCM_SEC_LEV_LOCKED) {
         retVal = (boolean)((SecurityMask & DCM_SECURITY_BIT_LOCKED) != 0u);
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < Dcm_Int_Config->NumSecurityLevels); i++) {
             if (Dcm_Int_Config->SecurityLevels[i].Level == Dcm_SecurityLevel) {
                 retVal = (boolean)((SecurityMask & DCM_SECURITY_BIT(i)) != 0u);
@@ -531,12 +532,12 @@ static void Dcm_Dispatch(void)
                 Dcm_SetNegativeResponse(DCM_E_SECURITYACCESSDENIED);
             } else {
                 if (service->SubfuncAvail) {
-                    uint8 subFunction;
-
                     if (context->reqDataLen < 1u) {
                         Dcm_SetNegativeResponse(DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
                         retDone = TRUE;
                     } else {
+                        uint8 subFunction;
+
                         subFunction = (uint8)(context->reqData[0] & (uint8)~DCM_SUPPRESS_POS_RSP_BIT);
                         context->msgAddInfo.suppressPosResponse =
                             ((context->reqData[0] & DCM_SUPPRESS_POS_RSP_BIT) != 0u) ? 1u : 0u;
@@ -1061,11 +1062,11 @@ void Dcm_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)
 /* ------------------------------------------------------------------------- */
 static void Dcm_SetComMode(uint8 NetworkId, Dcm_ComModeType mode, uint8 sid)
 {
-    uint8 i;
-
     if (!Dcm_Initialized) {
         DCM_DET(sid, DCM_E_UNINIT);
     } else {
+        uint8 i;
+
         (void)sid;
         for (i = 0u; i < Dcm_Int_Config->NumConnections; i++) {
             if (Dcm_Int_Config->Connections[i].ComMChannel == NetworkId) {

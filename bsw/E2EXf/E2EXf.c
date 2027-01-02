@@ -298,12 +298,13 @@ static E2E_PCheckStatusType E2EXf_ProfileCheck(const E2EXf_TransformerConfigType
  * unused high nibble of the byte following the CRC is filled with 0xF.       */
 static void E2EXf_FillUnusedNibble(const E2EXf_TransformerConfigType* config, uint8* data, uint32 length)
 {
-    uint32  byte  = 0u;
     boolean apply = FALSE;
 
     if (config->headerLength != 16u) {
         /* nothing to do */
     } else {
+        uint32 byte = 0u;
+
         switch (config->profile) {
             case E2EXF_PROFILE_01: {
                 const E2E_P01ConfigType* cfg = config->p01->config;
@@ -341,12 +342,13 @@ static void E2EXf_FillUnusedNibble(const E2EXf_TransformerConfigType* config, ui
 void E2EXf_Init(const E2EXf_ConfigType* config)
 {
     boolean retDone = FALSE;
-    uint16 i;
 
     E2EXf_Initialized = FALSE;
     if ((config == NULL_PTR) || ((config->numTransformers > 0u) && (config->transformers == NULL_PTR))) {
         E2EXF_DET_REPORT(E2EXF_SID_INIT, E2EXF_E_INIT_FAILED);
     } else {
+        uint16 i;
+
         for (i = 0u; (retDone == FALSE) && (i < config->numTransformers); i++) {
             const E2EXf_TransformerConfigType* xf = config->transformers[i];
 
@@ -385,13 +387,14 @@ uint8 E2EXf_Protect(const E2EXf_TransformerConfigType* config, uint8* buffer, ui
                     const uint8* inputBuffer, uint32 inputBufferLength)
 {
     uint8 retVal;
-    uint32 headerBytes;
-    uint32 upperBytes;
 
     if ((E2EXf_Initialized == FALSE) || (config == NULL_PTR)) {
         E2EXF_DET_REPORT(E2EXF_SID_TRANSFORMER, E2EXF_E_UNINIT);
         retVal = E_SAFETY_HARD_RUNTIMEERROR;              /* SWS_E2EXf_00133 */
     } else {
+        uint32 headerBytes;
+        uint32 upperBytes;
+
         headerBytes = (uint32)config->headerLength / 8u;
         upperBytes  = (uint32)config->upperHeaderBitsToShift / 8u;
 
@@ -439,16 +442,15 @@ uint8 E2EXf_Check(const E2EXf_TransformerConfigType* config, uint8* buffer, uint
 {
     uint8 retVal;
     boolean retDone = FALSE;
-    const uint8*         data;
-    uint32               headerBytes;
-    uint32               upperBytes;
-    E2E_PCheckStatusType status;
-    uint8                result;
 
     if ((E2EXf_Initialized == FALSE) || (config == NULL_PTR)) {
         E2EXF_DET_REPORT(E2EXF_SID_INV_TRANSFORMER, E2EXF_E_UNINIT);
         retVal = E_SAFETY_HARD_RUNTIMEERROR;
     } else {
+        const uint8* data;
+        uint32 headerBytes;
+        uint32 upperBytes;
+
         headerBytes = (uint32)config->headerLength / 8u;
         upperBytes  = (uint32)config->upperHeaderBitsToShift / 8u;
         data        = (config->inPlace == TRUE) ? buffer : inputBuffer;
@@ -461,6 +463,9 @@ uint8 E2EXf_Check(const E2EXf_TransformerConfigType* config, uint8* buffer, uint
             E2EXF_DET_REPORT(E2EXF_SID_INV_TRANSFORMER, E2EXF_E_PARAM_POINTER);
             retVal = E_SAFETY_HARD_RUNTIMEERROR;
         } else {
+            E2E_PCheckStatusType status;
+            uint8 result;
+
             if ((data != NULL_PTR) && (inputBufferLength == 0u)) {
                 data = NULL_PTR;                                /* an empty buffer is "no new data" as well */
             }

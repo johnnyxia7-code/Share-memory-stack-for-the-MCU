@@ -70,9 +70,10 @@ uint8 Crc_CalculateCRC8(const uint8* Crc_DataPtr, uint32 Crc_Length, uint8 Crc_S
     };
     uint8  crc = (Crc_IsFirstCall != FALSE) ? CRC8_INITIAL_VALUE
                                             : (uint8)(Crc_StartValue8 ^ CRC8_XOR_VALUE);
-    uint32 i;
 
     if (Crc_DataPtr != NULL_PTR) {
+        uint32 i;
+
         for (i = 0u; i < Crc_Length; i++) {
             crc = Crc_Table8[crc ^ Crc_DataPtr[i]];
         }
@@ -109,9 +110,10 @@ uint8 Crc_CalculateCRC8H2F(const uint8* Crc_DataPtr, uint32 Crc_Length, uint8 Cr
     };
     uint8  crc = (Crc_IsFirstCall != FALSE) ? CRC8H2F_INITIAL_VALUE
                                             : (uint8)(Crc_StartValue8H2F ^ CRC8H2F_XOR_VALUE);
-    uint32 i;
 
     if (Crc_DataPtr != NULL_PTR) {
+        uint32 i;
+
         for (i = 0u; i < Crc_Length; i++) {
             crc = Crc_Table8H2F[crc ^ Crc_DataPtr[i]];
         }
@@ -158,9 +160,10 @@ uint16 Crc_CalculateCRC16(const uint8* Crc_DataPtr, uint32 Crc_Length, uint16 Cr
     };
     uint16 crc = (Crc_IsFirstCall != FALSE) ? CRC16_INITIAL_VALUE
                                             : (uint16)(Crc_StartValue16 ^ CRC16_XOR_VALUE);
-    uint32 i;
 
     if (Crc_DataPtr != NULL_PTR) {
+        uint32 i;
+
         for (i = 0u; i < Crc_Length; i++) {
             crc = (uint16)((uint16)(crc << 8) ^ Crc_Table16[(uint8)(crc >> 8) ^ Crc_DataPtr[i]]);
         }
@@ -207,9 +210,10 @@ uint16 Crc_CalculateCRC16ARC(const uint8* Crc_DataPtr, uint32 Crc_Length, uint16
     };
     uint16 crc = (Crc_IsFirstCall != FALSE) ? CRC16ARC_INITIAL_VALUE
                                             : (uint16)(Crc_StartValue16 ^ CRC16ARC_XOR_VALUE);
-    uint32 i;
 
     if (Crc_DataPtr != NULL_PTR) {
+        uint32 i;
+
         for (i = 0u; i < Crc_Length; i++) {
             crc = (uint16)((uint16)(crc >> 8) ^ Crc_Table16Arc[(uint8)crc ^ Crc_DataPtr[i]]);
         }
@@ -267,9 +271,10 @@ uint32 Crc_CalculateCRC32(const uint8* Crc_DataPtr, uint32 Crc_Length, uint32 Cr
     };
     uint32 crc = (Crc_IsFirstCall != FALSE) ? CRC32_INITIAL_VALUE
                                             : (Crc_StartValue32 ^ CRC32_XOR_VALUE);
-    uint32 i;
 
     if (Crc_DataPtr != NULL_PTR) {
+        uint32 i;
+
         for (i = 0u; i < Crc_Length; i++) {
             crc = (crc >> 8) ^ Crc_Table32[(uint8)crc ^ Crc_DataPtr[i]];
         }
@@ -327,9 +332,10 @@ uint32 Crc_CalculateCRC32P4(const uint8* Crc_DataPtr, uint32 Crc_Length, uint32 
     };
     uint32 crc = (Crc_IsFirstCall != FALSE) ? CRC32P4_INITIAL_VALUE
                                             : (Crc_StartValue32 ^ CRC32P4_XOR_VALUE);
-    uint32 i;
 
     if (Crc_DataPtr != NULL_PTR) {
+        uint32 i;
+
         for (i = 0u; i < Crc_Length; i++) {
             crc = (crc >> 8) ^ Crc_Table32P4[(uint8)crc ^ Crc_DataPtr[i]];
         }
@@ -430,9 +436,10 @@ uint64 Crc_CalculateCRC64(const uint8* Crc_DataPtr, uint32 Crc_Length, uint64 Cr
     };
     uint64 crc = (Crc_IsFirstCall != FALSE) ? CRC64_INITIAL_VALUE
                                             : (Crc_StartValue64 ^ CRC64_XOR_VALUE);
-    uint32 i;
 
     if (Crc_DataPtr != NULL_PTR) {
+        uint32 i;
+
         for (i = 0u; i < Crc_Length; i++) {
             crc = (crc >> 8) ^ Crc_Table64[(uint8)crc ^ Crc_DataPtr[i]];
         }

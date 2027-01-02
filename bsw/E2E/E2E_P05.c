@@ -109,14 +109,14 @@ Std_ReturnType E2E_P05Check(const E2E_P05ConfigType* ConfigPtr, E2E_P05CheckStat
         if (DataPtr == NULL_PTR) {
             StatePtr->Status = E2E_P05STATUS_NONEWDATA;
         } else {
-            uint16 offset;
-            uint16 receivedCrc;
-            uint8  receivedCounter;
-
             if (E2E_P05_LengthValid(ConfigPtr, Length) == FALSE) {
                 retVal = E2E_E_INPUTERR_WRONG;
                 retDone = TRUE;
             } else {
+                uint16 offset;
+                uint16 receivedCrc;
+                uint8 receivedCounter;
+
                 offset          = (uint16)(ConfigPtr->Offset / 8u);
                 receivedCounter = DataPtr[offset + E2E_P05_COUNTER_POS];
                 receivedCrc     = (uint16)((uint16)DataPtr[offset + E2E_P05_CRC_POS] |

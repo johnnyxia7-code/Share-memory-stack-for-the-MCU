@@ -75,12 +75,12 @@ static boolean CanSim_AnyTxDone(const CanSim_ChannelType* channel)
  * while a handler runs are served when it has returned.                      */
 static void CanSim_DispatchInterrupts(void)
 {
-    boolean fired;
-    uint8   id;
-
     if (CanSim_InIsr != FALSE) {
         /* nothing to do */
     } else {
+        boolean fired;
+        uint8 id;
+
         CanSim_InIsr = TRUE;
         do {
             fired = FALSE;
@@ -141,11 +141,12 @@ static void CanSim_AbortTransmissions(CanSim_ChannelType* channel)
 Std_ReturnType Can_Hw_Init(uint8 HwChannel, const Can_BaudrateConfigType* Baudrate)
 {
     Std_ReturnType retVal;
-    CanSim_ChannelType* channel;
 
     if ((HwChannel >= CAN_SIM_MAX_CHANNELS) || (Baudrate == NULL_PTR)) {
         retVal = E_NOT_OK;
     } else {
+        CanSim_ChannelType* channel;
+
         channel = &CanSim_Channels[HwChannel];
         channel->Initialised        = TRUE;
         channel->Mode               = CAN_CS_STOPPED;
@@ -269,12 +270,13 @@ Can_ErrorStateType Can_Hw_GetErrorState(uint8 HwChannel)
 Std_ReturnType Can_Hw_Transmit(uint8 HwChannel, uint8 HwMailbox, const Can_HwFrameType* Frame)
 {
     Std_ReturnType retVal;
-    CanSim_ChannelType*      channel;
-    CanSim_CaptureEntryType* entry;
 
     if ((HwChannel >= CAN_SIM_MAX_CHANNELS) || (HwMailbox >= CAN_SIM_MAX_MAILBOXES) || (Frame == NULL_PTR)) {
         retVal = E_NOT_OK;
     } else {
+        CanSim_ChannelType* channel;
+        CanSim_CaptureEntryType* entry;
+
         channel = &CanSim_Channels[HwChannel];
         if ((channel->Initialised == FALSE) || (channel->Mode != CAN_CS_STARTED)) {
             retVal = E_NOT_OK;
@@ -498,11 +500,11 @@ Std_ReturnType CanSim_InjectRx(uint8 HwChannel, Can_IdType Id, const uint8* Data
 
 void CanSim_TriggerBusOff(uint8 HwChannel)
 {
-    CanSim_ChannelType* channel;
-
     if ((HwChannel >= CAN_SIM_MAX_CHANNELS) || (CanSim_Channels[HwChannel].Initialised == FALSE)) {
         /* nothing to do */
     } else {
+        CanSim_ChannelType* channel;
+
         channel = &CanSim_Channels[HwChannel];
         channel->Mode               = CAN_CS_STOPPED;
         channel->RequestedMode      = CAN_CS_STOPPED;
@@ -532,12 +534,13 @@ void CanSim_SetTxConfirmationMode(uint8 HwChannel, CanSim_TxConfModeType Mode)
 uint8 CanSim_ReleaseTxConfirmations(uint8 HwChannel, uint8 MaxCount)
 {
     uint8 retVal;
-    CanSim_ChannelType* channel;
-    uint8 released = 0u;
 
     if (HwChannel >= CAN_SIM_MAX_CHANNELS) {
         retVal = 0u;
     } else {
+        CanSim_ChannelType* channel;
+        uint8 released = 0u;
+
         channel = &CanSim_Channels[HwChannel];
         while (released < MaxCount) {
             uint8   oldest = 0u;
@@ -568,11 +571,11 @@ uint8 CanSim_ReleaseTxConfirmations(uint8 HwChannel, uint8 MaxCount)
 
 void CanSim_SetMailboxBusy(uint8 HwChannel, uint8 HwMailbox, boolean Busy)
 {
-    uint8 mailbox;
-
     if (HwChannel >= CAN_SIM_MAX_CHANNELS) {
         /* nothing to do */
     } else {
+        uint8 mailbox;
+
         for (mailbox = 0u; mailbox < CAN_SIM_MAX_MAILBOXES; mailbox++) {
             if ((HwMailbox == CAN_SIM_ALL_MAILBOXES) || (HwMailbox == mailbox)) {
                 CanSim_Channels[HwChannel].MailboxForcedBusy[mailbox] = Busy;

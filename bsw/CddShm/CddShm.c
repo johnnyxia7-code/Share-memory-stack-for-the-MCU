@@ -50,7 +50,6 @@ static void CddShm_ProcessRx(uint8 budget)
     const CddShm_ConfigType* cfg = CddShm_ConfigPtr;
     boolean                  mayRun;
     boolean                  more    = TRUE;
-    uint8                    handled = 0u;
 
     /* The receive side of the ring has exactly one consumer: keep the interrupt
      * entry and the main function from running it concurrently.                */
@@ -62,6 +61,8 @@ static void CddShm_ProcessRx(uint8 budget)
     SchM_Exit_CddShm_CDDSHM_EXCLUSIVE_AREA_0();
 
     if (mayRun == TRUE) {
+        uint8 handled = 0u;
+
         while ((more == TRUE) && (handled < budget)) {
             uint16 wireId = 0u;
             uint16 length = 0u;
@@ -177,11 +178,12 @@ Std_ReturnType CddShm_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)
 void CddShm_MainFunction(void)
 {
     const CddShm_ConfigType* cfg = CddShm_ConfigPtr;
-    uint16                   i;
 
     if (cfg == NULL_PTR) {
         /* nothing to do */
     } else {
+        uint16 i;
+
         /* The frame is in the ring, i.e. handed over to the peer: confirm it. */
         for (i = 0u; i < cfg->numTxPdus; i++) {
             boolean pending;

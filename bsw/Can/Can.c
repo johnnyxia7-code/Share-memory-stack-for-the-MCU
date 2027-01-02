@@ -53,11 +53,12 @@ static uint8 Can_FdRoundUp(uint8 length)
     uint8 retVal;
     boolean retDone = FALSE;
     static const uint8 steps[] = { 12u, 16u, 20u, 24u, 32u, 48u, 64u };
-    uint8 i;
 
     if (length <= CAN_MAX_CLASSIC_DATA_LENGTH) {
         retVal = length;
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < (uint8)sizeof(steps)); i++) {
             if (length <= steps[i]) {
                 retVal = steps[i];
@@ -76,9 +77,10 @@ static uint8 Can_ControllerOfChannel(uint8 HwChannel)
 {
     uint8 retVal;
     boolean retDone = FALSE;
-    uint8 i;
 
     if (Can_ConfigPtr != NULL_PTR) {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < Can_ConfigPtr->ControllerCount); i++) {
             if (Can_ConfigPtr->Controllers[i].HwChannel == HwChannel) {
                 retVal = i;
@@ -207,8 +209,6 @@ static boolean Can_ConfigIsValid(const Can_ConfigType* Config)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    Can_HwHandleType hoh;
-    uint8 i;
 
     if ((Config == NULL_PTR) || (Config->Controllers == NULL_PTR) || (Config->ControllerCount == 0u) ||
         (Config->ControllerCount > CAN_MAX_CONTROLLERS) ||
@@ -216,6 +216,8 @@ static boolean Can_ConfigIsValid(const Can_ConfigType* Config)
         ((Config->HardwareObjectCount > 0u) && (Config->HardwareObjects == NULL_PTR))) {
         retVal = FALSE;
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < Config->ControllerCount); i++) {
             const Can_ControllerConfigType* controller = &Config->Controllers[i];
 
@@ -226,6 +228,8 @@ static boolean Can_ConfigIsValid(const Can_ConfigType* Config)
             }
         }
         if (retDone == FALSE) {
+            Can_HwHandleType hoh;
+
             for (hoh = 0u; (retDone == FALSE) && (hoh < Config->HardwareObjectCount); hoh++) {
                 if (Config->HardwareObjects[hoh].ControllerId >= Config->ControllerCount) {
                     retVal = FALSE;
@@ -306,11 +310,12 @@ void Can_Init(const Can_ConfigType* Config)
 void Can_DeInit(void)
 {
     boolean retDone = FALSE;
-    uint8 i;
 
     if (Can_ConfigPtr == NULL_PTR) {
         CAN_DET_REPORT(CAN_SID_DEINIT, CAN_E_UNINIT);
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < Can_ConfigPtr->ControllerCount); i++) {
             if (Can_Controllers[i].State == CAN_CS_STARTED) {
                 CAN_DET_REPORT(CAN_SID_DEINIT, CAN_E_TRANSITION);
@@ -632,11 +637,11 @@ Std_ReturnType Can_Write(Can_HwHandleType Hth, const Can_PduType* PduInfo)
 
 void Can_MainFunction_Write(void)
 {
-    uint8 i;
-
     if (Can_ConfigPtr == NULL_PTR) {
         /* nothing to do */
     } else {
+        uint8 i;
+
         for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
             if (Can_ConfigPtr->Controllers[i].TxProcessing == CAN_PROCESSING_POLLING) {
                 Can_ProcessTx(i);
@@ -647,11 +652,11 @@ void Can_MainFunction_Write(void)
 
 void Can_MainFunction_Read(void)
 {
-    uint8 i;
-
     if (Can_ConfigPtr == NULL_PTR) {
         /* nothing to do */
     } else {
+        uint8 i;
+
         for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
             if (Can_ConfigPtr->Controllers[i].RxProcessing == CAN_PROCESSING_POLLING) {
                 Can_ProcessRx(i);
@@ -662,11 +667,11 @@ void Can_MainFunction_Read(void)
 
 void Can_MainFunction_BusOff(void)
 {
-    uint8 i;
-
     if (Can_ConfigPtr == NULL_PTR) {
         /* nothing to do */
     } else {
+        uint8 i;
+
         for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
             if (Can_ConfigPtr->Controllers[i].BusOffProcessing == CAN_PROCESSING_POLLING) {
                 Can_ProcessBusOff(i);
@@ -683,11 +688,11 @@ void Can_MainFunction_Wakeup(void)
 
 void Can_MainFunction_Mode(void)
 {
-    uint8 i;
-
     if (Can_ConfigPtr == NULL_PTR) {
         /* nothing to do */
     } else {
+        uint8 i;
+
         for (i = 0u; i < Can_ConfigPtr->ControllerCount; i++) {
             Can_ControllerRuntimeType* runtime = &Can_Controllers[i];
             Can_ControllerStateType    reached = CAN_CS_UNINIT;

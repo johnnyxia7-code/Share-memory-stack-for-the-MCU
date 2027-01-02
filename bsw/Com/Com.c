@@ -352,7 +352,6 @@ static boolean Com_EvalTms(const Com_IpduType* ipdu)
     boolean retDone = FALSE;
     boolean anyFilter = FALSE;
     uint16  i;
-    uint16  k;
 
     for (i = 0u; (retDone == FALSE) && (i < ipdu->numSignals); i++) {
         Com_SignalIdType id = ipdu->signals[i];
@@ -366,6 +365,8 @@ static boolean Com_EvalTms(const Com_IpduType* ipdu)
         }
     }
     if (retDone == FALSE) {
+        uint16 k;
+
         for (i = 0u; (retDone == FALSE) && (i < ipdu->numSignalGroups); i++) {
             const Com_SignalGroupType* grp = &Com_ConfigPtr->signalGroups[ipdu->signalGroups[i]];
 
@@ -392,11 +393,11 @@ static boolean Com_EvalTms(const Com_IpduType* ipdu)
 /* Applies a new transmission mode selector; the caller holds the exclusive area. */
 static void Com_ApplyTms(const Com_IpduType* ipdu, Com_IpduRamType* ram, boolean tms, boolean useOffset)
 {
-    const Com_TxModeType* mode;
-
     if (ram->tms == tms) {
         /* nothing to do */
     } else {
+        const Com_TxModeType* mode;
+
         ram->tms = tms;
         mode     = Com_CurrentTxMode(ipdu, ram);
         ram->repetitionsLeft = 0u;
@@ -639,7 +640,6 @@ static void Com_TriggerByProperty(uint16 ipduIdx, Com_TransferPropertyType prope
     Com_IpduRamType*    ram     = &Com_IpduRam[ipduIdx];
     boolean             trigger = FALSE;
     boolean             repeat  = FALSE;
-    Com_TxModeModeType  mode;
 
     switch (property) {
         case COM_TRIGGERED:                              trigger = TRUE;    repeat = TRUE;  break;
@@ -652,6 +652,8 @@ static void Com_TriggerByProperty(uint16 ipduIdx, Com_TransferPropertyType prope
     if (trigger == FALSE) {
         /* nothing to do */
     } else {
+        Com_TxModeModeType mode;
+
         SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
         mode = Com_CurrentTxMode(ipdu, ram)->mode;
         if ((mode == COM_TX_MODE_DIRECT) || (mode == COM_TX_MODE_MIXED)) {
@@ -724,8 +726,6 @@ static boolean Com_ConfigIsValid(const Com_ConfigType* config)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    uint16 i;
-    uint16 k;
 
     if ((config == NULL_PTR) ||
         (config->numIpdus > COM_MAX_IPDUS) || (config->numSignals > COM_MAX_SIGNALS) ||
@@ -736,14 +736,17 @@ static boolean Com_ConfigIsValid(const Com_ConfigType* config)
         ((config->numGwMappings > 0u) && (config->gwMappings == NULL_PTR))) {
         retVal = FALSE;
     } else {
+        uint16 i;
+
         for (i = 0u; (retDone == FALSE) && (i < config->numSignals); i++) {
             const Com_SignalType* sig = &config->signals[i];
-            const Com_IpduType*   ipdu;
 
             if ((sig->ipduId >= config->numIpdus) || (sig->bitSize == 0u)) {
                 retVal = FALSE;
                 retDone = TRUE;
             } else {
+                const Com_IpduType* ipdu;
+
                 ipdu = &config->ipdus[sig->ipduId];
                 if (sig->type == COM_UINT8_N) {
                     if (((sig->bitSize & 7u) != 0u) || ((sig->bitPosition & 7u) != 0u)) {
@@ -777,6 +780,8 @@ static boolean Com_ConfigIsValid(const Com_ConfigType* config)
             }
         }
         if (retDone == FALSE) {
+            uint16 k;
+
             for (i = 0u; (retDone == FALSE) && (i < config->numSignalGroups); i++) {
                 const Com_SignalGroupType* grp = &config->signalGroups[i];
 
@@ -864,12 +869,12 @@ static boolean Com_ConfigIsValid(const Com_ConfigType* config)
 
 void Com_Init(const Com_ConfigType* config)
 {
-    uint16 i;
-
     Com_Status = COM_UNINIT;
     if (Com_ConfigIsValid(config) == FALSE) {
         COM_DET_REPORT(COM_SID_INIT, COM_E_INIT_FAILED);
     } else {
+        uint16 i;
+
         Com_ConfigPtr = config;
 
         for (i = 0u; i < COM_ARRAY_SIZE(COM_MAX_IPDU_GROUPS); i++) {
@@ -894,11 +899,11 @@ void Com_Init(const Com_ConfigType* config)
 
 void Com_DeInit(void)
 {
-    uint16 i;
-
     if (Com_Status != COM_INIT) {
         /* nothing to do */
     } else {
+        uint16 i;
+
         for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
             Com_IpduRam[i].active    = FALSE;
             Com_IpduRam[i].dmEnabled = FALSE;
@@ -1052,8 +1057,6 @@ static uint8 Com_SendInternal(Com_SignalIdType SignalId, const Com_SignalType* s
     const Com_IpduType* ipdu    = &Com_ConfigPtr->ipdus[sig->ipduId];
     Com_IpduRamType*    ram     = &Com_IpduRam[sig->ipduId];
     Com_SignalRamType*  sram    = &Com_SignalRam[SignalId];
-    boolean             changed;
-    boolean             active;
 
     if (sig->signalGroupId != COM_NO_SIGNAL_GROUP) {
         /* Group signal: only the shadow buffer is updated (SWS_Com_00050). */
@@ -1073,6 +1076,9 @@ static uint8 Com_SendInternal(Com_SignalIdType SignalId, const Com_SignalType* s
             retVal = (ram->active == TRUE) ? (uint8)E_OK : (uint8)COM_SERVICE_NOT_AVAILABLE;
         }
     } else {
+        boolean active;
+        boolean changed;
+
         SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
         if (sig->type == COM_UINT8_N) {
             uint8* dst = &ipdu->buffer[sig->bitPosition >> 3];
@@ -1254,11 +1260,12 @@ uint8 Com_InvalidateSignalGroup(Com_SignalGroupIdType SignalGroupId)
     uint8 retVal;
     const Com_SignalGroupType* grp = Com_GetGroup(SignalGroupId, COM_SID_INVALIDATE_SIGNAL_GROUP, COM_SEND);
     boolean                    any = FALSE;
-    uint16                     k;
 
     if ((grp == NULL_PTR) || (grp->shadowBuffer == NULL_PTR)) {
         retVal = COM_SERVICE_NOT_AVAILABLE;
     } else {
+        uint16 k;
+
         SchM_Enter_Com_COM_EXCLUSIVE_AREA_0();
         for (k = 0u; k < grp->numGroupSignals; k++) {
             const Com_SignalType* sig = &Com_ConfigPtr->signals[grp->groupSignals[k]];
@@ -1708,13 +1715,13 @@ static boolean Com_RxDeadlineTick(uint16* timer, uint16 timeout)
 
 void Com_MainFunctionRx(void)
 {
-    uint16 i;
-    uint16 k;
-    uint16 g;
-
     if (Com_Status != COM_INIT) {
         /* nothing to do */
     } else {
+        uint16 i;
+        uint16 k;
+        uint16 g;
+
         for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
             const Com_IpduType* ipdu = &Com_ConfigPtr->ipdus[i];
             Com_IpduRamType*    ram  = &Com_IpduRam[i];
@@ -1773,11 +1780,11 @@ void Com_MainFunctionRx(void)
 
 void Com_MainFunctionTx(void)
 {
-    uint16 i;
-
     if (Com_Status != COM_INIT) {
         /* nothing to do */
     } else {
+        uint16 i;
+
         for (i = 0u; i < Com_ConfigPtr->numIpdus; i++) {
             const Com_IpduType*   ipdu = &Com_ConfigPtr->ipdus[i];
             Com_IpduRamType*      ram  = &Com_IpduRam[i];
@@ -1882,11 +1889,11 @@ void Com_MainFunctionTx(void)
 
 void Com_MainFunctionRouteSignals(void)
 {
-    uint16 i;
-
     if (Com_Status != COM_INIT) {
         /* nothing to do */
     } else {
+        uint16 i;
+
         for (i = 0u; i < Com_ConfigPtr->numGwMappings; i++) {
             Com_SignalIdType      srcId = Com_ConfigPtr->gwMappings[i].source;
             Com_SignalIdType      dstId = Com_ConfigPtr->gwMappings[i].destination;

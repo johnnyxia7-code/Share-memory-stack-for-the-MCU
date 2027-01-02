@@ -71,11 +71,11 @@ static boolean BswM_EvaluateRule(const BswM_RuleType* rule)
 
 static void BswM_RunActionList(const BswM_ActionListType* list, boolean changed)
 {
-    uint8 i;
-
     if ((list == NULL_PTR) || ((list->execution == BSWM_ON_TRIGGER) && (changed == FALSE))) {
         /* nothing to do */
     } else {
+        uint8 i;
+
         for (i = 0u; i < list->numActions; i++) {
             if (list->actions[i] != NULL_PTR) {
                 list->actions[i]();
@@ -109,14 +109,15 @@ static void BswM_Process(boolean* flags)
 {
     const BswM_ConfigType* config = BswM_ConfigPtr;
     boolean                again  = TRUE;
-    uint8                  pass   = 0u;
-    uint16                 p;
 
     SchM_EnterCritical();
     if ((BswM_Evaluating == TRUE) || (config == NULL_PTR)) {
         SchM_ExitCritical();
         /* the running evaluation picks the flag up */
     } else {
+        uint8 pass = 0u;
+        uint16 p;
+
         BswM_Evaluating = TRUE;
         SchM_ExitCritical();
 
@@ -148,12 +149,13 @@ static void BswM_Process(boolean* flags)
 static void BswM_SetPorts(BswM_SourceType source, uint32 id, boolean idIsMask, BswM_ModeType value, uint8 apiId)
 {
     boolean immediate = FALSE;
-    uint16  p;
 
     if (BswM_ConfigPtr == NULL_PTR) {
         BSWM_DET_REPORT(apiId, BSWM_E_NO_INIT);
         (void)apiId;
     } else {
+        uint16 p;
+
         for (p = 0u; p < BswM_ConfigPtr->numPorts; p++) {
             const BswM_PortType* port = &BswM_ConfigPtr->ports[p];
 
@@ -181,7 +183,6 @@ static void BswM_SetPorts(BswM_SourceType source, uint32 id, boolean idIsMask, B
 void BswM_Init(const BswM_ConfigType* ConfigPtr)
 {
     boolean retDone = FALSE;
-    uint16 i;
 
     BswM_ConfigPtr = NULL_PTR;
     if ((ConfigPtr == NULL_PTR) || (ConfigPtr->numPorts > BSWM_MAX_PORTS) || (ConfigPtr->numRules > BSWM_MAX_RULES) ||
@@ -189,6 +190,8 @@ void BswM_Init(const BswM_ConfigType* ConfigPtr)
         ((ConfigPtr->numRules > 0u) && (ConfigPtr->rules == NULL_PTR))) {
         BSWM_DET_REPORT(BSWM_SID_INIT, BSWM_E_PARAM_CONFIG);
     } else {
+        uint16 i;
+
         for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->numRules); i++) {
             uint8 c;
 

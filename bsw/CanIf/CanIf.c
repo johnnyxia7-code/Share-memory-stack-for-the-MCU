@@ -123,13 +123,11 @@ static void CanIf_ClearTxBuffers(uint8 ControllerId)
 /* Hands the most urgent buffered L-PDU of the HTH to the driver (if any). */
 static void CanIf_FlushTxBuffer(Can_HwHandleType Hth)
 {
-    CanIf_TxBufferType local;
     Can_PduType        canPdu;
     PduIdType          pdu;
     PduIdType          best    = 0u;
     uint32             bestKey = 0xFFFFFFFFu;
     boolean            found   = FALSE;
-    Std_ReturnType     result;
 
     SchM_Enter_CanIf_CANIF_EXCLUSIVE_AREA_0();
     for (pdu = 0u; pdu < CanIf_ConfigPtr->TxPduCount; pdu++) {
@@ -149,6 +147,9 @@ static void CanIf_FlushTxBuffer(Can_HwHandleType Hth)
     if (found == FALSE) {
         SchM_Exit_CanIf_CANIF_EXCLUSIVE_AREA_0();
     } else {
+        CanIf_TxBufferType local;
+        Std_ReturnType result;
+
         /* Take the entry out of the buffer; it is put back if the HTH is still busy. */
         local = CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex];
         CanIf_TxBuffers[CanIf_ConfigPtr->TxPdus[best].TxBufferIndex].Used = FALSE;
@@ -234,7 +235,6 @@ static boolean CanIf_ConfigIsValid(const CanIf_ConfigType* ConfigPtr)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    PduIdType pdu;
 
     if ((ConfigPtr == NULL_PTR) || (ConfigPtr->Controllers == NULL_PTR) ||
         (ConfigPtr->ControllerCount == 0u) || (ConfigPtr->ControllerCount > CANIF_MAX_CONTROLLERS) ||
@@ -243,6 +243,8 @@ static boolean CanIf_ConfigIsValid(const CanIf_ConfigType* ConfigPtr)
         ((ConfigPtr->RxPduCount > 0u) && (ConfigPtr->RxPdus == NULL_PTR))) {
         retVal = FALSE;
     } else {
+        PduIdType pdu;
+
         for (pdu = 0u; (retDone == FALSE) && (pdu < ConfigPtr->TxPduCount); pdu++) {
             const CanIf_TxPduConfigType* cfg = &ConfigPtr->TxPdus[pdu];
 
@@ -769,11 +771,11 @@ void CanIf_RxIndication(const Can_HwType* Mailbox, const PduInfoType* PduInfoPtr
 
 void CanIf_ControllerBusOff(uint8 ControllerId)
 {
-    uint8 controllerId;
-
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_CONTROLLER_BUS_OFF, CANIF_E_UNINIT);
     } else {
+        uint8 controllerId;
+
         controllerId = CanIf_ControllerOfDriver(ControllerId);
         if (controllerId == CANIF_INVALID_CONTROLLER) {
             CANIF_DET_REPORT(CANIF_SID_CONTROLLER_BUS_OFF, CANIF_E_PARAM_CONTROLLERID);
@@ -795,11 +797,11 @@ void CanIf_ControllerBusOff(uint8 ControllerId)
 
 void CanIf_ControllerModeIndication(uint8 ControllerId, Can_ControllerStateType ControllerMode)
 {
-    uint8 controllerId;
-
     if (CanIf_ConfigPtr == NULL_PTR) {
         CANIF_DET_REPORT(CANIF_SID_CONTROLLER_MODE_INDICATION, CANIF_E_UNINIT);
     } else {
+        uint8 controllerId;
+
         controllerId = CanIf_ControllerOfDriver(ControllerId);
         if (controllerId == CANIF_INVALID_CONTROLLER) {
             CANIF_DET_REPORT(CANIF_SID_CONTROLLER_MODE_INDICATION, CANIF_E_PARAM_CONTROLLERID);

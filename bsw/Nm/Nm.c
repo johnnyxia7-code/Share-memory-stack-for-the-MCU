@@ -27,13 +27,14 @@ static const Nm_ChannelConfigType* Nm_GetChannel(NetworkHandleType NetworkHandle
 {
     const Nm_ChannelConfigType* retVal;
     boolean retDone = FALSE;
-    uint8 i;
 
     (void)ApiId;
     if (Nm_Initialized == FALSE) {
         NM_DET_REPORT(ApiId, NM_E_UNINIT);
         retVal = NULL_PTR;
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < Nm_ConfigPtr->NumChannels); i++) {
             if (Nm_ConfigPtr->Channels[i].NetworkHandle == NetworkHandle) {
                 retVal = &Nm_ConfigPtr->Channels[i];
@@ -60,12 +61,13 @@ static const Nm_CalloutConfigType* Nm_GetCallouts(void)
 void Nm_Init(const Nm_ConfigType* ConfigPtr)
 {
     boolean retDone = FALSE;
-    uint8 i;
 
     Nm_Initialized = FALSE;
     if ((ConfigPtr == NULL_PTR) || ((ConfigPtr->NumChannels > 0u) && (ConfigPtr->Channels == NULL_PTR))) {
         NM_DET_REPORT(NM_SID_INIT, NM_E_PARAM_POINTER);
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumChannels); i++) {
             if (ConfigPtr->Channels[i].BusNm == NULL_PTR) {
                 NM_DET_REPORT(NM_SID_INIT, NM_E_PARAM_POINTER);

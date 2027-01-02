@@ -176,7 +176,6 @@ static void Dsp_ApplyCommunicationMode(NetworkHandleType channel, Dcm_Communicat
 void Dcm_Dsp_OnSessionChange(boolean ToDefaultSession)
 {
     const Dcm_ConfigType* cfg = Dcm_Int_Config;
-    uint8 i;
 
     Dsp_SeedRow = DSP_ROW_NONE;
     if (!ToDefaultSession) {
@@ -191,6 +190,8 @@ void Dcm_Dsp_OnSessionChange(boolean ToDefaultSession)
             }
         }
         if (Dsp_ComCtrlActive) {
+            uint8 i;
+
             Dsp_ComCtrlActive = FALSE;
             if (cfg->NumComCtrlAllChannels > 0u) {
                 for (i = 0u; i < cfg->NumComCtrlAllChannels; i++) {
@@ -318,7 +319,6 @@ Std_ReturnType Dcm_Dsp_ClearDiagnosticInformation(Dcm_ExtendedOpStatusType OpSta
     Std_ReturnType retVal;
     boolean retDone = FALSE;
     uint8          client = Dcm_Int_Config->DemClientId;
-    Std_ReturnType result;
 
     if (Dsp_IsConfirmation(OpStatus) || (OpStatus == DCM_CANCEL)) {
         retVal = E_OK;
@@ -334,6 +334,8 @@ Std_ReturnType Dcm_Dsp_ClearDiagnosticInformation(Dcm_ExtendedOpStatusType OpSta
             }
         }
         if (retDone == FALSE) {
+            Std_ReturnType result;
+
             if (Dsp_Ctx.Stage == 0u) {
                 result = Dem_GetDTCSelectionResultForClearDTC(client);
                 if (result == DEM_PENDING) {
@@ -390,19 +392,21 @@ static Std_ReturnType Dsp_ReadDtcByStatusMask(Dcm_MsgContextType* pMsgContext,
     boolean retDone = FALSE;
     uint8          client      = Dcm_Int_Config->DemClientId;
     uint8          subFunction = pMsgContext->reqData[0];
-    Std_ReturnType result;
 
     if (pMsgContext->reqDataLen != ((subFunction == DSP_RDTC_SUPPORTED) ? 1u : 2u)) {
         retVal = Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
     } else {
+        Std_ReturnType result;
+
         if (Dsp_Ctx.Stage == 0u) {
             Dem_UdsStatusByteType available = 0u;
-            uint8                 mask      = 0u;
 
             if (Dem_GetDTCStatusAvailabilityMask(client, &available, DEM_DTC_ORIGIN_PRIMARY_MEMORY) != E_OK) {
                 retVal = Dsp_Reject(ErrorCode, DCM_E_CONDITIONSNOTCORRECT);
                 retDone = TRUE;
             } else {
+                uint8 mask = 0u;
+
                 if (subFunction != DSP_RDTC_SUPPORTED) {
                     mask = (uint8)(pMsgContext->reqData[1] & available);
                 }
@@ -512,16 +516,18 @@ static Std_ReturnType Dsp_ReadDtcRecords(Dcm_MsgContextType* pMsgContext, Dcm_Ne
     uint8          client      = Dcm_Int_Config->DemClientId;
     uint8          subFunction = pMsgContext->reqData[0];
     boolean        snapshot    = (boolean)(subFunction == DSP_RDTC_SNAPSHOT_BY_DTC);
-    uint8          recordNumber;
-    Std_ReturnType result;
 
     if (pMsgContext->reqDataLen != 5u) {
         retVal = Dsp_Reject(ErrorCode, DCM_E_INCORRECTMESSAGELENGTHORINVALIDFORMAT);
     } else {
+        uint8 recordNumber;
+
         recordNumber = pMsgContext->reqData[4];
         if ((!snapshot) && ((recordNumber == 0x00u) || ((recordNumber >= 0xF0u) && (recordNumber <= 0xFDu)))) {
             retVal = Dsp_Reject(ErrorCode, DCM_E_REQUESTOUTOFRANGE);
         } else {
+            Std_ReturnType result;
+
             if (Dsp_Ctx.Stage == 0u) {
                 uint32 dtc    = Dsp_GetU24(&pMsgContext->reqData[1]);
                 uint32 size   = 0u;
@@ -677,7 +683,6 @@ Std_ReturnType Dcm_Dsp_ReadDataByIdentifier(Dcm_ExtendedOpStatusType OpStatus, D
     Std_ReturnType retVal;
     boolean retDone = FALSE;
     const Dcm_ConfigType* cfg = Dcm_Int_Config;
-    Std_ReturnType result;
 
     if (Dsp_IsConfirmation(OpStatus)) {
         retVal = E_OK;
@@ -695,6 +700,8 @@ Std_ReturnType Dcm_Dsp_ReadDataByIdentifier(Dcm_ExtendedOpStatusType OpStatus, D
             }
         }
         if (retDone == FALSE) {
+            Std_ReturnType result;
+
             Dsp_UpdateCallbackOp(OpStatus);
 
             while ((retDone == FALSE) && (Dsp_Ctx.ReqPos < pMsgContext->reqDataLen)) {
@@ -872,12 +879,12 @@ Std_ReturnType Dcm_Dsp_SecurityAccess(Dcm_ExtendedOpStatusType OpStatus, Dcm_Msg
     uint8          subFunction = pMsgContext->reqData[0];
     uint8          level       = (uint8)((subFunction + 1u) / 2u);
     boolean        seedRequest = (boolean)((subFunction & 1u) != 0u);
-    uint8          row;
-    Std_ReturnType result;
 
     if (Dsp_IsConfirmation(OpStatus)) {
         retVal = E_OK;
     } else {
+        uint8 row;
+
         for (row = 0u; row < cfg->NumSecurityLevels; row++) {
             if (cfg->SecurityLevels[row].Level == level) {
                 break;
@@ -934,6 +941,8 @@ Std_ReturnType Dcm_Dsp_SecurityAccess(Dcm_ExtendedOpStatusType OpStatus, Dcm_Msg
                     }
                 }
                 if (retDone == FALSE) {
+                    Std_ReturnType result;
+
                     if (seedRequest) {
                         if (Dcm_Int_GetSecurityLevel() == security->Level) {
                             /* Already unlocked: the seed is all zero and no key is expected. */
@@ -1015,11 +1024,12 @@ Std_ReturnType Dcm_Dsp_CommunicationControl(Dcm_ExtendedOpStatusType OpStatus, D
     uint8 controlType;
     uint8 communicationType;
     uint8 subnet;
-    uint8 i;
 
     if (OpStatus == DCM_POS_RESPONSE_SENT) {
         /* Applied after the response, otherwise the response itself could be blocked. */
         if ((Dsp_PendingComSubnet == 0x0u) && (cfg->NumComCtrlAllChannels > 0u)) {
+            uint8 i;
+
             for (i = 0u; i < cfg->NumComCtrlAllChannels; i++) {
                 Dsp_ApplyCommunicationMode(cfg->ComCtrlAllChannels[i], Dsp_PendingComMode);
             }

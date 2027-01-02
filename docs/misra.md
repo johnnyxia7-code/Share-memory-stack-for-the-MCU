@@ -87,6 +87,10 @@ The conversion was done with a script and checked with the complete test
 suite under AddressSanitizer and UBSan, with Clang, and on the emulated
 Cortex-M4.
 
+Local variables are declared in the innermost block that uses them. This is
+not a MISRA rule; it follows the scope hints of cppcheck, of which none is
+left for the stack, the demo, the simulation code and the tests.
+
 ## Deviations
 
 These rules are not followed. Each entry names the reason and what limits

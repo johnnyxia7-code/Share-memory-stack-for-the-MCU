@@ -147,13 +147,13 @@ Std_ReturnType E2E_P11Check(const E2E_P11ConfigType* ConfigPtr, E2E_P11CheckStat
         if (DataPtr == NULL_PTR) {
             StatePtr->Status = E2E_P11STATUS_NONEWDATA;
         } else {
-            uint8   receivedCounter;
-            boolean dataValid;
-
             if (E2E_P11_InputValid(ConfigPtr, Length) == FALSE) {
                 retVal = E2E_E_INPUTERR_WRONG;
                 retDone = TRUE;
             } else {
+                uint8 receivedCounter;
+                boolean dataValid;
+
                 receivedCounter = E2E_P11_ReadNibble(DataPtr, ConfigPtr->CounterOffset);
 
                 dataValid = (boolean)(DataPtr[ConfigPtr->CRCOffset / 8u] == E2E_P11_ComputeCrc(ConfigPtr, DataPtr, Length));

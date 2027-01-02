@@ -107,11 +107,12 @@ uint8 Det_GetLogSize(void)
 Std_ReturnType Det_GetLogEntry(uint8 Index, Det_LogEntryType* EntryPtr)
 {
     Std_ReturnType retVal;
-    uint8 oldest;
 
     if ((EntryPtr == NULL_PTR) || (Index >= Det_LogCount)) {
         retVal = E_NOT_OK;
     } else {
+        uint8 oldest;
+
         oldest    = (uint8)((Det_LogHead + DET_LOG_SIZE - Det_LogCount) % DET_LOG_SIZE);
         *EntryPtr = Det_Log[(uint8)((oldest + Index) % DET_LOG_SIZE)];
         retVal = E_OK;

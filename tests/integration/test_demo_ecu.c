@@ -36,10 +36,11 @@ static sint32 rsp_len;
 static void expect_no_development_errors(void)
 {
     Det_LogEntryType entry;
-    uint8 i;
 
     UT_CHECK_EQ(Det_GetCount(DET_KIND_DEVELOPMENT), 0);
     if (Det_GetCount(DET_KIND_DEVELOPMENT) != 0u) {
+        uint8 i;
+
         for (i = 0u; i < Det_GetLogSize(); i++) {
             (void)Det_GetLogEntry(i, &entry);
             printf("      Det: module %u, service 0x%02X, error 0x%02X, kind %d\n", entry.ModuleId, entry.ApiId,
@@ -61,7 +62,6 @@ static void start_ecu(boolean eraseFlash)
 static boolean unlock_security(void)
 {
     boolean retVal;
-    uint8 key[4];
 
     UDS(0x10u, 0x03u);
     if ((rsp_len != 6) || (rsp[0] != 0x50u)) {
@@ -71,6 +71,8 @@ static boolean unlock_security(void)
         if ((rsp_len != 6) || (rsp[0] != 0x67u)) {
             retVal = FALSE;
         } else {
+            uint8 key[4];
+
             DemoSim_ComputeKey(&rsp[2], key);
             UDS(0x27u, 0x02u, key[0], key[1], key[2], key[3]);
             retVal = (boolean)((rsp_len == 2) && (rsp[0] == 0x67u) && (rsp[1] == 0x02u));
@@ -85,12 +87,13 @@ static boolean dtc_reported(uint32 dtc, uint8 statusMask, uint8* status)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    sint32 i;
 
     UDS(0x19u, 0x02u, statusMask);
     if ((rsp_len < 3) || (rsp[0] != 0x59u) || (rsp[1] != 0x02u)) {
         retVal = FALSE;
     } else {
+        sint32 i;
+
         for (i = 3; (retDone == FALSE) && ((i + 3) < rsp_len); i += 4) {
             if ((((uint32)rsp[i] << 16) | ((uint32)rsp[i + 1] << 8) | rsp[i + 2]) == dtc) {
                 if (status != NULL_PTR) { *status = rsp[i + 3]; }

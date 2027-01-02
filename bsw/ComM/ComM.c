@@ -611,14 +611,14 @@ static boolean ComM_ConfigIsValid(const ComM_ConfigType* ConfigPtr)
 {
     boolean retVal;
     boolean retDone = FALSE;
-    uint8 i;
-    uint8 k;
 
     if ((ConfigPtr->NumChannels == 0u) || (ConfigPtr->NumChannels > COMM_MAX_CHANNELS) ||
         (ConfigPtr->Channels == NULL_PTR) || (ConfigPtr->NumUsers > COMM_MAX_USERS) ||
         ((ConfigPtr->NumUsers > 0u) && (ConfigPtr->Users == NULL_PTR))) {
         retVal = FALSE;
     } else {
+        uint8 i;
+
         for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumChannels); i++) {
             const ComM_ChannelConfigType* cfg = &ConfigPtr->Channels[i];
 
@@ -629,6 +629,8 @@ static boolean ComM_ConfigIsValid(const ComM_ConfigType* ConfigPtr)
             }
         }
         if (retDone == FALSE) {
+            uint8 k;
+
             for (i = 0u; (retDone == FALSE) && (i < ConfigPtr->NumUsers); i++) {
                 const ComM_UserConfigType* cfg = &ConfigPtr->Users[i];
 
@@ -706,11 +708,12 @@ void ComM_Init(const ComM_ConfigType* ConfigPtr)
 void ComM_DeInit(void)
 {
     boolean retDone = FALSE;
-    uint8 i;
 
     if (ComM_InitStatus != COMM_INIT) {
         COMM_DET_REPORT(COMM_SID_DEINIT, COMM_E_UNINIT);
     } else {
+        uint8 i;
+
         /* De-initialisation is only performed when every channel is shut down (SWS_ComM_00794). */
         for (i = 0u; (retDone == FALSE) && (i < ComM_ConfigPtr->NumChannels); i++) {
             if (ComM_MainMode(ComM_Channels[i].State) != COMM_NO_COMMUNICATION) {

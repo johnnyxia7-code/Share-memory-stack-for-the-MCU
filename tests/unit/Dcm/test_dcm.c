@@ -785,7 +785,6 @@ static BufReq_ReturnType receive(PduIdType rxId, const uint8* data, PduLengthTyp
     BufReq_ReturnType retVal;
     PduLengthType     available = 0u;
     PduLengthType     pos       = 0u;
-    PduLengthType     chunk     = 6u;
     PduInfoType       info;
     BufReq_ReturnType result;
     uint8             copy[64];
@@ -794,6 +793,8 @@ static BufReq_ReturnType receive(PduIdType rxId, const uint8* data, PduLengthTyp
     if (result != BUFREQ_OK) {
         retVal = result;
     } else {
+        PduLengthType chunk = 6u;
+
         memcpy(copy, data, length);
         while (pos < length) {
             if (chunk > (PduLengthType)(length - pos)) {

@@ -101,13 +101,13 @@ Std_ReturnType E2E_P22Check(const E2E_P22ConfigType* ConfigPtr, E2E_P22CheckStat
         if (DataPtr == NULL_PTR) {
             StatePtr->Status = E2E_P22STATUS_NONEWDATA;
         } else {
-            uint16 offset;
-            uint8  receivedCounter;
-
             if (E2E_P22_LengthValid(ConfigPtr, Length) == FALSE) {
                 retVal = E2E_E_INPUTERR_WRONG;
                 retDone = TRUE;
             } else {
+                uint16 offset;
+                uint8 receivedCounter;
+
                 offset          = (uint16)(ConfigPtr->Offset / 8u);
                 receivedCounter = (uint8)(DataPtr[offset + 1u] & E2E_P22_COUNTER_MASK);
 

@@ -213,7 +213,6 @@ static Std_ReturnType Fls_CheckBlank(Fls_AddressType Address, Fls_LengthType Len
     *IsBlank = TRUE;
     while ((retDone == FALSE) && (done < Length)) {
         Fls_LengthType chunk = Length - done;
-        Fls_LengthType i;
 
         if (chunk > FLS_SCRATCH_SIZE) {
             chunk = FLS_SCRATCH_SIZE;
@@ -222,6 +221,8 @@ static Std_ReturnType Fls_CheckBlank(Fls_AddressType Address, Fls_LengthType Len
             retVal = E_NOT_OK;
             retDone = TRUE;
         } else {
+            Fls_LengthType i;
+
             for (i = 0u; (retDone == FALSE) && (i < chunk); i++) {
                 if (scratch[i] != FLS_ERASED_VALUE) {
                     *IsBlank = FALSE;

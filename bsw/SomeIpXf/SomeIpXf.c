@@ -148,13 +148,14 @@ static void SomeIpXf_ReaderAlign(SomeIpXf_ReaderType* r)
 static uint64 SomeIpXf_ReaderGet(SomeIpXf_ReaderType* r, uint8 numBytes)
 {
     uint64 retVal;
-    uint64 value;
 
     SomeIpXf_ReaderAlign(r);
     if ((r->ok == FALSE) || ((r->limit - r->pos) < numBytes)) {
         r->ok = FALSE;
         retVal = 0u;
     } else {
+        uint64 value;
+
         value = SomeIpXf_GetRaw(&r->buf[r->pos], numBytes, r->bigEndian);
         r->pos += numBytes;
         retVal = value;
@@ -615,13 +616,13 @@ static uint8 SomeIpXf_DeserializeArgs(const uint8* buffer, uint32 bufferLength, 
 
 void SomeIpXf_Init(const SomeIpXf_ConfigType* config)
 {
-    uint16 i;
-
     if ((config != NULL_PTR) && (config->numSrTransformers > 0u) && (config->srTransformers == NULL_PTR)) {
         SOMEIPXF_DET_REPORT(SOMEIPXF_SID_INIT, SOMEIPXF_E_INIT_FAILED);
         SomeIpXf_Initialized = FALSE;
     } else {
         if (config != NULL_PTR) {
+            uint16 i;
+
             for (i = 0u; i < config->numSrTransformers; i++) {
                 if ((config->srTransformers[i] != NULL_PTR) && (config->srTransformers[i]->sessionCounter != NULL_PTR)) {
                     *config->srTransformers[i]->sessionCounter = 1u;        /* SWS_SomeIpXf_00213 */
@@ -764,13 +765,14 @@ uint8 SomeIpXf_CS_SerializeRequest(const SomeIpXf_CSConfigType* config,
                                    uint8* buffer, uint32* bufferLength, const void* const* args)
 {
     uint8 retVal;
-    uint8 result;
 
     if (SomeIpXf_EntryOk((boolean)((config != NULL_PTR) && (TransactionHandle != NULL_PTR) &&
                                    (buffer != NULL_PTR) && (bufferLength != NULL_PTR)),
                          SOMEIPXF_SID_TRANSFORMER) == FALSE) {
         retVal = E_SER_GENERIC_ERROR;
     } else {
+        uint8 result;
+
         result = SomeIpXf_SerializeArgs(buffer, config->bufferSize, bufferLength, config->byteOrder,
                                         config->requestArgs, args, config->numRequestArgs);
         if (result == E_OK) {

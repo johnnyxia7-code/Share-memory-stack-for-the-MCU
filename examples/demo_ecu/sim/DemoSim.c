@@ -159,7 +159,6 @@ static void Sim_PollShm(void)
     uint8  buffer[128];
     uint16 wireId = 0u;
     uint16 length = 0u;
-    uint8  i;
 
     if (Sim_PeerAttached == FALSE) {
         /* The ECU formats the region during its start-up. */
@@ -171,6 +170,8 @@ static void Sim_PollShm(void)
         }
     }
     if (retDone == FALSE) {
+        uint8 i;
+
         while (ShmChannel_Receive(&Sim_Peer, &wireId, buffer, sizeof(buffer), &length) == SHMCHANNEL_OK) {
             for (i = 0u; i < SIM_NUM_WIRE_IDS; i++) {
                 if (Sim_ShmStats[i].wireId == wireId) {
@@ -403,10 +404,6 @@ static boolean Sim_TpSendRequest(Can_IdType id, const uint8* request, uint16 len
     boolean retVal;
     boolean retDone = FALSE;
     uint8  frame[8];
-    uint16 sent;
-    uint8  sn = 1u;
-    uint8  blockSize;
-    uint8  inBlock = 0u;
 
     if (length <= 7u) {
         frame[0] = (uint8)length;                               /* single frame */
@@ -414,6 +411,8 @@ static boolean Sim_TpSendRequest(Can_IdType id, const uint8* request, uint16 len
         Sim_TpSend(id, frame, (uint8)(length + 1u));
         retVal = TRUE;
     } else {
+        uint16 sent;
+
         frame[0] = (uint8)(0x10u | ((length >> 8) & 0x0Fu));         /* first frame */
         frame[1] = (uint8)length;
         (void)memcpy(&frame[2], request, 6u);
@@ -423,6 +422,10 @@ static boolean Sim_TpSendRequest(Can_IdType id, const uint8* request, uint16 len
         if ((Sim_TpWait(frame, SIM_FC_TIMEOUT_MS) == FALSE) || (frame[0] != 0x30u)) {
             retVal = FALSE;                                           /* no flow control "continue to send" */
         } else {
+            uint8 sn = 1u;
+            uint8 blockSize;
+            uint8 inBlock = 0u;
+
             blockSize = frame[1];
             while ((retDone == FALSE) && (sent < length)) {
                 uint16 rest  = (uint16)(length - sent);
@@ -513,7 +516,6 @@ sint32 DemoSim_Uds(boolean functional, const uint8* request, uint16 requestLengt
     boolean retDone = FALSE;
     Can_IdType id = (functional == TRUE) ? (Can_IdType)CANIF_CANID_DIAG_REQUEST_FUNC
                                             : (Can_IdType)CANIF_CANID_DIAG_REQUEST_PHYS;
-    sint32     length;
 
     Sim_DiagHead  = 0u;
     Sim_DiagCount = 0u;
@@ -521,6 +523,8 @@ sint32 DemoSim_Uds(boolean functional, const uint8* request, uint16 requestLengt
         retVal = -1;
     } else {
         while (retDone == FALSE) {
+            sint32 length;
+
             length = Sim_TpReceive(response, responseSize, timeoutMs);
             /* 0x7F <SID> 0x78: response pending, the final response follows */
             if ((length == 3) && (response[0] == 0x7Fu) && (response[2] == 0x78u)) {
@@ -587,13 +591,14 @@ boolean DemoSim_GetVehicleStatus(VehicleStatus_T* status)
     const Sim_ShmStat*    stat = Sim_FindShm(CDDSHM_WIRE_ID_VEHICLE_STATUS);
     E2E_P04CheckStateType check;
     const uint8*          payload;
-    uint32                arrayBytes;
-    uint8                 i;
 
     /* [0..7] SOME/IP header, [8..19] E2E profile 4 header, [20..] payload */
     if ((stat == NULL_PTR) || (stat->count == 0u) || (stat->length < (20u + 12u + 4u))) {
         retVal = FALSE;
     } else {
+        uint32 arrayBytes;
+        uint8 i;
+
         /* A fresh check state accepts any counter: only CRC, length and data ID are verified here. */
         (void)E2E_P04CheckInit(&check);
         if ((E2E_P04Check(&Sim_P04_VehicleStatus, &check, stat->data, stat->length) != E2E_E_OK) ||
@@ -658,13 +663,13 @@ boolean DemoSim_CallSetTorqueLimit(uint16 limit, uint16* applied, uint8* returnC
 {
     boolean retVal;
     const Sim_ShmStat* stat = Sim_FindShm(CDDSHM_WIRE_ID_SET_LIMIT_RESPONSE);
-    uint8  request[10];
-    uint32 before;
-    uint32 waited;
 
     if ((Sim_PeerAttached == FALSE) || (stat == NULL_PTR)) {
         retVal = FALSE;
     } else {
+        uint8 request[10];
+        uint32 before;
+
         Sim_SetLimitSession++;
         request[0] = 0x00u;                             /* client ID */
         request[1] = 0x42u;
@@ -681,6 +686,8 @@ boolean DemoSim_CallSetTorqueLimit(uint16 limit, uint16* applied, uint8* returnC
         if (ShmChannel_Send(&Sim_Peer, CDDSHM_WIRE_ID_SET_LIMIT_REQUEST, request, sizeof(request)) != SHMCHANNEL_OK) {
             retVal = FALSE;
         } else {
+            uint32 waited;
+
             for (waited = 0u; (waited < 50u) && (stat->count == before); waited++) {
                 DemoSim_Run(1u);
             }

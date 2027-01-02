@@ -63,12 +63,13 @@ static void Os_MakeReady(TaskType task)
 static StatusType Os_ActivateInternal(TaskType task)
 {
     StatusType retVal;
-    StatusType result = E_OK;
-    uint32     lock;
 
     if (task >= Os_Config.numTasks) {
         retVal = E_OS_ID;
     } else {
+        StatusType result = E_OK;
+        uint32 lock;
+
         lock = Os_Port_DisableInterrupts();
         if (Os_TaskRam[task].activations >= Os_Config.tasks[task].maxActivations) {
             result = E_OS_LIMIT;
@@ -90,11 +91,12 @@ static StatusType Os_ActivateInternal(TaskType task)
 static StatusType Os_SetEventInternal(TaskType task, EventMaskType mask)
 {
     StatusType retVal;
-    uint32 lock;
 
     if (task >= Os_Config.numTasks) {
         retVal = E_OS_ID;
     } else {
+        uint32 lock;
+
         lock = Os_Port_DisableInterrupts();
         Os_TaskRam[task].events |= mask;
         if (Os_TaskRam[task].state == SUSPENDED) {
@@ -139,13 +141,13 @@ static TaskType Os_SelectTask(sint16 floor)
 static boolean Os_DispatchAbove(sint16 floor)
 {
     boolean retVal;
-    TaskType task;
-    TaskType previous;
-    uint32   lock;
 
     if ((Os_Started == FALSE) || (Os_ShutdownRequested == TRUE) || (Os_DispatchDepth >= OS_MAX_NESTING)) {
         retVal = FALSE;
     } else {
+        TaskType task;
+        uint32 lock;
+
         lock = Os_Port_DisableInterrupts();
         task = Os_SelectTask(floor);
         if (task != INVALID_TASK) {
@@ -156,6 +158,8 @@ static boolean Os_DispatchAbove(sint16 floor)
         if (task == INVALID_TASK) {
             retVal = FALSE;
         } else {
+            TaskType previous;
+
             previous       = Os_RunningTask;
             Os_RunningTask = task;
             Os_DispatchDepth++;
@@ -210,8 +214,6 @@ static boolean Os_DispatchAbove(sint16 floor)
 
 void Os_Init(AppModeType Mode)
 {
-    uint8 i;
-
     Os_Started           = FALSE;
     Os_ShutdownRequested = FALSE;
     Os_AppMode           = Mode;
@@ -225,6 +227,8 @@ void Os_Init(AppModeType Mode)
     if ((Os_Config.numTasks > OS_MAX_TASKS) || (Os_Config.numAlarms > OS_MAX_ALARMS)) {
         Os_Error(E_OS_LIMIT);
     } else {
+        uint8 i;
+
         for (i = 0u; i < Os_Config.numTasks; i++) {
             Os_TaskRam[i].state       = SUSPENDED;
             Os_TaskRam[i].activations = 0u;
@@ -311,12 +315,12 @@ void Os_RunUntilIdle(void)
 
 void Os_Tick(void)
 {
-    uint32 lock;
-    uint8  i;
-
     if (Os_Started == FALSE) {
         /* nothing to do */
     } else {
+        uint32 lock;
+        uint8 i;
+
         lock = Os_Port_DisableInterrupts();
         Os_Counter = (Os_Counter >= Os_Config.maxAllowedValue) ? 0u : (Os_Counter + 1u);
         Os_Port_RestoreInterrupts(lock);
@@ -390,12 +394,13 @@ StatusType TerminateTask(void)
 StatusType ChainTask(TaskType TaskID)
 {
     StatusType retVal;
-    StatusType result;
 
     if (Os_RunningTask == INVALID_TASK) {
         Os_Error(E_OS_CALLEVEL);
         retVal = E_OS_CALLEVEL;
     } else {
+        StatusType result;
+
         if (TaskID == Os_RunningTask) {
             /* Chaining to itself: one more run after this one. */
             uint32 lock = Os_Port_DisableInterrupts();
@@ -484,12 +489,13 @@ StatusType SetEvent(TaskType TaskID, EventMaskType Mask)
 StatusType ClearEvent(EventMaskType Mask)
 {
     StatusType retVal;
-    uint32 lock;
 
     if (Os_RunningTask == INVALID_TASK) {
         Os_Error(E_OS_CALLEVEL);
         retVal = E_OS_CALLEVEL;
     } else {
+        uint32 lock;
+
         lock = Os_Port_DisableInterrupts();
         Os_TaskRam[Os_RunningTask].events &= ~Mask;
         Os_Port_RestoreInterrupts(lock);
@@ -646,13 +652,14 @@ StatusType SetAbsAlarm(AlarmType AlarmID, TickType start, TickType cycle)
 StatusType CancelAlarm(AlarmType AlarmID)
 {
     StatusType retVal;
-    StatusType result = E_OK;
-    uint32     lock;
 
     if (AlarmID >= Os_Config.numAlarms) {
         Os_Error(E_OS_ID);
         retVal = E_OS_ID;
     } else {
+        StatusType result = E_OK;
+        uint32 lock;
+
         lock = Os_Port_DisableInterrupts();
         if (Os_AlarmRam[AlarmID].active == FALSE) {
             result = E_OS_NOFUNC;

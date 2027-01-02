@@ -63,9 +63,10 @@ MemIf_StatusType MemIf_GetStatus(uint16 DeviceIndex)
 {
     MemIf_StatusType retVal;
     MemIf_StatusType result = MEMIF_IDLE;
-    uint16 device;
 
     if (DeviceIndex == MEMIF_BROADCAST_ID) {
+        uint16 device;
+
         /* Combined status: UNINIT dominates BUSY dominates BUSY_INTERNAL dominates IDLE. */
         for (device = 0u; device < MEMIF_NUMBER_OF_DEVICES; device++) {
             MemIf_StatusType status = MemIf_DeviceTable[device].GetStatus();

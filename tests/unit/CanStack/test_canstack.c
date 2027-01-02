@@ -351,11 +351,12 @@ static void tester_start(tester_t* t, Can_IdType id, const uint8* data, uint16 l
 static void tester_step(tester_t* t)
 {
     uint8  frame[64];
-    uint16 count;
 
     if ((t->state != T_SEND_CF) || (t->manual != FALSE)) {
         /* nothing to do */
     } else {
+        uint16 count;
+
         count = (uint16)(t->request_length - t->request_pos);
         if (count > (uint16)(t->dl - 1u)) {
             count = (uint16)(t->dl - 1u);
@@ -716,8 +717,6 @@ static void test_both_connections_at_the_same_time(void)
 
 static void test_request_and_response_overlap_on_one_connection(void)
 {
-    int ticks = 0;
-
     /* Full duplex: while the ECU still sends a long response the tester already
      * sends the next segmented request.  Flow control frames of the ECU and its
      * consecutive frames then compete for the same hardware object.            */
@@ -730,6 +729,8 @@ static void test_request_and_response_overlap_on_one_connection(void)
 
     app[0].response_length = 0u;                        /* second request is not answered */
     {
+        int ticks = 0;
+
         /* Second request, sent by hand so that the reception of the response goes on. */
         tester_t* t = &tester[0];
         uint8 frame[8] = { 0x10u, 0x1Eu, 0xB0u, 0xB1u, 0xB2u, 0xB3u, 0xB4u, 0xB5u };    /* 30 bytes */

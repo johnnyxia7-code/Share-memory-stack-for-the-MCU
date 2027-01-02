@@ -256,11 +256,12 @@ static boolean NvM_QueuePush(NvM_QueueType* Queue, NvM_BlockIdType BlockId, NvM_
                              const void* SrcPtr)
 {
     boolean retVal;
-    NvM_QueueEntryType* entry;
 
     if (Queue->Count >= Queue->Size) {
         retVal = FALSE;
     } else {
+        NvM_QueueEntryType* entry;
+
         entry          = &Queue->Entries[(uint8)((Queue->Head + Queue->Count) % Queue->Size)];
         entry->BlockId = BlockId;
         entry->Kind    = Kind;
@@ -669,7 +670,6 @@ static boolean NvM_ProcessBlockJob(void)
     const NvM_BlockDescriptorType* desc = NvM_Desc(NvM_CurBlock);
     uint16 blockNumber = NvM_MemIfBlockNumber(desc, NvM_CurCopy);
     MemIf_JobResultType jobResult;
-    Std_ReturnType accepted;
 
     switch (NvM_Step) {
     case NVM_STEP_READ_START:
@@ -678,6 +678,8 @@ static boolean NvM_ProcessBlockJob(void)
         if (MemIf_GetStatus(desc->DeviceId) != MEMIF_IDLE) {
             retVal = FALSE;       /* busy with internal management or not yet initialised */
         } else {
+            Std_ReturnType accepted;
+
             if (NvM_Step == NVM_STEP_READ_START) {
                 accepted = MemIf_Read(desc->DeviceId, blockNumber, 0u, NvM_Buffer,
                                       (uint16)(desc->NvBlockLength + NvM_CrcLength(desc)));
@@ -1080,11 +1082,12 @@ void NvM_Init(const NvM_ConfigType* ConfigPtr)
 Std_ReturnType NvM_SetDataIndex(NvM_BlockIdType BlockId, uint8 DataIndex)
 {
     Std_ReturnType retVal;
-    const NvM_BlockDescriptorType* desc;
 
     if (NvM_CheckBlockRequest(NVM_SID_SET_DATA_INDEX, BlockId) == FALSE) {
         retVal = E_NOT_OK;
     } else {
+        const NvM_BlockDescriptorType* desc;
+
         desc = NvM_Desc(BlockId);
         if (desc->ManagementType != NVM_BLOCK_DATASET) {
             NVM_DET_REPORT(NVM_SID_SET_DATA_INDEX, NVM_E_BLOCK_CONFIG);
@@ -1241,11 +1244,12 @@ static boolean NvM_CheckWritable(uint8 ServiceId, NvM_BlockIdType BlockId)
 static Std_ReturnType NvM_RequestWrite(uint8 ServiceId, NvM_BlockIdType BlockId, const void* SrcPtr)
 {
     Std_ReturnType retVal;
-    const NvM_BlockDescriptorType* desc;
 
     if (NvM_CheckBlockRequest(ServiceId, BlockId) == FALSE) {
         retVal = E_NOT_OK;
     } else {
+        const NvM_BlockDescriptorType* desc;
+
         desc = NvM_Desc(BlockId);
         if ((SrcPtr == NULL_PTR) && (NvM_HasOwnRam(BlockId) == FALSE)) {
             NVM_DET_REPORT(ServiceId, NVM_E_PARAM_ADDRESS);
@@ -1266,11 +1270,12 @@ static Std_ReturnType NvM_RequestWrite(uint8 ServiceId, NvM_BlockIdType BlockId,
 static Std_ReturnType NvM_RequestRestore(uint8 ServiceId, NvM_BlockIdType BlockId, void* DestPtr)
 {
     Std_ReturnType retVal;
-    const NvM_BlockDescriptorType* desc;
 
     if (NvM_CheckBlockRequest(ServiceId, BlockId) == FALSE) {
         retVal = E_NOT_OK;
     } else {
+        const NvM_BlockDescriptorType* desc;
+
         desc = NvM_Desc(BlockId);
         if (NvM_HasDefaults(BlockId) == FALSE) {
             NVM_DET_REPORT(ServiceId, NVM_E_BLOCK_WITHOUT_DEFAULTS);
@@ -1355,11 +1360,12 @@ Std_ReturnType NvM_InvalidateNvBlock(NvM_BlockIdType BlockId)
 Std_ReturnType NvM_CancelJobs(NvM_BlockIdType BlockId)
 {
     Std_ReturnType retVal;
-    boolean removed;
 
     if (NvM_CheckBlockRequest(NVM_SID_CANCEL_JOBS, BlockId) == FALSE) {
         retVal = E_NOT_OK;
     } else {
+        boolean removed;
+
         SchM_Enter_NvM_NVM_EXCLUSIVE_AREA_0();
         removed = NvM_QueueRemove(&NvM_ImmediateQueue, BlockId);
         if (removed == FALSE) {

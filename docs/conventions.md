@@ -93,3 +93,4 @@ include path and supplies the `<Module>_Cfg.h` files.
   where the decision falls inside a loop or a `switch`.
 * An `if` / `else if` chain ends with an `else`, and every `switch` clause
   ends with `break`.
+* A local variable is declared in the innermost block that uses it.
